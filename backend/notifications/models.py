@@ -25,6 +25,13 @@ class Notification(TimestampedModel):
         ("trial_ending", "Trial ending soon"),
         ("subscription_past_due", "Payment past due"),
         ("subscription_expired", "Subscription expired"),
+        # Sent by an operator from Django Admin (notifications/admin.py),
+        # not by an automated trigger -- e.g. "we're doing maintenance
+        # tonight" or "please update your payment method". Always this
+        # kind when hand-sent, never one of the automated kinds above, so
+        # a customer can never mistake a manual note for a system-detected
+        # event (or vice versa).
+        ("operator_message", "Message from operator"),
     ]
     SEVERITY_CHOICES = [
         ("info", "Info"),

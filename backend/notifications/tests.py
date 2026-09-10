@@ -187,3 +187,59 @@ class PastDueNotificationTests(_ProjectFixtureTestCase):
         self.assertEqual(sub.status, "past_due")
         notification = Notification.objects.get(project=self.project, kind="subscription_past_due")
         self.assertEqual(notification.severity, "critical")
+
+
+class OperatorMessageAdminTests(_ProjectFixtureTestCase):
+    """
+    notifications/admin.py: an operator can send a real message to a
+    specific project's dashboard from Django Admin -- e.g. "we're doing
+    maintenance tonight." Always forced to kind="operator_message"
+    regardless of what's posted, so a hand-sent note can never be
+    disguised as one of the automated system kinds.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.staff = get_user_model().objects.create_superuser("admin@example.com", "password12345")
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(self.staff)
+        self.admin_client.login(email="admin@example.com", password="password12345")
+
+    def test_operator_can_send_a_message_via_admin(self):
+        from django.test import Client
+
+        client = Client()
+        client.force_login(self.staff)
+        res = client.post(
+            "/admin/notifications/notification/add/",
+            {
+                "project": str(self.project.id),
+                "severity": "warning",
+                "title": "Scheduled maintenance tonight",
+                "message": "We're upgrading infrastructure between 2-4am UTC.",
+            },
+        )
+        self.assertEqual(res.status_code, 302, res.content)
+
+        notification = Notification.objects.get(project=self.project, title="Scheduled maintenance tonight")
+        self.assertEqual(notification.kind, "operator_message")
+        self.assertEqual(notification.severity, "warning")
+
+    def test_kind_cannot_be_spoofed_as_an_automated_kind(self):
+        from django.test import Client
+
+        client = Client()
+        client.force_login(self.staff)
+        client.post(
+            "/admin/notifications/notification/add/",
+            {
+                "project": str(self.project.id),
+                "kind": "backup_failed",  # not a real field on the add form -- should be ignored
+                "severity": "critical",
+                "title": "Fake system alert",
+                "message": "",
+            },
+        )
+
+        notification = Notification.objects.get(project=self.project, title="Fake system alert")
+        self.assertEqual(notification.kind, "operator_message")
