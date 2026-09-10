@@ -106,9 +106,9 @@ class PaymentWebhookView(APIView):
             sub.past_due_at = None
             sub.save(update_fields=["status", "past_due_at"])
             if was_suspended:
-                from billing.tasks import _resume_environments
+                from billing.tasks import redeploy_project_environments
 
-                _resume_environments(sub)
+                redeploy_project_environments(sub)
         # docs/dev/14-payment-providers.md: this is what populates the
         # customer-visible billing history -- GET /billing/invoices/.
         Invoice.objects.create(

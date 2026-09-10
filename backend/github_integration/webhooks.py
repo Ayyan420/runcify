@@ -20,7 +20,7 @@ from deployment_engine.placement import NoCapacityAvailable, select_server_for_e
 from environments.models import Domain
 from environments.models import Environment
 from environments.tasks import trigger_deployment
-from environments.views import _project_region
+from environments.views import LOCKED_SUBSCRIPTION_STATUSES, _project_region
 from projects.models import GitHubInstallation
 
 
@@ -109,6 +109,8 @@ class GitHubWebhookView(APIView):
         subscription = getattr(project, "subscription", None)
         if not subscription:
             return Response({"ignored": "no subscription"}, status=200)
+        if subscription.status in LOCKED_SUBSCRIPTION_STATUSES:
+            return Response({"ignored": "subscription locked"}, status=200)
         try:
             server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
         except NoCapacityAvailable as exc:

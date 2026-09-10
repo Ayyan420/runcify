@@ -88,12 +88,18 @@ def run_odoo_deployment(self, deployment_id):
                 runtime = getattr(environment.project, "runtime_config", None)
                 build_context = getattr(runtime, "build_context", "") or "."
                 try:
+                    stack_version = environment.project.stack_version
+                    base_image = (
+                        settings.ODOO_BASE_IMAGE_TEMPLATE.format(version=stack_version)
+                        if stack_version
+                        else settings.ODOO_BASE_IMAGE
+                    )
                     new_sha = ensure_dockerfile(
                         installation_id=gh.installation_id,
                         repo_full_name=gh.repo_full_name,
                         branch=environment.branch,
                         path=build_context,
-                        base_image=settings.ODOO_BASE_IMAGE,
+                        base_image=base_image,
                     )
                 except GitHubIntegrationError as exc:
                     return _fail("dockerfile_setup_failed", error=str(exc))

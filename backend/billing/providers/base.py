@@ -45,3 +45,16 @@ class PaymentProvider(Protocol):
     def change_subscription_plan(self, subscription, new_plan) -> None: ...
 
     def create_addon_invoice_item(self, subscription, description: str, amount_cents: int) -> None: ...
+
+    def charge_addon_now(self, subscription, description: str, amount_cents: int) -> None:
+        """
+        Unlike create_addon_invoice_item (which attaches a line item to
+        whatever invoice Stripe generates next -- the nightly overage
+        billing use case), this charges immediately: a customer
+        increasing extra RAM/storage right now must actually pay right
+        now, not have it merely queued for the next invoice, which a
+        buy-then-immediately-downgrade-back could dodge entirely. Must
+        raise if the charge doesn't succeed -- callers apply the resource
+        increase only after this returns without error.
+        """
+        ...

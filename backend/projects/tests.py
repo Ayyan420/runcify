@@ -6,7 +6,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from billing.models import Plan
-from branding.models import StackConfig
+from branding.models import PlatformConfig, StackConfig
 from github_integration.client import GitHubIntegrationError
 from infrastructure.models import Server
 from projects.models import Project
@@ -121,6 +121,41 @@ class ProjectCreateRuntimeDatabaseTests(TestCase):
         project = Project.objects.get(id=res.data["id"])
         self.assertEqual(project.database, "postgres")
         self.assertEqual(project.runtime_config.odoo_filestore_path, "/var/lib/odoo/filestore")
+
+
+class TrialLengthTests(ProjectCreateRuntimeDatabaseTests):
+    """
+    PlatformConfig.trial_days used to be a real, admin-editable field that
+    fed into nothing -- projects/serializers.py had its own hardcoded
+    TRIAL_DAYS = 30, so changing the Ops Panel setting silently did
+    nothing to real signups. Fixed to read the real config.
+    """
+
+    def test_trial_length_comes_from_platform_config(self):
+        PlatformConfig.objects.create(trial_days=3)
+
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        res = self.client.post("/api/projects/", self._payload(name="Trial Length App"), format="json")
+
+        self.assertEqual(res.status_code, 201, res.data)
+        project = Project.objects.get(id=res.data["id"])
+        expected = timezone.now() + timedelta(days=3)
+        self.assertLess(abs((project.subscription.trial_ends_at - expected).total_seconds()), 30)
+
+    def test_registering_without_payment_starts_a_real_trial_subscription(self):
+        res = self.client.post("/api/projects/", self._payload(name="No Payment Trial App", start_trial=True), format="json")
+
+        self.assertEqual(res.status_code, 201, res.data)
+        project = Project.objects.get(id=res.data["id"])
+        self.assertEqual(project.subscription.status, "trialing")
+        self.assertIsNotNone(project.subscription.trial_ends_at)
+        self.assertEqual(project.subscription.provider_subscription_id, "")
+        # a real environment actually gets created and queued to deploy --
+        # a trial isn't a placeholder record with nothing behind it.
+        self.assertEqual(project.environments.filter(kind="production").count(), 1)
 
 
 class ProjectDeleteFreesServerCapacityTests(ProjectCreateRuntimeDatabaseTests):

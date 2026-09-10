@@ -75,8 +75,8 @@ rest of these docs.
 ### Customer-hosted projects
 
 Runcify can provide good *preconditions* for SEO; it cannot guarantee any
-customer's content ranks — same as Vercel, Netlify, or Odoo.sh, none of
-which optimize a customer's on-page SEO for them.
+customer's content ranks — same as any other managed hosting platform,
+none of which optimize a customer's on-page SEO for them.
 
 What the platform provides:
 - HTTPS by default on every environment (a known ranking factor)

@@ -3,11 +3,19 @@
 # wkhtmltopdf combination for this release line) rather than compiling
 # Odoo from source ourselves.
 #
-# Pinned to the 17.0 release line, not "latest" -- for a fully
-# reproducible pin to one exact digest, run:
-#   docker pull odoo:17.0 && docker inspect odoo:17.0 --format '{{index .RepoDigests 0}}'
+# ODOO_VERSION is a real build arg, not a fixed pin -- environments/
+# odoo_tasks.py passes settings.ODOO_BASE_IMAGE_TEMPLATE.format(version=
+# project.stack_version) as the image *tag* it asks Coolify to run, e.g.
+# runcify/odoo-base:18.0 for a project whose stack_version is "18". That
+# tag has to actually exist (built once per version with e.g. `docker
+# build --build-arg ODOO_VERSION=18.0 -t runcify/odoo-base:18.0 .`) before
+# a project on that version can deploy -- registering "20" in
+# StackConfig.versions alone does not build the image for you. For a
+# fully reproducible pin to one exact digest instead of a moving tag, run:
+#   docker pull odoo:${ODOO_VERSION} && docker inspect odoo:${ODOO_VERSION} --format '{{index .RepoDigests 0}}'
 # and replace the FROM line below with that digest.
-FROM odoo:17.0
+ARG ODOO_VERSION=17.0
+FROM odoo:${ODOO_VERSION}
 
 USER root
 

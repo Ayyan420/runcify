@@ -1,6 +1,6 @@
 # Runcify
 
-An Odoo.sh-style PaaS: customers connect a GitHub repo, pick a stack
+A managed deployment platform: customers connect a GitHub repo, pick a stack
 (Odoo, Node.js, Django, Flask, FastAPI, or a raw Dockerfile) and a plan,
 and get production + staging environments with git-push deploys, branch
 promotion (merge/rebase), automated backups with protected production
@@ -18,8 +18,8 @@ Prometheus/Alertmanager monitoring and alerting, Stripe billing.
 - **Deploy pipeline**: GitHub App install → webhook-triggered builds →
   queue → build → deploy → health check, with live logs and full
   deployment history.
-- **Environments**: production, staging (Odoo.sh-style drag-to-promote
-  branch board with a real merge/rebase choice), and on-demand development
+- **Environments**: production, staging (a drag-to-promote branch board
+  with a real merge/rebase choice), and on-demand development
   environments per branch — each scheduled onto a server by real free
   capacity, staying in the project's own region.
 - **Backups**: automatic (real grandfather-father-son daily+weekly

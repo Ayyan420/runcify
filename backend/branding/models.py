@@ -249,7 +249,9 @@ class PlatformConfig(TimestampedModel):
     payment_provider = models.CharField(max_length=30, choices=PAYMENT_PROVIDER_CHOICES, default="stripe")
     payment_public_label = models.CharField(max_length=100, default="Credit/debit card")
     currency_code = models.CharField(max_length=3, default="USD")
-    trial_days = models.PositiveSmallIntegerField(default=30)
+    trial_days = models.PositiveSmallIntegerField(
+        default=7, help_text="How long a new project's free trial lasts before payment is required."
+    )
     backups_enabled = models.BooleanField(default=True)
     backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="s3")
     backup_local_directory = models.CharField(max_length=500, blank=True)

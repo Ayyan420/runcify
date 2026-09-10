@@ -1737,6 +1737,66 @@ function formatPrice(cents: number, currency = "USD") {
   return new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 0 }).format(cents / 100);
 }
 
+function AddOnStepper({
+  label,
+  value,
+  max,
+  unitPriceCents,
+  currency,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  unitPriceCents: number;
+  currency: string;
+  unit: string;
+  onChange: (next: number) => void;
+}) {
+  if (max === 0) return null;
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
+        <span style={{ fontWeight: 600, fontSize: 13 }}>{label}</span>
+        <span className="faint" style={{ fontSize: 12 }}>
+          {formatPrice(unitPriceCents, currency)}/{unit}/mo · up to {max}
+          {unit} on this plan
+        </span>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <button
+          type="button"
+          className="btn-ghost btn-sm"
+          onClick={() => onChange(Math.max(0, value - 1))}
+          disabled={value <= 0}
+          aria-label={`Decrease ${label}`}
+        >
+          −
+        </button>
+        <span style={{ minWidth: 64, textAlign: "center" }}>
+          {value}
+          {unit}
+        </span>
+        <button
+          type="button"
+          className="btn-ghost btn-sm"
+          onClick={() => onChange(Math.min(max, value + 1))}
+          disabled={value >= max}
+          aria-label={`Increase ${label}`}
+        >
+          +
+        </button>
+        {value > 0 && (
+          <span className="faint" style={{ fontSize: 12 }}>
+            = {formatPrice(value * unitPriceCents, currency)}/mo
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
@@ -1761,6 +1821,10 @@ export function ProjectDetailPage() {
   const [changingPlanId, setChangingPlanId] = useState<string | null>(null);
   const [planPickerError, setPlanPickerError] = useState<string | null>(null);
   const [planPickerBillingPeriod, setPlanPickerBillingPeriod] = useState<"monthly" | "annual">("monthly");
+  const [addOnRam, setAddOnRam] = useState(0);
+  const [addOnStorage, setAddOnStorage] = useState(0);
+  const [addOnSaving, setAddOnSaving] = useState(false);
+  const [addOnError, setAddOnError] = useState<string | null>(null);
 
   const loadEnvironments = useCallback(() => {
     if (!id) return;
@@ -1855,6 +1919,9 @@ export function ProjectDetailPage() {
     setPlanPickerOpen(true);
     setPlanPickerError(null);
     setPlanPickerBillingPeriod(project.subscription?.billing_period ?? "monthly");
+    setAddOnRam(project.subscription?.extra_ram_gb ?? 0);
+    setAddOnStorage(project.subscription?.extra_storage_gb ?? 0);
+    setAddOnError(null);
     billing
       .listPlans(project.stack)
       .then((res) => setAvailablePlans(res.results))
@@ -1881,6 +1948,27 @@ export function ProjectDetailPage() {
       setPlanPickerError(err instanceof ApiError ? err.message : "Could not switch plans.");
     } finally {
       setChangingPlanId(null);
+    }
+  };
+
+  const onSaveAddOns = async () => {
+    const subscriptionId = project?.subscription?.id;
+    if (!subscriptionId) return;
+    setAddOnSaving(true);
+    setAddOnError(null);
+    try {
+      const res = await billing.updateAddOns(subscriptionId, addOnRam, addOnStorage);
+      toast(
+        res.charged_cents > 0
+          ? `Charged ${formatPrice(res.charged_cents, project?.subscription?.plan.currency_code)} — extra RAM/storage updated`
+          : "Extra RAM/storage updated",
+        "success"
+      );
+      if (id) projectsApi.get(id).then(setProject);
+    } catch (err) {
+      setAddOnError(err instanceof ApiError ? err.message : "Could not update add-ons.");
+    } finally {
+      setAddOnSaving(false);
     }
   };
 
@@ -2042,6 +2130,38 @@ export function ProjectDetailPage() {
   return (
     <div className="page" style={{ maxWidth: 1080 }}>
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: project.name }]} />
+      {project.subscription && ["grace", "suspended", "expired"].includes(project.subscription.status) && (
+        <div
+          className="card card-pad"
+          style={{
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12,
+            marginBottom: 16, borderColor: "var(--danger)", background: "var(--danger-bg, rgba(220,38,38,0.06))",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+            <AlertTriangle size={18} style={{ color: "var(--danger)", flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <strong>
+                {project.subscription.status === "suspended"
+                  ? "This project is suspended"
+                  : project.subscription.status === "expired"
+                  ? "This project's trial has expired"
+                  : "Payment still hasn't gone through"}
+              </strong>
+              <p className="muted" style={{ margin: "2px 0 0" }}>
+                {project.subscription.status === "suspended"
+                  ? "Production and staging are stopped after repeated failed payments. Your data and backups are untouched — pay now to bring it back online."
+                  : project.subscription.status === "expired"
+                  ? "Environments have been stopped. Add a payment method to restore this project."
+                  : "We couldn't charge your card. Update your payment method before this project is suspended."}
+              </p>
+            </div>
+          </div>
+          <button className="btn btn-sm" onClick={onCheckout} disabled={checkoutLoading} style={{ flexShrink: 0 }}>
+            {checkoutLoading ? "Opening checkout…" : "Pay now"}
+          </button>
+        </div>
+      )}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 4 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div style={{ height: 36, width: 36, borderRadius: 9, background: "var(--surface-sunken)", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -2330,6 +2450,57 @@ export function ProjectDetailPage() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+            {project.subscription && ["active", "past_due", "grace", "suspended"].includes(project.subscription.status) && (
+              <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+                <h3 style={{ fontSize: 15, marginBottom: 4 }}>Extra RAM &amp; storage on your current plan</h3>
+                <p className="muted" style={{ marginBottom: 12, fontSize: 13 }}>
+                  An increase is charged right now, not on your next invoice. A decrease is free and immediate — either way the
+                  container updates immediately.
+                </p>
+                {addOnError && <p className="error-text" style={{ marginBottom: 10 }}>{addOnError}</p>}
+                {(() => {
+                  const plan = project.subscription.plan;
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <AddOnStepper
+                        label="Extra RAM"
+                        value={addOnRam}
+                        max={plan.max_extra_ram_gb}
+                        unitPriceCents={plan.extra_ram_gb_monthly_cents}
+                        currency={plan.currency_code}
+                        unit="GB"
+                        onChange={setAddOnRam}
+                      />
+                      <AddOnStepper
+                        label="Extra storage"
+                        value={addOnStorage}
+                        max={plan.max_extra_storage_gb}
+                        unitPriceCents={plan.extra_storage_gb_monthly_cents}
+                        currency={plan.currency_code}
+                        unit="GB"
+                        onChange={setAddOnStorage}
+                      />
+                      {plan.max_extra_ram_gb === 0 && plan.max_extra_storage_gb === 0 && (
+                        <p className="faint" style={{ fontSize: 13 }}>
+                          '{plan.name}' doesn't offer extra RAM or storage — switch to a plan above that does to add either.
+                        </p>
+                      )}
+                      <button
+                        className="btn btn-sm"
+                        style={{ alignSelf: "flex-start" }}
+                        onClick={onSaveAddOns}
+                        disabled={
+                          addOnSaving ||
+                          (addOnRam === (project.subscription.extra_ram_gb ?? 0) && addOnStorage === (project.subscription.extra_storage_gb ?? 0))
+                        }
+                      >
+                        {addOnSaving ? "Saving…" : "Save add-ons"}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>

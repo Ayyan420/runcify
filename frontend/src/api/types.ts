@@ -67,6 +67,8 @@ export interface Plan {
   backup_retention_weekly: number;
   scheduled_backups_per_day: number;
   requires_dedicated_server: boolean;
+  max_extra_ram_gb: number;
+  max_extra_storage_gb: number;
   price_monthly_cents: number;
   price_annual_cents: number;
   currency_code: string;

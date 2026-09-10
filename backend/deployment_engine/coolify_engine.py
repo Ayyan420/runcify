@@ -62,10 +62,20 @@ def _clean_slug(value: str) -> str:
 
 
 def _memory_limit(environment) -> str:
-    plan = getattr(getattr(environment.project, "subscription", None), "plan", None)
+    subscription = getattr(environment.project, "subscription", None)
+    plan = getattr(subscription, "plan", None)
     if not plan:
         return ""
     ram = plan.production_ram_mb if environment.kind == "production" else plan.staging_ram_mb
+    # billing.Subscription.extra_ram_gb: a real, billed add-on
+    # (billing/tasks.py's nightly overage billing charges for it every
+    # period) that this container's actual resource limit never reflected
+    # -- a customer (or operator, via Django Admin) could have extra RAM
+    # billed for months without their container ever actually getting it.
+    # Applies to production only, matching how extra_staging_count is also
+    # a production-tier concept.
+    if environment.kind == "production" and getattr(subscription, "extra_ram_gb", 0):
+        ram += subscription.extra_ram_gb * 1024
     return f"{ram}m"
 
 

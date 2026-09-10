@@ -35,9 +35,8 @@ against a real Odoo 17.0 container). That command:
 
 - sets `ir_config_parameter`'s `database.is_neutralized` key, which
   Odoo's own payment acquirer, outgoing mail server, and IAP modules all
-  check before doing anything real (this is the exact mechanism
-  Odoo.sh's own staging/dev builds use -- "gets neutralized" on Odoo.sh
-  is this command, not a Runcify-specific feature)
+  check before doing anything real (this is Odoo's own real
+  `neutralize` command, not a Runcify-specific feature)
 - deactivates non-essential `ir.cron` scheduled actions
 
 For every other stack (Django, Flask, Node, plain Dockerfile, ...),

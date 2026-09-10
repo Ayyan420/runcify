@@ -91,6 +91,21 @@ class Plan(TimestampedModel):
     # get a whole Server to themselves rather than sharing a pooled one.
     requires_dedicated_server = models.BooleanField(default=False)
 
+    # billing/views.py's SubscriptionAddOnView: the ceiling a customer can
+    # dial extra RAM/storage up to *on this plan*, on top of
+    # production_ram_mb/storage_gb above -- not a separate plan tier. 0
+    # means this plan doesn't offer that add-on at all (the customer must
+    # upgrade to a plan that does, or one with more of it baked in as its
+    # own base spec, to get more). Extra staging has no such field because
+    # it was never gated by plan -- it's tracked automatically from real
+    # usage (Subscription.extra_staging_count), not purchased up front.
+    max_extra_ram_gb = models.PositiveSmallIntegerField(
+        default=0, help_text="Most extra RAM (GB) a customer can add on this plan. 0 = this add-on isn't offered on this plan."
+    )
+    max_extra_storage_gb = models.PositiveSmallIntegerField(
+        default=0, help_text="Most extra storage (GB) a customer can add on this plan. 0 = this add-on isn't offered on this plan."
+    )
+
     price_monthly_cents = models.PositiveIntegerField(
         help_text="Computed by the 'Recalculate price' admin action -- don't hand-edit except for a deliberate one-off override."
     )

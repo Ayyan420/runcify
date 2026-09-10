@@ -3,6 +3,13 @@ from django.conf import settings
 
 from billing.providers.base import CheckoutSession, ProviderEvent
 
+
+def _platform_currency() -> str:
+    from branding.models import PlatformConfig
+
+    platform = PlatformConfig.objects.first()
+    return (getattr(platform, "currency_code", "") or "USD").lower()
+
 _STRIPE_EVENT_MAP = {
     "checkout.session.completed": "checkout_completed",
     "invoice.paid": "invoice_paid",
@@ -23,6 +30,16 @@ class StripeProvider:
         # subscription that isn't live-billed yet) is what this checkout
         # is actually for, if one is staged -- otherwise this is the
         # ordinary "pay for my current plan" checkout.
+        #
+        # Currency note: this checkout's real charge currency comes from
+        # whichever currency the attached Stripe Price object
+        # (plan.stripe_price_monthly_id/annual_id) was created in on
+        # Stripe's side -- NOT from PlatformConfig.currency_code, which
+        # only drives displayed prices and create_addon_invoice_item()
+        # below. Changing currency_code alone does not change what a customer is
+        # actually charged; an operator switching currencies must also
+        # create matching Stripe Prices in the new currency and repoint
+        # each Plan's stripe_price_*_id at them.
         plan = subscription.pending_plan or subscription.plan
         billing_period = subscription.pending_billing_period or subscription.billing_period
         session = stripe.checkout.Session.create(
@@ -91,11 +108,50 @@ class StripeProvider:
         swap -- extra staging/storage/RAM usage beyond the plan's included
         amount (billing/tasks.py's nightly overage billing). Attaches to
         the customer's next invoice rather than charging immediately.
+
+        Currency was hardcoded "usd" regardless of PlatformConfig.currency_code
+        -- meaning an operator billing in EUR (say) still got a real USD
+        invoice item for every overage charge, silently mismatched against
+        the currency their actual subscription price is in. Now reads the
+        same admin-configured currency the pricing pages already display.
         """
         stripe.InvoiceItem.create(
             customer=subscription.provider_customer_id,
             subscription=subscription.provider_subscription_id,
             amount=amount_cents,
-            currency="usd",
+            currency=_platform_currency(),
             description=description,
         )
+
+    def charge_addon_now(self, subscription, description: str, amount_cents: int):
+        """
+        billing/views.py's SubscriptionAddOnView: a real, immediate charge
+        -- not attached to subscription.provider_subscription_id's next
+        invoice like create_addon_invoice_item above, but its own
+        standalone invoice created, finalized, and paid right now.
+        Deliberately not attached to the subscription line-item flow: an
+        add-on bought and reverted before the subscription's own next
+        invoice would otherwise never actually get charged.
+        """
+        item = stripe.InvoiceItem.create(
+            customer=subscription.provider_customer_id,
+            amount=amount_cents,
+            currency=_platform_currency(),
+            description=description,
+        )
+        invoice = stripe.Invoice.create(
+            customer=subscription.provider_customer_id,
+            collection_method="charge_automatically",
+            auto_advance=True,
+            pending_invoice_items_behavior="include",
+        )
+        invoice = stripe.Invoice.finalize_invoice(invoice.id)
+        if invoice.status != "paid":
+            invoice = stripe.Invoice.pay(invoice.id)
+        if invoice.status != "paid":
+            # Never leave a half-charged InvoiceItem floating unattached
+            # to anything -- the caller must not apply the resource
+            # increase, and a future real invoice for this customer must
+            # not silently pick this stray item up later.
+            stripe.InvoiceItem.delete(item.id)
+            raise RuntimeError(f"Payment for '{description}' did not succeed (invoice status: {invoice.status}).")

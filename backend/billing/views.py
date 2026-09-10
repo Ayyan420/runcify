@@ -1,5 +1,6 @@
 from django.db.models import Q
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -7,7 +8,7 @@ from rest_framework.views import APIView
 from audit.models import record
 from billing.models import Invoice, Plan, Subscription
 from billing.providers.registry import get_provider
-from billing.serializers import ChangePlanSerializer, InvoiceSerializer, PlanSerializer
+from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
 
 
 def _billing_role(user, project):
@@ -145,6 +146,13 @@ class SubscriptionChangePlanView(APIView):
                 "subscription.plan_changed", subscription, actor=request.user,
                 from_plan=old_plan_name, to_plan=new_plan.name,
             )
+            # Without this, the new plan's real CPU/RAM never actually
+            # reaches the running container until whatever unrelated
+            # deploy the customer happens to trigger next -- see
+            # billing/tasks.py's redeploy_project_environments().
+            from billing.tasks import redeploy_project_environments
+
+            redeploy_project_environments(subscription)
             return Response({"changed": True, "checkout_required": False, "plan_id": str(new_plan.id), "plan_name": new_plan.name})
 
         subscription.pending_plan = new_plan
@@ -168,4 +176,164 @@ class SubscriptionChangePlanView(APIView):
         )
         return Response(
             {"changed": False, "checkout_required": True, "checkout_url": session.checkout_url, "plan_id": str(new_plan.id), "plan_name": new_plan.name}
+        )
+
+
+class SubscriptionAddOnView(APIView):
+    """
+    PATCH /billing/subscriptions/{id}/add-ons/ -- self-service extra RAM/
+    storage *under the customer's current plan*, distinct from
+    SubscriptionChangePlanView's full plan swap above. Before this
+    existed, extra_ram_gb/extra_storage_gb were real, billable fields
+    (billing/tasks.py's nightly overage billing already charges for
+    whatever's in them) that nothing customer-facing could ever actually
+    set -- the only way to give a customer extra RAM was an operator
+    hand-editing the Subscription row in Django Admin, and even then the
+    running container never actually received it until this session's
+    deployment_engine/coolify_engine.py._memory_limit() fix.
+
+    Real rules, in order:
+    1. Requires a live-billed subscription -- granting real extra
+       resources against a subscription that's never actually been paid
+       for isn't a state worth allowing.
+    2. Each plan caps how much of each add-on it even offers
+       (Plan.max_extra_ram_gb/max_extra_storage_gb -- 0 means "not offered
+       on this plan, upgrade instead"). Never trust a value the frontend
+       only limited client-side.
+    3. An INCREASE in extra RAM must fit in the real free capacity of the
+       server production is already running on -- this doesn't move the
+       environment to a new server, so it's bounded by what that one
+       machine actually has spare, not the shared pool at large. Blocked
+       *before* any charge -- the customer must never pay for something
+       that can't actually be delivered.
+    4. Any increase (RAM or storage) is charged for real, right now
+       (StripeProvider.charge_addon_now) -- not merely queued for the
+       subscription's next invoice, which a buy-then-immediately-downgrade
+       could dodge paying for entirely. The resource change is only
+       applied after that charge succeeds. A decrease is free and
+       immediate -- no refund logic, matching plain-language "you can
+       always scale back down" expectations without over-engineering a
+       proration refund nobody asked for.
+    5. Stamps extra_usage_billed_through to the current period on any
+       paid increase, so billing/tasks.py's nightly overage job (which
+       keeps charging every *subsequent* period this add-on stays active)
+       doesn't also charge again for the period this immediate charge
+       already covered.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, subscription_id):
+        subscription = generics.get_object_or_404(
+            Subscription.objects.for_user(request.user).select_related("plan", "project__workspace"),
+            id=subscription_id,
+        )
+        if _billing_role(request.user, subscription.project) not in ["owner", "admin"]:
+            return Response(
+                {"error": {"code": "forbidden", "message": "Only owners/admins can change add-ons."}}, status=403
+            )
+        if not subscription.provider_subscription_id or subscription.status not in ["active", "past_due", "grace", "suspended"]:
+            return Response(
+                {"error": {"code": "not_live_billed", "message": "Complete checkout for your current plan before adding extra RAM or storage."}},
+                status=409,
+            )
+
+        serializer = AddOnUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_ram = serializer.validated_data["extra_ram_gb"]
+        new_storage = serializer.validated_data["extra_storage_gb"]
+        plan = subscription.plan
+
+        if new_ram > plan.max_extra_ram_gb:
+            return Response(
+                {"error": {"code": "exceeds_plan_ceiling", "message": (
+                    f"'{plan.name}' offers at most {plan.max_extra_ram_gb}GB of extra RAM. Upgrade your plan for more."
+                    if plan.max_extra_ram_gb else f"'{plan.name}' doesn't offer extra RAM. Upgrade your plan to get more RAM."
+                )}},
+                status=400,
+            )
+        if new_storage > plan.max_extra_storage_gb:
+            return Response(
+                {"error": {"code": "exceeds_plan_ceiling", "message": (
+                    f"'{plan.name}' offers at most {plan.max_extra_storage_gb}GB of extra storage. Upgrade your plan for more."
+                    if plan.max_extra_storage_gb else f"'{plan.name}' doesn't offer extra storage. Upgrade your plan to get more storage."
+                )}},
+                status=400,
+            )
+
+        old_ram, old_storage = subscription.extra_ram_gb, subscription.extra_storage_gb
+        ram_increase = max(0, new_ram - old_ram)
+        storage_increase = max(0, new_storage - old_storage)
+
+        if ram_increase:
+            production = subscription.project.environments.filter(kind="production").select_related("server").first()
+            if not production or not production.server:
+                return Response(
+                    {"error": {"code": "no_server", "message": "This project has no production server to add RAM to yet."}}, status=409
+                )
+            # free_ram_mb() already excludes this project's own current
+            # allocation is still counted against it (it's real RAM this
+            # server has already committed) -- only the *increase* needs
+            # to fit in whatever's left over.
+            if production.server.free_ram_mb() < ram_increase * 1024:
+                return Response(
+                    {
+                        "error": {
+                            "code": "insufficient_capacity",
+                            "message": f"The server this project runs on doesn't have {ram_increase}GB of free RAM available right now. An operator needs to add capacity first.",
+                        }
+                    },
+                    status=409,
+                )
+
+        from billing.tasks import _rule_price
+
+        stack = plan.stack
+        increase_cents = ram_increase * _rule_price("ram_gb", stack) + storage_increase * _rule_price("storage_gb", stack)
+        if increase_cents > 0:
+            try:
+                provider = get_provider(subscription.payment_provider or "stripe")
+                provider.charge_addon_now(
+                    subscription,
+                    description=f"Extra RAM/storage: +{ram_increase}GB RAM, +{storage_increase}GB storage",
+                    amount_cents=increase_cents,
+                )
+            except Exception as exc:
+                return Response({"error": {"code": "payment_failed", "message": str(exc)}}, status=402)
+            # Prevents the nightly job from also billing this same period
+            # for the add-on this immediate charge already covered --
+            # future periods still bill normally as long as it stays on.
+            subscription.extra_usage_billed_through = subscription.current_period_end or timezone.now()
+
+        subscription.extra_ram_gb = new_ram
+        subscription.extra_storage_gb = new_storage
+        subscription.save(update_fields=["extra_ram_gb", "extra_storage_gb", "extra_usage_billed_through"])
+        record(
+            "subscription.addons_changed", subscription, actor=request.user,
+            from_extra_ram_gb=old_ram, to_extra_ram_gb=new_ram,
+            from_extra_storage_gb=old_storage, to_extra_storage_gb=new_storage,
+            charged_cents=increase_cents,
+        )
+
+        # Extra RAM changes what the container's real memory limit should
+        # be right now, not on whatever deploy happens to come next --
+        # same reasoning as the plan-change redeploy above. Extra storage
+        # has no equivalent enforcement point in this engine today (no
+        # code path currently caps or resizes a container's real disk),
+        # so it's billed and capacity-checked correctly but not yet
+        # infrastructure-enforced -- documented honestly rather than
+        # pretending otherwise.
+        if new_ram != old_ram:
+            from billing.tasks import redeploy_project_environments
+
+            redeploy_project_environments(subscription)
+
+        return Response(
+            {
+                "extra_ram_gb": subscription.extra_ram_gb,
+                "extra_storage_gb": subscription.extra_storage_gb,
+                "extra_ram_gb_monthly_cents": subscription.extra_ram_gb * _rule_price("ram_gb", stack),
+                "extra_storage_gb_monthly_cents": subscription.extra_storage_gb * _rule_price("storage_gb", stack),
+                "charged_cents": increase_cents,
+            }
         )

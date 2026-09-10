@@ -198,6 +198,184 @@ class ChangePlanTests(_ProjectFixtureTestCase):
         self.subscription.refresh_from_db()
         self.assertEqual(self.subscription.plan_id, self.big_plan.id)
 
+    def test_live_plan_change_redeploys_so_the_new_specs_actually_apply(self):
+        """
+        Swapping Subscription.plan alone changes nothing about the running
+        container -- deployment_engine/coolify_engine.py's _memory_limit/
+        _cpu_limit only read the plan fresh at deploy time. Without a real
+        redeploy triggered here, a customer who pays for more RAM/CPU
+        keeps their old container specs until some unrelated future
+        deploy happens to occur.
+        """
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_789"
+        self.subscription.provider_customer_id = "cus_live_789"
+        self.subscription.save(update_fields=["status", "provider_subscription_id", "provider_customer_id"])
+
+        with patch("billing.views.get_provider"), patch("environments.tasks.run_deployment") as mock_run_deployment:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(mock_run_deployment.delay.called)
+
+
+class AddOnUpdateTests(_ProjectFixtureTestCase):
+    """
+    Before SubscriptionAddOnView existed, extra_ram_gb/extra_storage_gb
+    were real, billed fields (billing/tasks.py's nightly overage billing
+    already charges for whatever's in them) that no customer-facing path
+    could ever set -- only a Django Admin hand-edit could, and even then
+    the real container never received the extra RAM until this session's
+    _memory_limit() fix. This also covers the plan-ceiling gate, the real
+    server-capacity check, and charging immediately rather than waiting
+    for the nightly job (which a buy-then-instantly-downgrade could dodge).
+    """
+
+    def setUp(self):
+        super().setUp()
+        PricingRule.objects.create(resource_type="ram_gb", stack="", unit_price_monthly_cents=400, unit_price_annual_cents=4000)
+        PricingRule.objects.create(resource_type="storage_gb", stack="", unit_price_monthly_cents=100, unit_price_annual_cents=1000)
+        self.small_plan.max_extra_ram_gb = 4
+        self.small_plan.max_extra_storage_gb = 50
+        self.small_plan.save(update_fields=["max_extra_ram_gb", "max_extra_storage_gb"])
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_addons"
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+    def test_owner_can_add_extra_ram_pays_immediately_and_it_redeploys(self):
+        with patch("billing.views.get_provider") as mock_get_provider, \
+             patch("environments.tasks.run_deployment") as mock_run_deployment:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 2, "extra_storage_gb": 0},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["extra_ram_gb"], 2)
+        self.assertEqual(res.data["extra_ram_gb_monthly_cents"], 800)
+        self.assertEqual(res.data["charged_cents"], 800)  # 2GB * 400 cents/GB, charged now
+        mock_get_provider.return_value.charge_addon_now.assert_called_once()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_ram_gb, 2)
+        self.assertIsNotNone(self.subscription.extra_usage_billed_through)
+        self.assertTrue(mock_run_deployment.delay.called)
+
+    def test_a_failed_charge_does_not_apply_the_increase(self):
+        with patch("billing.views.get_provider") as mock_get_provider:
+            mock_get_provider.return_value.charge_addon_now.side_effect = RuntimeError("card declined")
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 2, "extra_storage_gb": 0},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 402)
+        self.assertEqual(res.json()["error"]["code"], "payment_failed")
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_ram_gb, 0)
+
+    def test_downgrading_extra_ram_is_free_and_immediate(self):
+        self.subscription.extra_ram_gb = 2
+        self.subscription.save(update_fields=["extra_ram_gb"])
+
+        with patch("billing.views.get_provider") as mock_get_provider, \
+             patch("environments.tasks.run_deployment") as mock_run_deployment:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 0, "extra_storage_gb": 0},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["charged_cents"], 0)
+        mock_get_provider.return_value.charge_addon_now.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_ram_gb, 0)
+        self.assertTrue(mock_run_deployment.delay.called)  # still redeploys to actually shrink the limit
+
+    def test_cannot_exceed_the_plans_extra_ram_ceiling(self):
+        res = self.client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+            {"extra_ram_gb": 10, "extra_storage_gb": 0},
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["error"]["code"], "exceeds_plan_ceiling")
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_ram_gb, 0)
+
+    def test_plan_that_does_not_offer_extra_ram_at_all_is_rejected(self):
+        self.small_plan.max_extra_ram_gb = 0
+        self.small_plan.save(update_fields=["max_extra_ram_gb"])
+
+        res = self.client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+            {"extra_ram_gb": 1, "extra_storage_gb": 0},
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("upgrade your plan", res.json()["error"]["message"].lower())
+
+    def test_insufficient_server_capacity_blocks_before_any_charge(self):
+        # Fill the test server up so there's no room left for the increase.
+        server = self.project.environments.get(kind="production").server
+        server.total_ram_mb = self.small_plan.production_ram_mb + self.small_plan.staging_ram_mb
+        server.save(update_fields=["total_ram_mb"])
+
+        with patch("billing.views.get_provider") as mock_get_provider:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 2, "extra_storage_gb": 0},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "insufficient_capacity")
+        mock_get_provider.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_ram_gb, 0)
+
+    def test_cannot_add_addons_before_completing_checkout(self):
+        self.subscription.status = "trialing"
+        self.subscription.provider_subscription_id = ""
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+        res = self.client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+            {"extra_ram_gb": 2, "extra_storage_gb": 0},
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "not_live_billed")
+
+    def test_developer_cannot_change_addons(self):
+        # Same pre-existing billing-visibility behavior as
+        # test_developer_cannot_change_plan above: Subscription.objects.
+        # for_user() only resolves subscriptions for the workspace owner,
+        # so a non-owner project member 404s before the role check runs.
+        from projects.models import ProjectMember
+
+        developer = get_user_model().objects.create_user("dev@example.com", "password12345")
+        ProjectMember.objects.create(project=self.project, user=developer, role="developer")
+        client = APIClient()
+        client.force_authenticate(developer)
+
+        res = client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+            {"extra_ram_gb": 2, "extra_storage_gb": 0},
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 404)
+
 
 class ExtraUsageBillingTests(_ProjectFixtureTestCase):
     def setUp(self):
@@ -251,6 +429,41 @@ class ExtraUsageBillingTests(_ProjectFixtureTestCase):
             _bill_extra_usage()
 
         mock_get_provider.assert_not_called()
+
+
+class OverageBillingCurrencyTests(TestCase):
+    """
+    billing/providers/stripe_provider.py's create_addon_invoice_item() had
+    a hardcoded currency="usd" -- an operator billing in EUR (say) still
+    got a real USD overage invoice item regardless of PlatformConfig.
+    """
+
+    def test_addon_invoice_uses_the_configured_platform_currency(self):
+        from branding.models import PlatformConfig
+        from billing.providers.stripe_provider import StripeProvider
+
+        PlatformConfig.objects.create(currency_code="EUR")
+
+        with patch("billing.providers.stripe_provider.stripe.InvoiceItem.create") as mock_create:
+            StripeProvider().create_addon_invoice_item(
+                Mock(provider_customer_id="cus_1", provider_subscription_id="sub_1"),
+                description="Extra staging",
+                amount_cents=500,
+            )
+
+        self.assertEqual(mock_create.call_args.kwargs["currency"], "eur")
+
+    def test_defaults_to_usd_with_no_platform_config_row(self):
+        from billing.providers.stripe_provider import StripeProvider
+
+        with patch("billing.providers.stripe_provider.stripe.InvoiceItem.create") as mock_create:
+            StripeProvider().create_addon_invoice_item(
+                Mock(provider_customer_id="cus_1", provider_subscription_id="sub_1"),
+                description="Extra staging",
+                amount_cents=500,
+            )
+
+        self.assertEqual(mock_create.call_args.kwargs["currency"], "usd")
 
 
 class PastDueEscalationTests(_ProjectFixtureTestCase):

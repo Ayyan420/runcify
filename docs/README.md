@@ -1,6 +1,6 @@
 # Runcify Documentation
 
-Runcify is an Odoo.sh-style hosting platform: customers sign up, connect a GitHub
+Runcify is a managed hosting platform: customers sign up, connect a GitHub
 repo, pick a stack and plan, and get automatic production + staging
 environments with git-push deploys, logs, domains/SSL, and backups.
 

@@ -69,18 +69,25 @@ def _purge_expired_past_grace():
         # repository is NEVER deleted here -- only Runcify-owned resources.
 
 
-def _resume_environments(sub: Subscription):
+def redeploy_project_environments(sub: Subscription):
     """
-    billing/webhooks.py's _on_invoice_paid(): a subscription recovering
-    from "suspended" had its environments really stopped by
-    _escalate_past_due() below -- paying again must really start them
-    back up, not just flip the Subscription row back to "active" and
-    leave the customer's app dark. Redeploys each environment at its
-    current branch HEAD, the same real commit-resolution EnvironmentDeployView
-    uses for a manual Redeploy click. Best-effort per environment: one
-    environment failing to resume (e.g. a transient GitHub API error) must
-    never block the others, or stop the payment recovery itself from
-    completing.
+    Two real callers: billing/webhooks.py's _on_invoice_paid() (a
+    subscription recovering from "suspended" had its environments really
+    stopped by _escalate_past_due() below -- paying again must really
+    start them back up, not just flip the Subscription row back to
+    "active" and leave the customer's app dark), and billing/views.py's
+    SubscriptionChangePlanView (a live plan upgrade/downgrade or add-on
+    change only updated the Subscription row and Stripe -- the running
+    container's actual CPU/memory limits, computed fresh from the plan at
+    deploy time (deployment_engine/coolify_engine.py's _memory_limit/
+    _cpu_limit), never changed until whenever the customer's next
+    unrelated deploy happened to occur, which could be days or never).
+
+    Redeploys each environment at its current branch HEAD, the same real
+    commit-resolution EnvironmentDeployView uses for a manual Redeploy
+    click. Best-effort per environment: one environment failing to
+    redeploy (e.g. a transient GitHub API error) must never block the
+    others, or block the billing change itself from completing.
     """
     from github_integration.client import GitHubIntegrationError, branch_head
 

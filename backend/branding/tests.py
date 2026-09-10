@@ -143,7 +143,7 @@ class BrandConfigMarketingContentTests(TestCase):
             support_email="support@example.com",
             default_environment_domain="apps.example.com",
             seo_title="Runcify -- deploy anything",
-            seo_description="An Odoo.sh-style PaaS.",
+            seo_description="A managed deployment platform.",
         )
         SocialLink.objects.create(platform="github", url="https://github.com/example", is_active=True)
         SocialLink.objects.create(platform="linkedin", url="https://linkedin.com/company/example", is_active=False)
@@ -153,7 +153,7 @@ class BrandConfigMarketingContentTests(TestCase):
 
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["seo_title"], "Runcify -- deploy anything")
-        self.assertEqual(res.data["seo_description"], "An Odoo.sh-style PaaS.")
+        self.assertEqual(res.data["seo_description"], "A managed deployment platform.")
         # Only the active social link is exposed.
         platforms = [link["platform"] for link in res.data["social_links"]]
         self.assertEqual(platforms, ["github"])

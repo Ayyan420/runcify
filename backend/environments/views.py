@@ -79,6 +79,46 @@ def _project_region(project):
     return production.server.region if production and production.server else None
 
 
+LOCKED_SUBSCRIPTION_STATUSES = ("suspended", "expired", "cancelled")
+
+
+def _subscription_locked(project) -> bool:
+    """
+    billing/tasks.py's _escalate_past_due() (and _expire_overdue_trials())
+    stop a project's containers once, at the moment it becomes suspended/
+    expired -- but stopping a container once does not stop the customer
+    from immediately redeploying it, or spinning up a brand new staging/
+    development environment right afterward. "Suspended" must mean
+    completely locked out of triggering new infrastructure work, not just
+    "we turned it off once." past_due/grace deliberately stay unlocked --
+    matching this state machine's own "grace period, not immediate
+    lockout" design -- only the terminal non-paying states block.
+    """
+    sub = getattr(project, "subscription", None)
+    return bool(sub and sub.status in LOCKED_SUBSCRIPTION_STATUSES)
+
+
+_SUBSCRIPTION_LOCKED_MESSAGE = "This project is suspended. Pay your outstanding balance to resume this action."
+
+
+def _subscription_locked_response():
+    return Response({"error": {"code": "subscription_locked", "message": _SUBSCRIPTION_LOCKED_MESSAGE}}, status=402)
+
+
+def _raise_subscription_locked():
+    """
+    Same lock as _subscription_locked_response(), for the handful of
+    endpoints built on DRF generic views (ListCreateAPIView/DestroyAPIView)
+    whose perform_create/get_object hooks can't return a Response
+    directly, only raise -- matching this file's existing convention of
+    raising a DRF exception locally at each such call site (e.g.
+    PermissionDenied above) rather than a Response.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    raise PermissionDenied({"error": {"code": "subscription_locked", "message": _SUBSCRIPTION_LOCKED_MESSAGE}})
+
+
 def _recompute_extra_staging(project):
     """Keep Subscription.extra_staging_count in sync with the actual
     number of staging environments, the same way ProjectCreateSerializer
@@ -174,6 +214,20 @@ def _can_operate(user, env):
 
 
 def _can_shell(user, env):
+    """
+    The one real authorization check shared by all three shell surfaces:
+    EnvironmentShellTicketView (browser terminal), EnvironmentShellConnectView
+    (the info/status display), and the actual SSH gateway (environments/
+    sshd.py, a separate process that imports this function directly).
+    Locking a suspended/expired/cancelled project's containers once at the
+    moment of suspension (billing/tasks.py) does nothing to stop a shell
+    session opened moments later -- baking the lock in here, rather than
+    at each HTTP call site individually, is what makes the real SSH
+    gateway honor it too, since that process has no HTTP request to check
+    a Response against.
+    """
+    if _subscription_locked(env.project):
+        return False
     return _can_operate(user, env)
 
 
@@ -224,6 +278,8 @@ class EnvironmentDeployView(APIView):
         )
         if not _can_operate(request.user, env):
             return _deny("Only owners/admins can deploy production. Developers can deploy staging/development only.")
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
 
         # A real (non-"manual-") GitHub installation must resolve to the
         # actual current branch HEAD -- a real deployment engine rejects a
@@ -394,10 +450,16 @@ class EnvironmentShellConnectView(APIView):
             }
             for event in AuditEvent.objects.filter(target_type="Environment", target_id=env.id, action="environment.shell_session")[:10]
         ]
+        if not authorized and _subscription_locked(env.project):
+            reason = _SUBSCRIPTION_LOCKED_MESSAGE
+        elif not authorized:
+            reason = "Shell access is limited to owners/admins, or developers on non-production environments."
+        else:
+            reason = None
         return Response(
             {
                 "authorized": authorized,
-                "reason": None if authorized else "Shell access is limited to owners/admins, or developers on non-production environments.",
+                "reason": reason,
                 "ssh_username": f"env-{env.id}",
                 "gateway_host": settings.SSH_GATEWAY_HOST,
                 "gateway_port": settings.SSH_GATEWAY_PORT,
@@ -437,8 +499,8 @@ class EnvironmentShellTicketView(APIView):
 class EnvironmentConnectView(APIView):
     """
     POST /environments/{id}/connect/ -- docs/dev/17-connect-to-app.md.
-    "Connect" in the Odoo.sh sense (auto-login as admin into the deployed
-    app) requires the deployed app itself to cooperate with a signed-token
+    "Connect" -- one-click auto-login as admin into the deployed
+    app -- requires the deployed app itself to cooperate with a signed-token
     handshake, and that handshake is necessarily different per stack
     (Odoo, Django, a generic Node app...). That per-stack piece isn't
     built yet -- this endpoint is the real extension point for it, and for
@@ -479,6 +541,8 @@ class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("Only owners/admins can back up production. Developers can back up staging/development only.")
+        if _subscription_locked(env.project):
+            _raise_subscription_locked()
         platform = PlatformConfig.objects.first()
         try:
             storage = get_backup_storage(platform)
@@ -585,6 +649,8 @@ class BackupRestoreToStagingView(APIView):
             project=backup.environment.project,
             kind="staging",
         )
+        if _subscription_locked(backup.environment.project):
+            return _subscription_locked_response()
         try:
             _execute_backup_restore(backup, target)
         except BackupStorageError as exc:
@@ -628,6 +694,8 @@ class BackupRestoreToProductionRequestView(APIView):
         role = _project_role(request.user, backup.environment.project)
         if role not in ["owner", "admin"]:
             return _deny("Only owners/admins can restore a backup onto production.")
+        if _subscription_locked(backup.environment.project):
+            return _subscription_locked_response()
 
         owner = backup.environment.project.workspace.owner
         identifier = f"{backup.id}:{target.id}"
@@ -887,6 +955,8 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
         role = _project_role(request.user, project)
         if role not in ["owner", "admin", "developer"]:
             return _deny("Only owners/admins/developers can create development environments.")
+        if _subscription_locked(project):
+            return _subscription_locked_response()
         serializer = DevelopmentEnvironmentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         branch = serializer.validated_data["branch"]
@@ -989,6 +1059,8 @@ class ProjectStagingEnvironmentCreateView(APIView):
         subscription = getattr(project, "subscription", None)
         if not subscription:
             return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
+        if _subscription_locked(project):
+            return _subscription_locked_response()
 
         serializer = StagingEnvironmentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1138,6 +1210,8 @@ class EnvironmentRefreshFromProductionView(APIView):
         production = Environment.objects.filter(project=staging.project, kind="production").first()
         if not production:
             return Response({"error": {"code": "no_production", "message": "This project has no production environment."}}, status=409)
+        if _subscription_locked(staging.project):
+            return _subscription_locked_response()
 
         # Snapshot production, rebuild staging from it, restore the real
         # dumped data, then neutralize -- the same real logic new-staging-
@@ -1180,7 +1254,7 @@ class EnvironmentRefreshFromProductionView(APIView):
 
 class EnvironmentMoveView(APIView):
     """
-    POST /environments/{id}/move/ -- Odoo.sh-style drag-and-drop
+    POST /environments/{id}/move/ -- drag-and-drop
     promote/demote between development and staging. Body:
     {"to_kind": "staging" | "development"}. The git branch never changes
     either direction -- only `Environment.kind` does. Promoting to staging
@@ -1188,7 +1262,7 @@ class EnvironmentMoveView(APIView):
     real pipeline "refresh from production" and new-staging-creation use):
     code carries over as-is, but data does not merge in from whatever the
     development environment had -- it's replaced with production's latest,
-    matching Odoo.sh's own promote semantics. Demoting to development makes
+    matching how a promotion should behave for any staged rollout. Demoting to development makes
     no destructive database change (development environments are allowed
     to start with whatever data they already have).
     """
@@ -1212,6 +1286,8 @@ class EnvironmentMoveView(APIView):
         role = _project_role(request.user, project)
         if role not in ["owner", "admin"]:
             return _deny("Only owners/admins can move environments between staging and development.")
+        if _subscription_locked(project):
+            return _subscription_locked_response()
 
         if to_kind == "staging":
             subscription = getattr(project, "subscription", None)
@@ -1276,6 +1352,8 @@ class EnvironmentMergeView(APIView):
         role = _project_role(request.user, source.project)
         if role not in ["owner", "admin"]:
             return _deny("Only owners/admins can merge branches.")
+        if _subscription_locked(source.project):
+            return _subscription_locked_response()
         if source.id == target.id:
             return Response({"error": {"code": "same_branch", "message": "Choose two different branches to merge."}}, status=400)
         gh = getattr(source.project, "github_installation", None)

@@ -231,12 +231,21 @@ GITHUB_APP_CLIENT_SECRET = config("GITHUB_APP_CLIENT_SECRET", default="")
 FRONTEND_URL = config("FRONTEND_URL", default="http://localhost:5173")
 
 # docs/dev/06-odoo-pipeline.md: an operator builds docker/odoo-base/ once
-# and pushes it to a registry they control (there's no public
-# "runcify/odoo-base" image this SaaS's own code can assume exists) --
-# this is that image's name:tag. environments/odoo_tasks.py auto-commits a
-# minimal Dockerfile referencing it into each customer's addons repo, so
-# the customer's repo never needs to contain (or know about) a Dockerfile
-# of its own.
+# per supported Odoo version and pushes each to a registry they control
+# (there's no public "runcify/odoo-base" image this SaaS's own code can
+# assume exists) -- {version} is filled in from the project's own
+# stack_version (environments/odoo_tasks.py), e.g. a project on "18"
+# resolves to "runcify/odoo-base:18.0". Before this was templated, every
+# Odoo project got the exact same hardcoded 17.0 image regardless of
+# which version the customer picked at signup -- StackConfig.versions'
+# 17/18/19 choices had no effect on what actually deployed. Building the
+# per-version image (docker/odoo-base/Dockerfile now takes a real
+# ODOO_VERSION build arg) is still a manual, one-time-per-version operator
+# step -- adding "20" to StackConfig.versions alone does not build it.
+ODOO_BASE_IMAGE_TEMPLATE = config("ODOO_BASE_IMAGE_TEMPLATE", default="runcify/odoo-base:{version}.0")
+# Fallback when a project somehow has no stack_version at all (shouldn't
+# happen for a real signup, but keeps existing rows from a version before
+# stack_version was required from breaking outright).
 ODOO_BASE_IMAGE = config("ODOO_BASE_IMAGE", default="runcify/odoo-base:17.0")
 
 # docs/install/04-deployment-engine-setup.md: the public half of the SSH

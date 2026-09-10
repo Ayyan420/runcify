@@ -341,6 +341,15 @@ export const billing = {
         body: JSON.stringify({ plan_id: planId, ...(billingPeriod ? { billing_period: billingPeriod } : {}) }),
       }
     ),
+
+  updateAddOns: (subscriptionId: string, extraRamGb: number, extraStorageGb: number) =>
+    apiFetch<{ extra_ram_gb: number; extra_storage_gb: number; extra_ram_gb_monthly_cents: number; extra_storage_gb_monthly_cents: number; charged_cents: number }>(
+      `/billing/subscriptions/${subscriptionId}/add-ons/`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ extra_ram_gb: extraRamGb, extra_storage_gb: extraStorageGb }),
+      }
+    ),
 };
 
 export const notifications = {

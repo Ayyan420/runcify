@@ -30,7 +30,7 @@ class PlanSerializer(serializers.ModelSerializer):
             "staging_cpu", "staging_ram_mb",
             "storage_gb", "included_staging_count",
             "backup_retention_daily", "backup_retention_weekly", "scheduled_backups_per_day",
-            "requires_dedicated_server",
+            "requires_dedicated_server", "max_extra_ram_gb", "max_extra_storage_gb",
             "price_monthly_cents", "price_annual_cents", "currency_code",
             "extra_staging_monthly_cents", "extra_staging_annual_cents",
             "extra_storage_gb_monthly_cents", "extra_ram_gb_monthly_cents",
@@ -69,6 +69,19 @@ class SubscriptionSerializer(serializers.ModelSerializer):
 class ChangePlanSerializer(serializers.Serializer):
     plan_id = serializers.UUIDField()
     billing_period = serializers.ChoiceField(choices=["monthly", "annual"], required=False)
+
+
+class AddOnUpdateSerializer(serializers.Serializer):
+    """
+    billing/views.py's SubscriptionAddOnView: self-service extra RAM/
+    storage under the *current* plan, distinct from a full plan change.
+    Absolute values (not deltas) -- the same way the plan picker sends a
+    whole new plan_id rather than "add one tier," so a slow double-click
+    can't double-apply.
+    """
+
+    extra_ram_gb = serializers.IntegerField(min_value=0, max_value=64)
+    extra_storage_gb = serializers.IntegerField(min_value=0, max_value=1000)
 
 
 class InvoiceSerializer(serializers.ModelSerializer):

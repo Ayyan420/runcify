@@ -147,6 +147,142 @@ class _ProjectFixtureTestCase(TestCase):
         self.staging = self.project.environments.get(kind="staging")
 
 
+class ExtraRamAppliesToRealContainerLimitTests(_ProjectFixtureTestCase):
+    """
+    billing.Subscription.extra_ram_gb is a real, billed add-on (billing/
+    tasks.py's nightly overage billing charges for it every period) --
+    but deployment_engine/coolify_engine.py's _memory_limit() used to
+    ignore it completely, computing the container's real memory limit
+    from plan.production_ram_mb alone. A customer (or operator, via
+    Django Admin) could have extra RAM billed for months without their
+    production container ever actually receiving it.
+    """
+
+    def test_production_memory_limit_includes_extra_ram_gb(self):
+        from deployment_engine.coolify_engine import _memory_limit
+
+        self.project.subscription.extra_ram_gb = 2
+        self.project.subscription.save(update_fields=["extra_ram_gb"])
+        self.production.refresh_from_db()
+
+        self.assertEqual(_memory_limit(self.production), f"{self.plan.production_ram_mb + 2048}m")
+
+    def test_staging_memory_limit_is_unaffected_by_extra_ram_gb(self):
+        """extra_ram_gb is a production-tier add-on, same as extra_staging_count."""
+        from deployment_engine.coolify_engine import _memory_limit
+
+        self.project.subscription.extra_ram_gb = 2
+        self.project.subscription.save(update_fields=["extra_ram_gb"])
+        self.staging.refresh_from_db()
+
+        self.assertEqual(_memory_limit(self.staging), f"{self.plan.staging_ram_mb}m")
+
+    def test_no_extra_ram_means_unchanged_behavior(self):
+        from deployment_engine.coolify_engine import _memory_limit
+
+        self.assertEqual(_memory_limit(self.production), f"{self.plan.production_ram_mb}m")
+
+
+class SubscriptionLockTests(_ProjectFixtureTestCase):
+    """
+    A suspended/expired/cancelled project used to still let a customer
+    redeploy, create new staging/development environments, promote, or
+    merge branches -- billing/tasks.py stopping the running containers
+    once at the moment of suspension did nothing to stop new
+    infrastructure work being triggered immediately afterward. "Suspended"
+    now actually blocks it at the API level. past_due/grace deliberately
+    stay unlocked -- matching this project's own "grace period, not
+    immediate lockout" design.
+    """
+
+    def _lock(self, status="suspended"):
+        self.project.subscription.status = status
+        self.project.subscription.save(update_fields=["status"])
+
+    def test_suspended_project_cannot_redeploy(self):
+        self._lock("suspended")
+        res = self.client.post(f"/api/environments/{self.production.id}/deploy/")
+        self.assertEqual(res.status_code, 402)
+        self.assertEqual(res.json()["error"]["code"], "subscription_locked")
+
+    def test_expired_project_cannot_create_a_staging_environment(self):
+        self._lock("expired")
+        res = self.client.post(f"/api/projects/{self.project.id}/environments/staging/", {"branch": "uat"}, format="json")
+        self.assertEqual(res.status_code, 402)
+
+    def test_cancelled_project_cannot_create_a_development_environment(self):
+        self._lock("cancelled")
+        res = self.client.post(
+            f"/api/projects/{self.project.id}/environments/development/",
+            {"branch": "feature/x", "source_branch": "main"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 402)
+
+    def test_suspended_project_cannot_refresh_staging(self):
+        self._lock("suspended")
+        res = self.client.post(f"/api/environments/{self.staging.id}/refresh-from-production/")
+        self.assertEqual(res.status_code, 402)
+
+    def test_suspended_project_cannot_promote_a_branch(self):
+        self._lock("suspended")
+        res = self.client.post(f"/api/environments/{self.staging.id}/move/", {"to_kind": "development"}, format="json")
+        self.assertEqual(res.status_code, 402)
+
+    def test_past_due_project_can_still_redeploy(self):
+        """past_due/grace are deliberately not locked -- only the
+        terminal non-paying states are."""
+        self._lock("past_due")
+        res = self.client.post(f"/api/environments/{self.production.id}/deploy/")
+        self.assertNotEqual(res.status_code, 402)
+
+    def test_trialing_project_is_unaffected(self):
+        res = self.client.post(f"/api/environments/{self.production.id}/deploy/")
+        self.assertNotEqual(res.status_code, 402)
+
+    def test_suspended_project_cannot_create_a_manual_backup(self):
+        self._lock("suspended")
+        res = self.client.post(f"/api/environments/{self.production.id}/backups/", "{}", content_type="application/json")
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.json()["error"]["code"], "subscription_locked")
+
+    def test_suspended_project_cannot_restore_to_staging(self):
+        res = self.client.post(f"/api/environments/{self.production.id}/backups/", "{}", content_type="application/json")
+        backup_id = res.json()["id"]
+        self._lock("suspended")
+
+        res = self.client.post(
+            f"/api/environments/backups/{backup_id}/restore-to-staging/",
+            {"target_environment_id": str(self.staging.id)},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 402)
+
+    def test_suspended_project_cannot_request_a_production_restore(self):
+        res = self.client.post(f"/api/environments/{self.production.id}/backups/", "{}", content_type="application/json")
+        backup_id = res.json()["id"]
+        self._lock("suspended")
+
+        res = self.client.post(
+            f"/api/environments/backups/{backup_id}/restore-to-production/request/",
+            {"target_environment_id": str(self.production.id)},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 402)
+
+    def test_suspended_project_cannot_get_a_shell_ticket(self):
+        self._lock("suspended")
+        res = self.client.post(f"/api/environments/{self.production.id}/shell/ticket/")
+        self.assertEqual(res.status_code, 403)
+
+    def test_suspended_project_shell_connect_info_reports_unauthorized(self):
+        self._lock("suspended")
+        res = self.client.get(f"/api/environments/{self.production.id}/shell/connect/")
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.json()["authorized"])
+        self.assertIn("suspended", res.json()["reason"].lower())
+
+
 class DomainSSLUploadTests(_ProjectFixtureTestCase):
     FAKE_CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----"
     FAKE_KEY = "-----BEGIN PRIVATE KEY-----\nMIIBfake\n-----END PRIVATE KEY-----"

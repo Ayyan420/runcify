@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from billing.models import Plan, Subscription
 from billing.serializers import SubscriptionSerializer
-from branding.models import DatabaseOption, StackConfig
+from branding.models import DatabaseOption, PlatformConfig, StackConfig
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.models import Environment, Domain
 from environments.tasks import trigger_deployment
@@ -15,7 +15,16 @@ from github_integration.client import GitHubIntegrationError, add_deploy_key, br
 from infrastructure.models import DeploymentRegion
 from projects.models import GitHubInstallation, Project, ProjectInvitation, ProjectMember, ProjectRuntimeConfig
 
-TRIAL_DAYS = 30
+# branding.PlatformConfig.trial_days is the real, admin-editable source of
+# truth (Ops Panel -> Platform configuration -> Payments) -- this was a
+# hardcoded 30 that PlatformConfig.trial_days never actually fed into, so
+# changing the admin field silently did nothing to real signups.
+DEFAULT_TRIAL_DAYS = 7
+
+
+def trial_days() -> int:
+    platform = PlatformConfig.objects.first()
+    return platform.trial_days if platform else DEFAULT_TRIAL_DAYS
 
 
 def runtime_defaults_for_stack(stack):
@@ -340,7 +349,7 @@ class ProjectCreateSerializer(serializers.Serializer):
                 plan=validated_data["plan"],
                 billing_period=validated_data["billing_period"],
                 status="trialing" if validated_data["start_trial"] else "active",
-                trial_ends_at=timezone.now() + timezone.timedelta(days=TRIAL_DAYS)
+                trial_ends_at=timezone.now() + timezone.timedelta(days=trial_days())
                 if validated_data["start_trial"]
                 else None,
                 extra_staging_count=max(0, len(validated_data["staging_branches"]) - validated_data["plan"].included_staging_count),
