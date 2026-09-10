@@ -64,6 +64,7 @@ INSTALLED_APPS = [
     "branding",
     "audit",
     "infrastructure",
+    "notifications",
 ]
 
 MIDDLEWARE = [

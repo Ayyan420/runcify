@@ -21,6 +21,7 @@ from deployment_engine.adapter import get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment, Environment
+from notifications.utils import notify_project
 
 
 @shared_task(bind=True, max_retries=0)
@@ -46,6 +47,11 @@ def run_deployment(self, deployment_id):
                 deployment.log_ref = str(exc)
                 deployment.save(update_fields=["status", "finished_at", "log_ref"])
                 record("deployment.failed", deployment, metadata={"error": str(exc)})
+                notify_project(
+                    environment.project, "deployment_failed",
+                    f"Deployment failed on {environment.kind} ({environment.branch})",
+                    str(exc)[:2000], severity="critical",
+                )
                 return
 
             deployment.status = "deploying"
@@ -240,6 +246,12 @@ def run_scheduled_backups():
                 f"Scheduled backup failed for {environment.project.name} ({environment.kind})",
                 f"Backup storage is unavailable: {exc}",
             )
+            notify_project(
+                environment.project, "backup_failed",
+                f"Scheduled backup failed on {environment.kind}",
+                "Backup storage is temporarily unavailable. This has been reported to the operator.",
+                severity="critical",
+            )
             continue
 
         if per_day > 0:
@@ -254,6 +266,12 @@ def run_scheduled_backups():
                     alert_operator(
                         f"Scheduled backup failed for {environment.project.name} ({environment.kind})",
                         str(exc),
+                    )
+                    notify_project(
+                        environment.project, "backup_failed",
+                        f"Scheduled backup failed on {environment.kind}",
+                        str(exc)[:2000],
+                        severity="critical",
                     )
                 else:
                     backup = BackupRecord.objects.create(

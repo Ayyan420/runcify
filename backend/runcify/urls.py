@@ -25,6 +25,7 @@ urlpatterns = [
     path("api/infrastructure/", include("infrastructure.urls")),
     path("api/projects/", include("projects.urls")),
     path("api/environments/", include("environments.urls")),
+    path("api/notifications/", include("notifications.urls")),
     path("api/webhooks/github/", GitHubWebhookView.as_view(), name="webhook-github"),
     # docs/dev/14-payment-providers.md: one generic endpoint, provider
     # dispatched by slug -- /api/webhooks/stripe/, later /api/webhooks/<other>/.

@@ -20,10 +20,14 @@ def _billing_role(user, project):
 class PlanListView(generics.ListAPIView):
     """
     docs/user/03-deploying-a-project.md: "Choose your plan" needs a real
-    catalog to render, filterable by stack via ?stack=.
+    catalog to render, filterable by stack via ?stack=. Public (AllowAny),
+    not IsAuthenticated -- plan name/price/specs are exactly the
+    information a marketing homepage needs to show pricing to a visitor
+    who hasn't signed up yet, same as any real SaaS pricing page. Nothing
+    here is customer- or account-specific.
     """
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     serializer_class = PlanSerializer
 
     def get_queryset(self):

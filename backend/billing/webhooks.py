@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 
 from billing.models import Invoice, ProcessedWebhookEvent, Subscription
 from billing.providers.base import ProviderEvent
+from notifications.utils import notify_project
 from billing.providers.registry import get_provider
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,12 @@ class PaymentWebhookView(APIView):
             # docs/dev/07-billing-state-machine.md: further escalation
             # (past_due -> grace -> suspended) happens in the nightly
             # reconciliation job (billing/tasks.py), not here.
+            notify_project(
+                sub.project, "subscription_past_due",
+                "Payment failed",
+                "Your most recent payment failed. Update your payment method to avoid service interruption.",
+                severity="critical",
+            )
         Invoice.objects.create(
             subscription=sub, amount_cents=event.amount_cents, status="failed",
             provider_invoice_id=event.event_id,

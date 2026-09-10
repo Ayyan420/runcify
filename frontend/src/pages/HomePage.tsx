@@ -24,10 +24,14 @@ import {
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../api/client";
-import { branding } from "../api/endpoints";
-import type { StackConfig } from "../api/types";
+import { billing, branding } from "../api/endpoints";
+import type { Plan, StackConfig } from "../api/types";
 import { useBranding } from "../context/BrandingContext";
 import { Reveal } from "../components/Reveal";
+
+function formatPrice(cents: number, currency = "USD") {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 0 }).format(cents / 100);
+}
 
 const FEATURES = [
   { icon: GitBranch, title: "GitHub deployments", text: "Connect a repository, map branches, and deploy production, staging, and development environments — every branch a real, isolated environment with its own database and subdomain.", tint: "" },
@@ -80,26 +84,17 @@ const TRUST_ITEMS = [
   { icon: DatabaseBackup, title: "Recoverable by design", text: "Backups you can actually restore — tested restore paths into staging, not just a checkbox." },
 ];
 
-const PRICING_TIERS = [
-  {
-    name: "Starter",
-    sub: "Small Node, Django, FastAPI, Flask or static apps",
-    specs: ["1 production environment", "1 staging environment included", "Shared-tier CPU / RAM", "Daily backups"],
-    featured: false,
-  },
-  {
-    name: "Business",
-    sub: "Odoo and production workloads",
-    specs: ["Production + multiple staging environments", "Dedicated CPU / RAM tier", "On-demand development branches", "Priority backup retention"],
-    featured: true,
-  },
-  {
-    name: "Scale",
-    sub: "Multi-region, high-availability projects",
-    specs: ["Dedicated server placement", "Custom CPU / RAM / storage", "Extra staging, RAM, and storage add-ons", "Regional placement across providers"],
-    featured: false,
-  },
-];
+function planSpecs(plan: Plan): string[] {
+  return [
+    `${plan.production_cpu} vCPU · ${(plan.production_ram_mb / 1024).toFixed(1)}GB RAM (production)`,
+    `${plan.included_staging_count} staging environment${plan.included_staging_count === 1 ? "" : "s"} included`,
+    `${plan.storage_gb}GB storage`,
+    plan.scheduled_backups_per_day > 0
+      ? `${plan.scheduled_backups_per_day}x daily backups, ${plan.backup_retention_daily}-day retention`
+      : "Manual backups",
+    plan.requires_dedicated_server ? "Dedicated server" : "Shared server placement",
+  ];
+}
 
 const FAQS = [
   { q: "How long is the free trial?", a: "Every new project can start on a 30-day trial with full access to its plan. Add a subscription any time before the trial ends to keep it running uninterrupted." },
@@ -196,6 +191,8 @@ function FaqItem({ q, a, open, onToggle }: { q: string; a: string; open: boolean
 export function HomePage() {
   const brand = useBranding();
   const [stacks, setStacks] = useState<StackConfig[] | null>(null);
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [pricingPeriod, setPricingPeriod] = useState<"monthly" | "annual">("monthly");
   const [openFaq, setOpenFaq] = useState(0);
   const [contactSent, setContactSent] = useState(false);
   const [contactSending, setContactSending] = useState(false);
@@ -206,6 +203,7 @@ export function HomePage() {
 
   useEffect(() => {
     branding.stacks().then((res) => setStacks(res.results)).catch(() => setStacks([]));
+    billing.listPlans().then((res) => setPlans(res.results)).catch(() => setPlans([]));
   }, []);
 
   const onContactSubmit = async (e: FormEvent) => {
@@ -422,29 +420,64 @@ export function HomePage() {
           <Reveal>
             <div className="public-section-head">
               <div className="public-kicker" style={{ display: "inline-flex" }}><Building2 size={14} />Pricing</div>
-              <h2>One plan per project, priced for what it actually needs</h2>
-              <p>Exact pricing depends on stack, resources, region, and staging count — shown before you pay, with a 30-day trial on every plan.</p>
+              <h2>Real pricing, per project</h2>
+              <p>Every plan includes a 30-day trial. Extra staging environments, RAM, and storage are available as add-ons on any plan.</p>
             </div>
           </Reveal>
-          <div className="pricing-grid">
-            {PRICING_TIERS.map((tier) => (
-              <Reveal key={tier.name} className={`card pricing-card ${tier.featured ? "featured" : ""}`}>
-                {tier.featured && <span className="pricing-badge">Most popular</span>}
-                <h3>{tier.name}</h3>
-                <div className="pricing-sub">{tier.sub}</div>
-                <div className="pricing-price">Custom<span> / project</span></div>
-                <ul className="pricing-list">
-                  {tier.specs.map((s) => (
-                    <li key={s}><Check size={16} />{s}</li>
-                  ))}
-                </ul>
-                <Link to="/signup" className={`btn ${tier.featured ? "" : "btn-secondary"}`} style={{ justifyContent: "center" }}>
-                  Start free trial
-                </Link>
-              </Reveal>
-            ))}
-          </div>
-          <p className="pricing-note">All tiers include a 30-day trial. Add extra staging environments, RAM, or storage to any plan later.</p>
+          <Reveal className="pricing-toggle">
+            <button
+              type="button"
+              className={pricingPeriod === "monthly" ? "active" : ""}
+              onClick={() => setPricingPeriod("monthly")}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              className={pricingPeriod === "annual" ? "active" : ""}
+              onClick={() => setPricingPeriod("annual")}
+            >
+              Annual <span className="pricing-save">save ~17%</span>
+            </button>
+          </Reveal>
+          {!plans ? (
+            <p className="muted" style={{ textAlign: "center" }}>Loading plans…</p>
+          ) : plans.length === 0 ? (
+            <p className="muted" style={{ textAlign: "center" }}>Pricing isn't configured yet — contact us below.</p>
+          ) : (
+            <div className="pricing-grid">
+              {plans.map((plan, i) => {
+                const priceCents = pricingPeriod === "monthly" ? plan.price_monthly_cents : plan.price_annual_cents;
+                const extraStagingCents = pricingPeriod === "monthly" ? plan.extra_staging_monthly_cents : plan.extra_staging_annual_cents;
+                const featured = i === Math.floor((plans.length - 1) / 2);
+                return (
+                  <Reveal key={plan.id} delay={i * 60} className={`card pricing-card ${featured ? "featured" : ""}`}>
+                    {featured && <span className="pricing-badge">Popular</span>}
+                    <h3>{plan.name}</h3>
+                    <div className="pricing-sub">{plan.stack === "any" ? "Any stack" : plan.stack.replace("_", " ")}</div>
+                    <div className="pricing-price">
+                      {formatPrice(priceCents, plan.currency_code)}
+                      <span> / {pricingPeriod === "monthly" ? "mo" : "yr"}</span>
+                    </div>
+                    <ul className="pricing-list">
+                      {planSpecs(plan).map((s) => (
+                        <li key={s}><Check size={16} />{s}</li>
+                      ))}
+                    </ul>
+                    {extraStagingCents > 0 && (
+                      <p className="pricing-addon">
+                        + {formatPrice(extraStagingCents, plan.currency_code)}/{pricingPeriod === "monthly" ? "mo" : "yr"} per extra staging environment
+                      </p>
+                    )}
+                    <Link to="/signup" className={`btn ${featured ? "" : "btn-secondary"}`} style={{ justifyContent: "center" }}>
+                      Start free trial
+                    </Link>
+                  </Reveal>
+                );
+              })}
+            </div>
+          )}
+          <p className="pricing-note">All plans include a 30-day trial. Add extra staging environments, RAM, or storage to any plan later.</p>
         </section>
 
         <section id="faq" className="public-section alt">

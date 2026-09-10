@@ -316,3 +316,24 @@ export interface ShellTicket {
   ticket: string;
   ws_url: string;
 }
+
+export type NotificationKind =
+  | "backup_failed"
+  | "deployment_failed"
+  | "trial_ending"
+  | "subscription_past_due"
+  | "subscription_expired";
+
+export type NotificationSeverity = "info" | "warning" | "critical";
+
+export interface AppNotification {
+  id: string;
+  project_id: string;
+  project_name: string;
+  kind: NotificationKind;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  read_at: string | null;
+  created_at: string;
+}

@@ -1,5 +1,6 @@
 import { apiFetch, setTokens } from "./client";
 import type {
+  AppNotification,
   Backup,
   Brand,
   DateRange,
@@ -340,4 +341,16 @@ export const billing = {
         body: JSON.stringify({ plan_id: planId, ...(billingPeriod ? { billing_period: billingPeriod } : {}) }),
       }
     ),
+};
+
+export const notifications = {
+  list: (projectId?: string) =>
+    apiFetch<Paginated<AppNotification>>(`/notifications/${projectId ? `?project_id=${projectId}` : ""}`),
+
+  unreadCount: () => apiFetch<{ unread_count: number }>("/notifications/unread-count/"),
+
+  markRead: (id: string) => apiFetch<AppNotification>(`/notifications/${id}/read/`, { method: "POST" }),
+
+  markAllRead: (projectId?: string) =>
+    apiFetch<{ marked: boolean }>(`/notifications/read-all/${projectId ? `?project_id=${projectId}` : ""}`, { method: "POST" }),
 };

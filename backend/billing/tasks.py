@@ -13,10 +13,14 @@ from django.utils import timezone
 from audit.models import record
 from billing.models import PricingRule, Subscription
 from billing.providers.registry import get_provider
+from branding.email_delivery import send_platform_email
 from deployment_engine.adapter import get_engine
+from notifications.models import Notification
+from notifications.utils import notify_project
 
 TRIAL_GRACE_PERIOD = timedelta(days=7)
 SUSPENDED_GRACE_PERIOD = timedelta(days=14)  # longer than trial's -- see dev/07-billing-state-machine.md
+TRIAL_REMINDER_DAYS = [14, 7, 3, 1]
 
 
 @shared_task
@@ -125,5 +129,33 @@ def _bill_extra_usage():
 
 
 def _reminder_emails():
-    # TODO: send at 14/7/3/1 days remaining, per docs/user/08-billing-and-trial.md.
-    pass
+    """
+    docs/user/08-billing-and-trial.md: send at 14/7/3/1 days remaining on
+    a trial. Was a literal `pass` -- customers on a trial got no warning
+    before it expired and their environments were stopped (see
+    _expire_overdue_trials above). Dedupes on "already sent a trial_ending
+    Notification for this project today" rather than tracking a
+    last-reminder-sent field, since this task already only runs once a
+    night -- a second run the same day (e.g. a manual retrigger) must not
+    re-send the same day's reminder.
+    """
+    now = timezone.now()
+    today = now.date()
+    trialing = Subscription.objects.filter(status="trialing", trial_ends_at__isnull=False).select_related(
+        "project__workspace__owner", "project"
+    )
+    for sub in trialing:
+        days_left = (sub.trial_ends_at.date() - today).days
+        if days_left not in TRIAL_REMINDER_DAYS:
+            continue
+        if Notification.objects.filter(project=sub.project, kind="trial_ending", created_at__date=today).exists():
+            continue
+        plural = "" if days_left == 1 else "s"
+        title = f"Your trial ends in {days_left} day{plural}"
+        message = (
+            f"{sub.project.name}'s trial ends on {sub.trial_ends_at:%b %d, %Y}. "
+            "Add a payment method before then to keep it running without interruption."
+        )
+        notify_project(sub.project, "trial_ending", title, message, severity="critical" if days_left <= 3 else "warning")
+        owner_email = sub.project.workspace.owner.email
+        send_platform_email(owner_email, title, message)

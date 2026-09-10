@@ -7,6 +7,7 @@ import { useBranding } from "../context/BrandingContext";
 import { useTheme } from "../context/ThemeContext";
 import type { Project } from "../api/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { NotificationBell } from "./NotificationBell";
 
 function initials(email: string) {
   return email.slice(0, 2).toUpperCase();
@@ -69,13 +70,16 @@ export function Layout({ children }: { children: ReactNode }) {
             )}
             {brand.product_name}
           </Link>
-          <button
-            className="theme-toggle"
-            title={isDark ? "Switch to light mode" : "Switch to dark mode"}
-            onClick={() => setTheme(isDark ? "light" : "dark")}
-          >
-            {isDark ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <NotificationBell />
+            <button
+              className="theme-toggle"
+              title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+            >
+              {isDark ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+          </div>
         </div>
 
         <nav className="app-nav">
