@@ -1,0 +1,144 @@
+from django.contrib import admin
+
+from branding.models import (
+    BrandConfig,
+    ContactMessage,
+    DatabaseOption,
+    EmailConfig,
+    PlatformBackupRecord,
+    PlatformConfig,
+    SocialLink,
+    StackConfig,
+    TeamMember,
+)
+
+
+@admin.register(BrandConfig)
+class BrandConfigAdmin(admin.ModelAdmin):
+    fieldsets = [
+        ("Branding", {"fields": ["product_name", "logo", "logo_url", "favicon", "favicon_url", "primary_color", "support_email", "default_environment_domain"]}),
+        ("SEO", {"fields": ["seo_title", "seo_description", "seo_keywords", "seo_og_image"]}),
+        ("Login providers", {"fields": ["google_oauth_enabled", "google_oauth_client_id"]}),
+        ("Legal", {"fields": ["terms_of_service", "privacy_policy"], "description": "Plain text, rendered as paragraphs on /terms and /privacy. Have counsel review before relying on this for a real launch."}),
+    ]
+
+    def has_add_permission(self, request):
+        # Single-row table -- docs/dev/11-branding-and-white-label.md.
+        return not BrandConfig.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SocialLink)
+class SocialLinkAdmin(admin.ModelAdmin):
+    list_display = ["platform", "label", "url", "is_active", "sort_order"]
+    list_filter = ["platform", "is_active"]
+    search_fields = ["label", "url"]
+
+
+@admin.register(TeamMember)
+class TeamMemberAdmin(admin.ModelAdmin):
+    list_display = ["name", "role_title", "is_active", "sort_order"]
+    list_filter = ["is_active"]
+    search_fields = ["name", "role_title"]
+
+
+@admin.register(ContactMessage)
+class ContactMessageAdmin(admin.ModelAdmin):
+    list_display = ["name", "email", "notified", "handled_at", "created_at"]
+    list_filter = ["notified", "handled_at"]
+    search_fields = ["name", "email", "message"]
+    readonly_fields = ["name", "email", "message", "notified", "created_at"]
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(StackConfig)
+class StackConfigAdmin(admin.ModelAdmin):
+    list_display = ["label", "stack", "default_database_key", "allowed_database_keys", "is_active", "sort_order"]
+    list_filter = ["is_active", "stack"]
+    search_fields = ["label", "subtitle"]
+    fieldsets = [
+        (None, {"fields": ["stack", "label", "subtitle", "versions", "is_active", "sort_order"]}),
+        ("Database availability", {"fields": ["default_database_key", "allowed_database_keys"]}),
+        ("Starter template", {"fields": ["template_repo"]}),
+    ]
+
+
+@admin.register(DatabaseOption)
+class DatabaseOptionAdmin(admin.ModelAdmin):
+    list_display = ["label", "key", "is_active", "sort_order"]
+    list_filter = ["is_active", "key"]
+    search_fields = ["label", "description"]
+
+
+@admin.register(PlatformConfig)
+class PlatformConfigAdmin(admin.ModelAdmin):
+    fieldsets = [
+        ("Deployment", {"fields": ["deployment_mode"]}),
+        ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code", "trial_days"]}),
+        ("Backups", {"fields": ["backups_enabled", "backup_target", "backup_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled"]}),
+        (
+            "Runcify's own database backup",
+            {
+                "fields": ["self_backup_enabled", "self_backup_retention_count"],
+                "description": (
+                    "This backs up Runcify's OWN database (every account, project, subscription, "
+                    "billing record) -- not customer environments, which is what the 'Backups' "
+                    "section above controls. Runs daily via celery-beat (branding.tasks."
+                    "run_platform_backup) to the same backup_target selected above. See PlatformBackupRecord below for the list."
+                ),
+            },
+        ),
+        ("Development environments", {"fields": ["development_database_mode"]}),
+    ]
+
+    def has_add_permission(self, request):
+        return not PlatformConfig.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PlatformBackupRecord)
+class PlatformBackupRecordAdmin(admin.ModelAdmin):
+    # Append-only, same reasoning as environments.admin.DeploymentAdmin --
+    # these come from a real pg_dump run, not something to hand-edit.
+    list_display = ["created_at", "size_bytes", "checksum"]
+    readonly_fields = [f.name for f in PlatformBackupRecord._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(EmailConfig)
+class EmailConfigAdmin(admin.ModelAdmin):
+    fieldsets = [
+        ("Status", {"fields": ["enabled", "provider"]}),
+        ("Sender", {"fields": ["from_name", "from_email", "reply_to_email"]}),
+        ("SMTP server (custom_smtp / gmail / outlook / ses / azure)", {"fields": ["host", "port", "security", "username", "password", "timeout_seconds"]}),
+        (
+            "OAuth app (gmail_oauth / microsoft_oauth)",
+            {
+                "fields": ["oauth_client_id", "oauth_client_secret", "oauth_refresh_token", "oauth_tenant_id"],
+                "description": (
+                    "gmail_oauth: create an OAuth client in Google Cloud Console with the "
+                    "gmail.send scope, then obtain a refresh token once via its consent screen. "
+                    "microsoft_oauth: register an app in Azure Portal with Mail.Send permission "
+                    "and do the same. Only the refresh token is stored long-term; each send "
+                    "exchanges it for a short-lived access token."
+                ),
+            },
+        ),
+    ]
+
+    def has_add_permission(self, request):
+        return not EmailConfig.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False

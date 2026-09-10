@@ -1,0 +1,303 @@
+from unittest.mock import Mock, patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from billing.models import Plan, PricingRule, Subscription
+from billing.tasks import _bill_extra_usage
+from infrastructure.models import Server
+from projects.models import Project, ProjectMember
+from workspaces.models import Workspace
+
+
+class _ProjectFixtureTestCase(TestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("owner@example.com", "password12345")
+        self.workspace = Workspace.objects.create(name="Owner Workspace", owner=self.owner)
+        self.small_plan = Plan.objects.create(
+            name="Starter", stack="any",
+            production_cpu=1, production_ram_mb=1024, production_workers=0,
+            staging_cpu=1, staging_ram_mb=1024, storage_gb=10,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=1000, price_annual_cents=10000,
+        )
+        self.big_plan = Plan.objects.create(
+            name="Pro", stack="any",
+            production_cpu=4, production_ram_mb=8192, production_workers=2,
+            staging_cpu=2, staging_ram_mb=2048, storage_gb=50,
+            included_staging_count=3, backup_retention_daily=14, backup_retention_weekly=8,
+            scheduled_backups_per_day=2, price_monthly_cents=5000, price_annual_cents=50000,
+        )
+        self.odoo_only_plan = Plan.objects.create(
+            name="Odoo Pro", stack="odoo",
+            production_cpu=4, production_ram_mb=8192, production_workers=2,
+            staging_cpu=2, staging_ram_mb=2048, storage_gb=50,
+            included_staging_count=1, backup_retention_daily=14, backup_retention_weekly=8,
+            scheduled_backups_per_day=2, price_monthly_cents=6000, price_annual_cents=60000,
+        )
+        Server.objects.create(
+            name="local-test-server", provider="other", region="local", hostname_or_ip="127.0.0.1",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="test-server",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        res = self.client.post(
+            "/api/projects/",
+            {
+                "name": "Node App", "stack": "node", "stack_version": "node-22", "database": "postgres",
+                "plan_id": str(self.small_plan.id), "billing_period": "monthly", "start_trial": True,
+                "installation_id": "manual-test", "repo_full_name": "example/node-app", "default_branch": "main",
+                "staging_branches": ["staging"], "repo_source": "imported",
+                "runtime_config": {"start_command": "npm run start", "app_port": 3000, "health_check_path": "/"},
+            },
+            format="json",
+        )
+        assert res.status_code == 201, res.data
+        self.project = Project.objects.get(id=res.data["id"])
+        self.subscription = self.project.subscription
+
+
+class ChangePlanTests(_ProjectFixtureTestCase):
+    def test_trialing_subscription_must_pay_before_plan_changes(self):
+        """
+        A subscription that's never been billed must not get a plan
+        change for free -- the request stages pending_plan and hands back
+        a checkout URL, but Subscription.plan does NOT change yet.
+        """
+        self.big_plan.stripe_price_monthly_id = "price_big_monthly"
+        self.big_plan.save(update_fields=["stripe_price_monthly_id"])
+
+        with patch("billing.views.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            mock_provider.create_checkout_session.return_value = Mock(
+                checkout_url="https://checkout.stripe.com/test", provider_session_id="cs_test_123"
+            )
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        body = res.json()
+        self.assertFalse(body["changed"])
+        self.assertTrue(body["checkout_required"])
+        self.assertEqual(body["checkout_url"], "https://checkout.stripe.com/test")
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.small_plan.id)  # unchanged
+        self.assertEqual(self.subscription.pending_plan_id, self.big_plan.id)
+
+    def test_pending_plan_only_applies_once_checkout_completes(self):
+        """End-to-end: request change-plan (stages pending_plan), then
+        simulate the provider's checkout_completed webhook and confirm
+        that's what actually flips Subscription.plan."""
+        from billing.providers.base import ProviderEvent
+        from billing.webhooks import PaymentWebhookView
+
+        with patch("billing.views.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            mock_provider.create_checkout_session.return_value = Mock(
+                checkout_url="https://checkout.stripe.com/test", provider_session_id="cs_test_123"
+            )
+            self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.small_plan.id)  # still unchanged
+
+        event = ProviderEvent(
+            event_id="evt_1", event_type="checkout_completed",
+            provider_subscription_id="sub_new_123", raw={},
+            client_reference_id=str(self.subscription.id), provider_customer_id="cus_new_123",
+        )
+        PaymentWebhookView()._on_checkout_completed(self.subscription, event)
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.big_plan.id)
+        self.assertIsNone(self.subscription.pending_plan_id)
+        self.assertEqual(self.subscription.status, "active")
+
+    def test_webhook_finds_subscription_by_client_reference_id_on_first_checkout(self):
+        """The very first checkout_completed for a subscription can't match
+        by provider_subscription_id (it's still empty locally) -- the view
+        must fall back to client_reference_id and backfill the id."""
+        with patch("stripe.Webhook.construct_event") as mock_construct:
+            # A real Stripe SDK response object, not a plain dict -- see
+            # _FakeStripeObject's docstring below for why that distinction
+            # is exactly what this test guards against regressing.
+            mock_construct.return_value = {
+                "id": "evt_1",
+                "type": "checkout.session.completed",
+                "data": {"object": _FakeStripeObject({
+                    "id": "cs_test_123", "subscription": "sub_new_123",
+                    "customer": "cus_new_123", "client_reference_id": str(self.subscription.id),
+                })},
+            }
+            res = self.client.post(
+                "/api/webhooks/stripe/", data=b"{}", content_type="application/json",
+                HTTP_STRIPE_SIGNATURE="test",
+            )
+
+        self.assertEqual(res.status_code, 200, res.content)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.provider_subscription_id, "sub_new_123")
+        self.assertEqual(self.subscription.provider_customer_id, "cus_new_123")
+        self.assertEqual(self.subscription.status, "active")
+
+    def test_cannot_switch_to_a_plan_scoped_to_a_different_stack(self):
+        res = self.client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+            {"plan_id": str(self.odoo_only_plan.id)},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["error"]["code"], "stack_mismatch")
+
+    def test_developer_cannot_change_plan(self):
+        # Subscription.objects.for_user() (billing/models.py's
+        # SubscriptionQuerySet, same WorkspaceScopedQuerySet.for_user()
+        # SubscriptionCheckoutView already relies on) only resolves
+        # subscriptions for the *workspace owner* -- a project member who
+        # isn't the workspace owner can't reach the object at all, so this
+        # 404s before the owner/admin role check ever runs. Pre-existing
+        # billing-visibility behavior, not something this endpoint changes.
+        developer = get_user_model().objects.create_user("dev@example.com", "password12345")
+        ProjectMember.objects.create(project=self.project, user=developer, role="developer")
+        client = APIClient()
+        client.force_authenticate(developer)
+
+        res = client.patch(
+            f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+            {"plan_id": str(self.big_plan.id)},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 404)
+
+    def test_live_subscription_goes_through_the_payment_provider(self):
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_123"
+        self.subscription.provider_customer_id = "cus_live_123"
+        self.subscription.save(update_fields=["status", "provider_subscription_id", "provider_customer_id"])
+
+        with patch("billing.views.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        mock_provider.change_subscription_plan.assert_called_once()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.big_plan.id)
+
+
+class ExtraUsageBillingTests(_ProjectFixtureTestCase):
+    def setUp(self):
+        super().setUp()
+        PricingRule.objects.create(
+            resource_type="staging_environment", stack="", unit_price_monthly_cents=500, unit_price_annual_cents=5000,
+        )
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_123"
+        self.subscription.provider_customer_id = "cus_live_123"
+        self.subscription.extra_staging_count = 2
+        self.subscription.save(
+            update_fields=["status", "provider_subscription_id", "provider_customer_id", "extra_staging_count"]
+        )
+
+    def test_bills_once_for_extra_usage(self):
+        with patch("billing.tasks.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            _bill_extra_usage()
+
+        mock_provider.create_addon_invoice_item.assert_called_once()
+        _, kwargs = mock_provider.create_addon_invoice_item.call_args
+        self.assertEqual(kwargs["amount_cents"], 1000)  # 2 * 500 cents
+        self.subscription.refresh_from_db()
+        self.assertIsNotNone(self.subscription.extra_usage_billed_through)
+
+    def test_does_not_bill_twice_without_a_new_period(self):
+        with patch("billing.tasks.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            _bill_extra_usage()
+            _bill_extra_usage()
+
+        mock_provider.create_addon_invoice_item.assert_called_once()
+
+    def test_bills_again_once_a_new_period_starts(self):
+        with patch("billing.tasks.get_provider") as mock_get_provider:
+            mock_provider = mock_get_provider.return_value
+            _bill_extra_usage()
+
+            self.subscription.current_period_end = timezone.now() + timezone.timedelta(days=30)
+            self.subscription.save(update_fields=["current_period_end"])
+            _bill_extra_usage()
+
+        self.assertEqual(mock_provider.create_addon_invoice_item.call_count, 2)
+
+    def test_no_overage_means_no_billing_call(self):
+        self.subscription.extra_staging_count = 0
+        self.subscription.save(update_fields=["extra_staging_count"])
+
+        with patch("billing.tasks.get_provider") as mock_get_provider:
+            _bill_extra_usage()
+
+        mock_get_provider.assert_not_called()
+
+
+class _FakeStripeObject:
+    """
+    Stands in for a real Stripe SDK response object -- unlike a dict, it
+    has no .get() method. This is exactly what broke webhook parsing
+    against a real Stripe account (found via live testing, invisible to
+    every other test here because they all mock the whole provider/use
+    plain dicts): stripe-python's StripeObject only looks dict-like via []
+    and attribute access, calling .get() on one raises AttributeError
+    ("'get' is a dict method, but a Customer is not a dict"). Fixed by
+    stripe_provider.py's verify_webhook calling .to_dict() first.
+    """
+
+    def __init__(self, data):
+        self._data = data
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def to_dict(self):
+        return dict(self._data)
+
+
+class StripeWebhookRealObjectParsingTests(TestCase):
+    def test_verify_webhook_handles_real_stripe_sdk_objects_not_just_dicts(self):
+        from billing.providers.stripe_provider import StripeProvider
+
+        fake_event = {
+            "id": "evt_test_123",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": _FakeStripeObject({
+                    "id": "cs_test_123",
+                    "subscription": "sub_test_123",
+                    "customer": "cus_test_123",
+                    "client_reference_id": "sub-local-id",
+                    "amount_total": 2400,
+                })
+            },
+        }
+        with patch("stripe.Webhook.construct_event", return_value=fake_event):
+            provider = StripeProvider.__new__(StripeProvider)  # skip __init__'s stripe.api_key assignment
+            event = provider.verify_webhook(b"{}", {"Stripe-Signature": "test"})
+
+        self.assertEqual(event.event_type, "checkout_completed")
+        self.assertEqual(event.provider_subscription_id, "sub_test_123")
+        self.assertEqual(event.amount_cents, 2400)
+        self.assertEqual(event.client_reference_id, "sub-local-id")
+        self.assertEqual(event.provider_customer_id, "cus_test_123")

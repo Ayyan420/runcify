@@ -1,0 +1,1308 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from django.conf import settings
+from django.http import FileResponse
+from django.shortcuts import get_object_or_404
+from rest_framework import generics, permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.models import AuditEvent, record
+from branding.email_delivery import send_platform_email
+from branding.models import BrandConfig, PlatformConfig
+from core.otp import generate_otp, verify_otp
+from deployment_engine.adapter import get_engine
+from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
+from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.models import BackupRecord, Deployment, Domain, Environment
+from environments.models import Secret
+from environments.serializers import (
+    BackupRecordSerializer,
+    CustomDomainCreateSerializer,
+    CustomSSLUploadSerializer,
+    DeploymentSerializer,
+    DevelopmentEnvironmentCreateSerializer,
+    DomainSerializer,
+    EnvironmentMetricsSerializer,
+    EnvironmentSerializer,
+    MetricPointSerializer,
+    RestoreOTPConfirmSerializer,
+    RestoreOTPRequestSerializer,
+    SlowRouteSerializer,
+    SecretSerializer,
+    StagingEnvironmentCreateSerializer,
+)
+from environments.shell_tickets import issue_ticket
+from environments.tasks import trigger_deployment
+from github_integration.client import (
+    GitHubIntegrationError,
+    branch_head,
+    create_branch_from_source,
+    delete_branch,
+    merge_branch,
+    rebase_branch,
+)
+from projects.models import Project
+
+# docs/user/05-logs-and-monitoring.md: the date-range choices exposed on
+# both the Logs and Monitor tabs.
+RANGE_HOURS = {"1h": 1, "24h": 24, "2d": 48, "7d": 168, "14d": 336, "30d": 720}
+
+
+def _project_role(user, project):
+    if user.is_superuser or project.workspace.owner_id == user.id:
+        return "owner"
+    member = project.members.filter(user=user).first()
+    return member.role if member else None
+
+
+def _deny(message="You do not have permission for this project action."):
+    return Response({"error": {"code": "forbidden", "message": message}}, status=403)
+
+
+def _unavailable(code, exc):
+    return Response({"error": {"code": code, "message": str(exc)}}, status=503)
+
+
+def _recompute_extra_staging(project):
+    """Keep Subscription.extra_staging_count in sync with the actual
+    number of staging environments, the same way ProjectCreateSerializer
+    computes it at creation time -- billing.tasks.nightly_reconciliation
+    reads this field, it must always reflect real usage, not just what
+    was chosen once at signup."""
+    subscription = getattr(project, "subscription", None)
+    if not subscription:
+        return
+    staging_count = Environment.objects.filter(project=project, kind="staging").count()
+    extra = max(0, staging_count - subscription.plan.included_staging_count)
+    if subscription.extra_staging_count != extra:
+        subscription.extra_staging_count = extra
+        subscription.save(update_fields=["extra_staging_count"])
+
+
+def _delete_github_branch(project, branch):
+    """Best-effort: delete the real GitHub branch backing an environment
+    when one exists. Never blocks the caller's own deletion -- a customer's
+    environment record must still get cleaned up locally even if, say, the
+    branch was already removed manually on GitHub, or the App's
+    credentials are momentarily bad. manual-* installations (the pre-real-
+    GitHub-Connect placeholder repos) never had a real branch to delete."""
+    gh = getattr(project, "github_installation", None)
+    if not gh or gh.installation_id.startswith("manual-"):
+        return "skipped"
+    try:
+        delete_branch(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=branch)
+        return "deleted"
+    except GitHubIntegrationError:
+        return "failed"
+
+
+def _seed_environment_from_production(target, actor):
+    """
+    Snapshot production and rebuild `target` from it -- the shared "get
+    production's latest data" logic behind refresh-from-production, a
+    brand-new staging environment, and promoting a development environment
+    to staging (docs/dev/06-odoo-pipeline.md / dev/20-staging-refresh.md).
+    One real implementation instead of three copies that could drift.
+
+    Returns the pre_migration BackupRecord if a real snapshot+restore
+    happened, or None if production has no successful deployment yet --
+    in that case `target` is deployed empty (matching how any brand-new
+    environment starts) rather than failing the whole operation.
+    May raise BackupStorageError; the caller decides how to surface that.
+    """
+    production = Environment.objects.filter(project=target.project, kind="production").first()
+    engine = get_engine()
+    latest_deployment = (
+        production.deployments.filter(status="succeeded").order_by("-created_at").first() if production else None
+    )
+
+    if not production or not latest_deployment:
+        target.status = "provisioning"
+        target.save(update_fields=["status"])
+        handle = engine.deploy(target, "0" * 40)
+        target.status = "running"
+        target.container_ref = handle.container_ref
+        target.save(update_fields=["status", "container_ref"])
+        return None
+
+    platform = PlatformConfig.objects.first()
+    storage = get_backup_storage(platform)
+    dump = engine.dump_data(production)
+    storage_key, size_bytes = storage.save(production, dump)
+    pre_migration_backup = BackupRecord.objects.create(
+        environment=production, kind="pre_migration", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(dump)
+    )
+    record("backup.created", pre_migration_backup, actor=actor, reason="staging_seed")
+
+    target.status = "provisioning"
+    target.save(update_fields=["status"])
+    handle = engine.deploy(target, latest_deployment.git_commit_sha)
+    engine.restore_data(target, dump)
+    # docs/dev/20-staging-refresh.md's neutralize step -- target is always
+    # staging/development here (every caller of this function), never
+    # production, so this never runs against real production data.
+    engine.neutralize(target)
+    target.status = "running"
+    target.container_ref = handle.container_ref
+    target.save(update_fields=["status", "container_ref"])
+    return pre_migration_backup
+
+
+def _can_operate(user, env):
+    role = _project_role(user, env.project)
+    if role in ["owner", "admin"]:
+        return True
+    if role == "developer" and env.kind != "production":
+        return True
+    return False
+
+
+def _can_shell(user, env):
+    return _can_operate(user, env)
+
+
+def _sync_environment_secrets(env):
+    secrets = {secret.key: secret.value for secret in env.secrets.all()}
+    get_engine().set_secrets(env, secrets)
+
+
+class ProjectEnvironmentListView(generics.ListAPIView):
+    """docs/dev/04-api-reference.md: GET /projects/{id}/environments/"""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = EnvironmentSerializer
+
+    def get_queryset(self):
+        # get_object_or_404, not a raw .get() -- a project outside this
+        # user's workspace(s) must 404, not raise an unhandled
+        # DoesNotExist that DRF turns into a 500. Caught this by testing
+        # with a second real user account, not by inspection.
+        project = get_object_or_404(
+            Project.objects.alive().for_user(self.request.user), pk=self.kwargs["project_id"]
+        )
+        return project.environments.select_related("server").prefetch_related("domains")
+
+
+class EnvironmentDeploymentListView(generics.ListAPIView):
+    """docs/dev/04-api-reference.md: GET /environments/{id}/deployments/"""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = DeploymentSerializer
+
+    def get_queryset(self):
+        env = get_object_or_404(
+            Environment.objects.for_user(self.request.user), pk=self.kwargs["environment_id"]
+        )
+        return env.deployments.all()
+
+
+class EnvironmentDeployView(APIView):
+    """docs/dev/04-api-reference.md: POST /environments/{id}/deploy/ -- manual redeploy of current branch HEAD."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace", "project__github_installation"),
+            pk=environment_id,
+        )
+        if not _can_operate(request.user, env):
+            return _deny("Only owners/admins can deploy production. Developers can deploy staging/development only.")
+
+        # A real (non-"manual-") GitHub installation must resolve to the
+        # actual current branch HEAD -- a real deployment engine rejects a
+        # bogus all-zero sha outright ("not our ref"), unlike FakeEngine,
+        # which never checked it. Only surfaced by clicking Redeploy
+        # against a real CoolifyEngine deploy; every previous real deploy
+        # in testing came from a webhook push, which already carries a
+        # real commit sha and never goes through this manual endpoint.
+        commit_sha, commit_message, commit_author, commit_url = "0" * 40, "", "", ""
+        gh = getattr(env.project, "github_installation", None)
+        if gh and not gh.installation_id.startswith("manual-"):
+            try:
+                head = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=env.branch)
+            except GitHubIntegrationError as exc:
+                return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
+            commit_sha = head["sha"]
+            commit_message = head["message"]
+            commit_author = head["author"]
+            commit_url = head["url"]
+
+        deployment = trigger_deployment(
+            env,
+            commit_sha=commit_sha,
+            triggered_by="manual",
+            commit_message=commit_message,
+            commit_author=commit_author,
+            commit_url=commit_url,
+        )
+        record("deployment.triggered", deployment, actor=request.user)
+        return Response(DeploymentSerializer(deployment).data, status=status.HTTP_202_ACCEPTED)
+
+
+class EnvironmentLogsView(APIView):
+    """
+    docs/dev/04-api-reference.md: GET /environments/{id}/logs/ -- scoped,
+    server-mediated per dev/09-monitoring-logging.md. `?range=` selects how
+    far back to look (1h/24h/2d/7d, default 24h); `?level=` optionally
+    filters to warning/error only.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user), pk=environment_id)
+        hours = RANGE_HOURS.get(request.query_params.get("range", "24h"), 24)
+        since = datetime.now(timezone.utc) - timedelta(hours=hours)
+        level = request.query_params.get("level")
+
+        lines = [
+            {"timestamp": line.timestamp.isoformat(), "text": line.text, "level": line.level}
+            for line in get_engine().stream_logs(env, since=since)
+            if not level or line.level == level
+        ]
+        lines.sort(key=lambda l: l["timestamp"], reverse=True)
+        return Response({"lines": lines})
+
+
+class EnvironmentMetricsView(APIView):
+    """
+    GET /environments/{id}/metrics/ -- docs/dev/09-monitoring-logging.md's
+    Monitor tab. Scoped the same way logs are: the API is the only thing
+    with engine/Prometheus credentials, the customer never queries it directly.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user), pk=environment_id)
+        try:
+            metrics = get_engine().get_metrics(env)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("metrics_unavailable", exc)
+        return Response(
+            EnvironmentMetricsSerializer(
+                {
+                    "cpu_percent": metrics.cpu_percent,
+                    "ram_used_mb": metrics.ram_used_mb,
+                    "ram_limit_mb": metrics.ram_limit_mb,
+                    "disk_used_gb": metrics.disk_used_gb,
+                    "disk_limit_gb": metrics.disk_limit_gb,
+                    "requests_per_minute": metrics.requests_per_minute,
+                    "avg_response_ms": metrics.avg_response_ms,
+                    "error_rate_percent": metrics.error_rate_percent,
+                    "uptime_seconds": metrics.uptime_seconds,
+                    "log_error_count_24h": metrics.log_error_count_24h,
+                    "log_warning_count_24h": metrics.log_warning_count_24h,
+                }
+            ).data
+        )
+
+
+class EnvironmentMetricsHistoryView(APIView):
+    """GET /environments/{id}/metrics/history/?range=24h -- trend chart data for the Monitor tab."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user), pk=environment_id)
+        hours = RANGE_HOURS.get(request.query_params.get("range", "24h"), 24)
+        try:
+            points = get_engine().get_metrics_history(env, hours)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("metrics_unavailable", exc)
+        return Response(
+            {
+                "points": MetricPointSerializer(
+                    [
+                        {
+                            "timestamp": p.timestamp,
+                            "cpu_percent": p.cpu_percent,
+                            "ram_used_mb": p.ram_used_mb,
+                            "requests_per_minute": p.requests_per_minute,
+                            "disk_read_kbps": p.disk_read_kbps,
+                            "disk_write_kbps": p.disk_write_kbps,
+                        }
+                        for p in points
+                    ],
+                    many=True,
+                ).data
+            }
+        )
+
+
+class EnvironmentSlowRoutesView(APIView):
+    """GET /environments/{id}/metrics/slow-routes/?range=24h -- Monitor tab's slowest-routes panel."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user), pk=environment_id)
+        hours = RANGE_HOURS.get(request.query_params.get("range", "24h"), 24)
+        try:
+            routes = get_engine().get_slow_routes(env, hours)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("metrics_unavailable", exc)
+        return Response(
+            {
+                "routes": SlowRouteSerializer(
+                    [{"path": r.path, "avg_ms": r.avg_ms, "call_count": r.call_count} for r in routes],
+                    many=True,
+                ).data
+            }
+        )
+
+
+class EnvironmentShellConnectView(APIView):
+    """
+    GET /environments/{id}/shell/connect/ -- docs/dev/19-restricted-shell.md.
+    Real shell access is a real `ssh` connection (environments/sshd.py),
+    not something this HTTP API executes -- this endpoint only tells the
+    dashboard what command to show the customer and whether they're even
+    allowed to run it, using the exact same role check the SSH gateway
+    itself re-checks at connect time.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id)
+        authorized = _can_shell(request.user, env)
+        recent_sessions = [
+            {
+                "user_email": event.metadata.get("user_email", ""),
+                "ip": event.metadata.get("ip", ""),
+                "started_at": event.metadata.get("started_at"),
+                "ended_at": event.metadata.get("ended_at"),
+                "duration_seconds": event.metadata.get("duration_seconds"),
+            }
+            for event in AuditEvent.objects.filter(target_type="Environment", target_id=env.id, action="environment.shell_session")[:10]
+        ]
+        return Response(
+            {
+                "authorized": authorized,
+                "reason": None if authorized else "Shell access is limited to owners/admins, or developers on non-production environments.",
+                "ssh_username": f"env-{env.id}",
+                "gateway_host": settings.SSH_GATEWAY_HOST,
+                "gateway_port": settings.SSH_GATEWAY_PORT,
+                "has_ssh_key": request.user.ssh_keys.exists(),
+                "recent_sessions": recent_sessions,
+            }
+        )
+
+
+class EnvironmentShellTicketView(APIView):
+    """
+    POST /environments/{id}/shell/ticket/ -- issues a short-lived,
+    single-use ticket the dashboard's embedded terminal (EmbeddedTerminal
+    component) hands to `manage.py runtermd` over the WebSocket handshake,
+    since a browser WebSocket can't carry a normal Authorization header.
+    Re-runs the exact same _can_shell check the SSH gateway (sshd.py) and
+    the connect-info endpoint above use -- the ticket is never issued for
+    an environment/role combination that wouldn't be allowed a shell
+    anyway, and the WS server independently re-validates it besides.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id)
+        if not _can_shell(request.user, env):
+            return _deny("Shell access is limited to owners/admins, or developers on non-production environments.")
+        ticket = issue_ticket(str(request.user.id), str(env.id))
+        return Response(
+            {
+                "ticket": ticket,
+                "ws_url": f"ws://{settings.TERM_GATEWAY_HOST}:{settings.TERM_GATEWAY_PORT}/",
+            }
+        )
+
+
+class EnvironmentConnectView(APIView):
+    """
+    POST /environments/{id}/connect/ -- docs/dev/17-connect-to-app.md.
+    "Connect" in the Odoo.sh sense (auto-login as admin into the deployed
+    app) requires the deployed app itself to cooperate with a signed-token
+    handshake, and that handshake is necessarily different per stack
+    (Odoo, Django, a generic Node app...). That per-stack piece isn't
+    built yet -- this endpoint is the real extension point for it, and for
+    now returns the environment's own URL so "Connect" already does
+    something honest (open the app) rather than nothing.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).prefetch_related("domains"), pk=environment_id
+        )
+        domain = env.domains.filter(kind="default_subdomain").first() or env.domains.first()
+        if not domain:
+            return Response({"error": {"code": "no_domain", "message": "This environment has no domain yet."}}, status=409)
+        record("environment.connect_requested", env, actor=request.user)
+        return Response({"url": f"https://{domain.hostname}", "sso": False})
+
+
+class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
+    """docs/dev/04-api-reference.md: GET/POST /environments/{id}/backups/"""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = BackupRecordSerializer
+
+    def _get_environment(self):
+        return get_object_or_404(
+            Environment.objects.for_user(self.request.user), pk=self.kwargs["environment_id"]
+        )
+
+    def get_queryset(self):
+        return self._get_environment().backups.all()
+
+    def perform_create(self, serializer):
+        env = self._get_environment()
+        if not _can_operate(self.request.user, env):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("Only owners/admins can back up production. Developers can back up staging/development only.")
+        platform = PlatformConfig.objects.first()
+        try:
+            storage = get_backup_storage(platform)
+            data = get_engine().dump_data(env)
+            storage_key, size_bytes = storage.save(env, data)
+        except BackupStorageError as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"error": {"code": "backup_storage_unavailable", "message": str(exc)}})
+        except (NotImplementedError, RuntimeError) as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"error": {"code": "backup_engine_unavailable", "message": str(exc)}})
+        backup = serializer.save(
+            environment=env, kind="manual", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(data)
+        )
+        record("backup.created", backup, actor=self.request.user)
+
+
+class BackupDownloadView(APIView):
+    """GET /environments/backups/{id}/download/ -- a signed URL for S3-backed storage, or the file itself for a local directory."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, backup_id):
+        env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
+        backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        record("backup.download_requested", backup, actor=request.user)
+        if not backup.storage_key:
+            return Response(
+                {"error": {"code": "backup_file_not_available", "message": "This backup record exists, but no backup file was ever stored for it."}},
+                status=501,
+            )
+        path = Path(backup.storage_key)
+        if path.exists() and path.is_file():
+            return FileResponse(path.open("rb"), as_attachment=True, filename=path.name)
+        try:
+            platform = PlatformConfig.objects.first()
+            storage = get_backup_storage(platform)
+            url = storage.download_url(backup.storage_key)
+        except BackupStorageError as exc:
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+        if not url:
+            return Response({"error": {"code": "backup_file_not_available", "message": "This backup's storage key no longer resolves to a file."}}, status=404)
+        return Response({"download_url": url})
+
+
+def _execute_backup_restore(backup, target):
+    """
+    Shared body of restore-to-staging and restore-to-production: deploy
+    `target` at the source environment's latest successful commit, then
+    restore the backup's data into it -- a real restore (engine.deploy() +
+    engine.restore_data()), not a stub. Raises BackupStorageError,
+    NotImplementedError, or RuntimeError on failure -- callers translate
+    those into a Response and reset target.status themselves.
+    """
+    target.status = "provisioning"
+    target.save(update_fields=["status"])
+    engine = get_engine()
+    latest_deployment = backup.environment.deployments.filter(status="succeeded").order_by("-created_at").first()
+    if latest_deployment:
+        commit_sha = latest_deployment.git_commit_sha
+    else:
+        # No successful deployment on record for the source environment
+        # (a backup taken before any deploy ever succeeded, or a fixture
+        # gap) -- same all-zero-placeholder bug already fixed for the
+        # Redeploy button and first-deploy-at-project-creation: a real
+        # deployment engine does a real git fetch of the given sha and
+        # 128s ("not our ref") on "0"*40. Resolve the real branch HEAD
+        # instead, same as those two call sites.
+        commit_sha = "0" * 40
+        gh = getattr(target.project, "github_installation", None)
+        if gh and not gh.installation_id.startswith("manual-"):
+            try:
+                commit_sha = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=target.branch)["sha"]
+            except GitHubIntegrationError:
+                pass
+    handle = engine.deploy(target, commit_sha)
+    if backup.storage_key:
+        platform = PlatformConfig.objects.first()
+        storage = get_backup_storage(platform)
+        engine.restore_data(target, storage.read(backup.storage_key))
+    target.status = "running"
+    target.container_ref = handle.container_ref
+    target.save(update_fields=["status", "container_ref"])
+
+
+class BackupRestoreToStagingView(APIView):
+    """
+    POST /environments/backups/{id}/restore-to-staging/ -- restores a
+    backup into a chosen staging environment via _execute_backup_restore()
+    (a real engine.deploy() + engine.restore_data(), not a stub).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, backup_id):
+        env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
+        backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        target_id = request.data.get("target_environment_id")
+        target = get_object_or_404(
+            Environment.objects.for_user(request.user),
+            pk=target_id,
+            project=backup.environment.project,
+            kind="staging",
+        )
+        try:
+            _execute_backup_restore(backup, target)
+        except BackupStorageError as exc:
+            target.status = "failed"
+            target.save(update_fields=["status"])
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+        except (NotImplementedError, RuntimeError) as exc:
+            target.status = "failed"
+            target.save(update_fields=["status"])
+            return _unavailable("backup_engine_unavailable", exc)
+        record("backup.restored_to_staging", backup, actor=request.user, target_environment_id=str(target.id))
+        return Response({"restored": True, "target_environment_id": str(target.id)})
+
+
+RESTORE_TO_PRODUCTION_PURPOSE = "restore_to_production"
+
+
+class BackupRestoreToProductionRequestView(APIView):
+    """
+    POST /environments/backups/{id}/restore-to-production/request/ with
+    {target_environment_id} -- the first step of restoring a backup onto a
+    production environment. Only owners/admins may even request this; it
+    sends a one-time code to the workspace owner's email (the account's
+    "main user", regardless of who's requesting) and does nothing else
+    until BackupRestoreToProductionConfirmView receives that code back.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, backup_id):
+        env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
+        backup = get_object_or_404(BackupRecord.objects.select_related("environment__project__workspace"), pk=backup_id, environment_id__in=env_ids)
+        serializer = RestoreOTPRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target = get_object_or_404(
+            Environment.objects.for_user(request.user),
+            pk=serializer.validated_data["target_environment_id"],
+            project=backup.environment.project,
+            kind="production",
+        )
+        role = _project_role(request.user, backup.environment.project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can restore a backup onto production.")
+
+        owner = backup.environment.project.workspace.owner
+        identifier = f"{backup.id}:{target.id}"
+        code = generate_otp(RESTORE_TO_PRODUCTION_PURPOSE, identifier)
+        brand = BrandConfig.objects.first()
+        product_name = brand.product_name if brand else "Runcify"
+        try:
+            send_platform_email(
+                owner.email,
+                f"Confirm production restore on {product_name}",
+                f"{request.user.email} requested restoring a backup onto the production "
+                f"environment of project '{backup.environment.project.name}'.\n\n"
+                f"Confirmation code: {code}\n\nThis code expires in 10 minutes. If you did not "
+                f"expect this, do not share this code and remove the requester's access.",
+            )
+        except Exception:
+            return Response(
+                {"error": {"code": "email_delivery_failed", "message": "Could not send the confirmation code. Try again shortly."}},
+                status=503,
+            )
+        record("backup.restore_to_production_requested", backup, actor=request.user, target_environment_id=str(target.id))
+        return Response({"sent": True, "sent_to": owner.email})
+
+
+class BackupRestoreToProductionConfirmView(APIView):
+    """
+    POST /environments/backups/{id}/restore-to-production/confirm/ with
+    {target_environment_id, code} -- completes the restore requested via
+    BackupRestoreToProductionRequestView once the workspace owner's code
+    is supplied back.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, backup_id):
+        env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
+        backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        serializer = RestoreOTPConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target = get_object_or_404(
+            Environment.objects.for_user(request.user),
+            pk=serializer.validated_data["target_environment_id"],
+            project=backup.environment.project,
+            kind="production",
+        )
+        role = _project_role(request.user, backup.environment.project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can restore a backup onto production.")
+
+        identifier = f"{backup.id}:{target.id}"
+        if not verify_otp(RESTORE_TO_PRODUCTION_PURPOSE, identifier, serializer.validated_data["code"]):
+            return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
+
+        try:
+            _execute_backup_restore(backup, target)
+        except BackupStorageError as exc:
+            target.status = "failed"
+            target.save(update_fields=["status"])
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+        except (NotImplementedError, RuntimeError) as exc:
+            target.status = "failed"
+            target.save(update_fields=["status"])
+            return _unavailable("backup_engine_unavailable", exc)
+        record("backup.restored_to_production", backup, actor=request.user, target_environment_id=str(target.id))
+        return Response({"restored": True, "target_environment_id": str(target.id)})
+
+
+class EnvironmentSecretListCreateView(generics.ListCreateAPIView):
+    """GET/POST /environments/{id}/secrets/ -- encrypted environment variables."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = SecretSerializer
+
+    def _get_environment(self):
+        return get_object_or_404(Environment.objects.for_user(self.request.user).select_related("project__workspace"), pk=self.kwargs["environment_id"])
+
+    def get_queryset(self):
+        return self._get_environment().secrets.order_by("key")
+
+    def create(self, request, *args, **kwargs):
+        env = self._get_environment()
+        if not _can_operate(request.user, env):
+            return _deny("Only owners/admins can manage production variables. Developers can manage staging/development variables.")
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        secret, created = Secret.objects.update_or_create(
+            environment=env,
+            key=serializer.validated_data["key"],
+            defaults={"value": serializer.validated_data.get("value", "")},
+        )
+        try:
+            _sync_environment_secrets(env)
+        except (NotImplementedError, RuntimeError) as exc:
+            return Response({"error": {"code": "secret_sync_unavailable", "message": str(exc)}}, status=503)
+        record("environment.secret_added" if created else "environment.secret_updated", env, actor=request.user, key=secret.key)
+        return Response(SecretSerializer(secret).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class EnvironmentSecretDeleteView(generics.DestroyAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = SecretSerializer
+
+    def get_object(self):
+        env = get_object_or_404(Environment.objects.for_user(self.request.user).select_related("project__workspace"), pk=self.kwargs["environment_id"])
+        if not _can_operate(self.request.user, env):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("Only owners/admins can manage production variables. Developers can manage staging/development variables.")
+        return get_object_or_404(env.secrets, pk=self.kwargs["secret_id"])
+
+    def perform_destroy(self, instance):
+        env = instance.environment
+        key = instance.key
+        instance.delete()
+        try:
+            _sync_environment_secrets(env)
+        except (NotImplementedError, RuntimeError) as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"error": {"code": "secret_sync_unavailable", "message": str(exc)}})
+        record("environment.secret_removed", env, actor=self.request.user, key=key)
+
+
+class EnvironmentDomainListCreateView(generics.ListCreateAPIView):
+    """
+    docs/dev/15-custom-domains.md: GET/POST /environments/{id}/domains/.
+    The default_subdomain Domain (created at project-creation time) always
+    appears in the list; POST adds an additional custom one.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get_environment(self):
+        return get_object_or_404(
+            Environment.objects.for_user(self.request.user).select_related("project__workspace"), pk=self.kwargs["environment_id"]
+        )
+
+    def get_serializer_class(self):
+        return CustomDomainCreateSerializer if self.request.method == "POST" else DomainSerializer
+
+    def get_queryset(self):
+        return self._get_environment().domains.all()
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        env = self._get_environment()
+        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+            return _deny("Only owners/admins can add custom domains.")
+        domain = Domain.objects.create(
+            environment=env, hostname=serializer.validated_data["hostname"], kind="custom"
+        )
+        record("domain.added", domain, actor=request.user)
+        output = DomainSerializer(domain)
+        return Response(output.data, status=status.HTTP_201_CREATED)
+
+
+class EnvironmentDomainDeleteView(generics.DestroyAPIView):
+    """DELETE /environments/{environment_id}/domains/{domain_id}/ -- custom domains only, the default subdomain can't be removed."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        env = get_object_or_404(
+            Environment.objects.for_user(self.request.user).select_related("project__workspace"), pk=self.kwargs["environment_id"]
+        )
+        if _project_role(self.request.user, env.project) not in ["owner", "admin"]:
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("Only owners/admins can remove custom domains.")
+        domain = get_object_or_404(env.domains, pk=self.kwargs["domain_id"])
+        if domain.kind == "default_subdomain":
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"error": "The default subdomain cannot be removed."})
+        return domain
+
+    def perform_destroy(self, instance):
+        record("domain.removed", instance, actor=self.request.user, hostname=instance.hostname)
+        instance.delete()
+
+
+class DomainSSLUploadView(APIView):
+    """
+    POST /environments/{environment_id}/domains/{domain_id}/ssl/ -- upload
+    a customer-provided certificate + private key for a custom domain,
+    instead of the default automatic Let's Encrypt issuance. The default
+    subdomain can't take a custom certificate (there's nothing customer-
+    owned to attach it to).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id, domain_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id
+        )
+        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+            return _deny("Only owners/admins can manage domain SSL certificates.")
+        domain = get_object_or_404(env.domains, pk=domain_id)
+        if domain.kind != "custom":
+            return Response(
+                {"error": {"code": "not_custom_domain", "message": "Only a custom domain can take an uploaded certificate."}},
+                status=400,
+            )
+        serializer = CustomSSLUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        domain.custom_certificate_pem = serializer.validated_data["certificate_pem"]
+        domain.custom_private_key_pem = serializer.validated_data["private_key_pem"]
+        domain.ssl_source = "custom"
+        domain.ssl_status = "active"
+        domain.custom_ssl_uploaded_at = datetime.now(timezone.utc)
+        domain.save(update_fields=["custom_certificate_pem", "custom_private_key_pem", "ssl_source", "ssl_status", "custom_ssl_uploaded_at"])
+        record("domain.custom_ssl_uploaded", domain, actor=request.user)
+        return Response(DomainSerializer(domain).data)
+
+
+class DomainSSLResetToAutoView(APIView):
+    """POST .../domains/{domain_id}/ssl/reset/ -- drop the uploaded certificate and go back to automatic SSL."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id, domain_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id
+        )
+        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+            return _deny("Only owners/admins can manage domain SSL certificates.")
+        domain = get_object_or_404(env.domains, pk=domain_id)
+        domain.custom_certificate_pem = ""
+        domain.custom_private_key_pem = ""
+        domain.ssl_source = "auto"
+        domain.ssl_status = "pending"
+        domain.custom_ssl_uploaded_at = None
+        domain.save(update_fields=["custom_certificate_pem", "custom_private_key_pem", "ssl_source", "ssl_status", "custom_ssl_uploaded_at"])
+        record("domain.custom_ssl_removed", domain, actor=request.user)
+        return Response(DomainSerializer(domain).data)
+
+
+class ProjectDevelopmentEnvironmentCreateView(APIView):
+    """
+    POST /projects/{id}/environments/development/ -- docs/dev/18-
+    development-environments.md. Unlike staging, a development environment
+    starts **empty** -- no data is copied in from production. It's sized
+    off the plan's staging resources (no dedicated "development" tier for
+    MVP) and placed the same way any other environment is.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, project_id):
+        project = get_object_or_404(
+            Project.objects.alive().for_user(request.user).select_related("subscription__plan"),
+            pk=project_id,
+        )
+        role = _project_role(request.user, project)
+        if role not in ["owner", "admin", "developer"]:
+            return _deny("Only owners/admins/developers can create development environments.")
+        serializer = DevelopmentEnvironmentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        branch = serializer.validated_data["branch"]
+        source_branch = serializer.validated_data["source_branch"]
+
+        if not Environment.objects.filter(project=project, branch=source_branch).exists():
+            return Response(
+                {"error": {"code": "unknown_source_branch", "message": "Choose an existing production, staging, or development branch as the source."}},
+                status=400,
+            )
+
+        if Environment.objects.filter(project=project, kind="development", branch=branch).exists():
+            return Response(
+                {"error": {"code": "already_exists", "message": "A development environment for this branch already exists."}},
+                status=409,
+            )
+
+        # A development environment always tracks a real GitHub branch -- this
+        # isn't optional, so we only skip the actual API call when the
+        # project has no real GitHub installation yet (manual-* placeholder
+        # repos from before GitHub Connect was wired to project creation).
+        gh = getattr(project, "github_installation", None)
+        if not gh:
+            return Response({"error": {"code": "no_github_repo", "message": "Connect a GitHub repository to this project before creating branches."}}, status=409)
+        if not gh.installation_id.startswith("manual-"):
+            try:
+                create_branch_from_source(
+                    installation_id=gh.installation_id,
+                    repo_full_name=gh.repo_full_name,
+                    source_branch=source_branch,
+                    new_branch=branch,
+                )
+            except GitHubIntegrationError as exc:
+                return Response({"error": {"code": "github_branch_create_failed", "message": str(exc)}}, status=503)
+
+        subscription = getattr(project, "subscription", None)
+        if not subscription:
+            return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
+
+        try:
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging")
+        except NoCapacityAvailable as exc:
+            return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
+
+        env = Environment.objects.create(project=project, kind="development", branch=branch, server=server)
+        platform = PlatformConfig.objects.first()
+        development_database_mode = getattr(platform, "development_database_mode", "separate_empty")
+        if development_database_mode == "none":
+            env.db_ref = "none"
+            env.save(update_fields=["db_ref"])
+        elif development_database_mode == "copy_from_source":
+            try:
+                _seed_environment_from_production(env, request.user)
+            except BackupStorageError as exc:
+                return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            except (NotImplementedError, RuntimeError) as exc:
+                return _unavailable("backup_engine_unavailable", exc)
+
+        brand_domain = "apps.example.com"  # TODO: pull from BrandConfig, same as projects/serializers.py
+        from branding.models import BrandConfig
+
+        brand = BrandConfig.objects.first()
+        if brand and brand.default_environment_domain:
+            brand_domain = brand.default_environment_domain
+        slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
+        Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
+
+        record(
+            "environment.created",
+            env,
+            actor=request.user,
+            kind="development",
+            branch=branch,
+            source_branch=source_branch,
+            development_database_mode=development_database_mode,
+        )
+        return Response(EnvironmentSerializer(env).data, status=status.HTTP_201_CREATED)
+
+
+class ProjectStagingEnvironmentCreateView(APIView):
+    """
+    POST /projects/{id}/environments/staging/ -- add a staging environment
+    with any name, beyond the plan's included count. Billing-sensitive (it
+    changes Subscription.extra_staging_count, which drives metered
+    billing via billing.tasks.nightly_reconciliation), so owner/admin only,
+    unlike development environments which any developer can create.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, project_id):
+        project = get_object_or_404(
+            Project.objects.alive().for_user(request.user).select_related("subscription__plan"),
+            pk=project_id,
+        )
+        role = _project_role(request.user, project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can add staging environments.")
+
+        subscription = getattr(project, "subscription", None)
+        if not subscription:
+            return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
+
+        serializer = StagingEnvironmentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        branch = serializer.validated_data["branch"]
+
+        if Environment.objects.filter(project=project, branch=branch).exists():
+            return Response(
+                {"error": {"code": "already_exists", "message": "An environment with this name already exists on this project."}},
+                status=409,
+            )
+
+        current_staging_count = Environment.objects.filter(project=project, kind="staging").count()
+        extra_after = current_staging_count + 1 - subscription.plan.included_staging_count
+        # Same "at most 3 paid extra" ceiling ProjectCreateSerializer
+        # enforces at first deploy -- a per-project safety cap on runaway
+        # metered cost, not a hard product limit.
+        if extra_after > 3:
+            return Response(
+                {"error": {"code": "staging_quota_exceeded", "message": "You can have at most 3 paid extra staging environments per project. Remove one before adding another."}},
+                status=409,
+            )
+
+        # A staging environment always tracks a real GitHub branch, forked
+        # from production's current default branch -- new staging is never
+        # empty of code, same rule development branches already follow.
+        gh = getattr(project, "github_installation", None)
+        if not gh:
+            return Response({"error": {"code": "no_github_repo", "message": "Connect a GitHub repository to this project before adding staging environments."}}, status=409)
+        if not gh.installation_id.startswith("manual-"):
+            try:
+                create_branch_from_source(
+                    installation_id=gh.installation_id,
+                    repo_full_name=gh.repo_full_name,
+                    source_branch=gh.default_branch,
+                    new_branch=branch,
+                )
+            except GitHubIntegrationError as exc:
+                # Matches projects/serializers.py's ProjectCreateSerializer:
+                # the branch can already exist on GitHub without Runcify
+                # ever having an Environment for it -- most commonly a
+                # retry after this same request failed at a *later* step
+                # (e.g. the pre-migration backup below) but had already
+                # created the branch on its first attempt. Reusing it
+                # rather than 503ing is what makes a retry actually work
+                # instead of getting stuck failing the same way forever.
+                if "already exists" not in str(exc):
+                    return Response({"error": {"code": "github_branch_create_failed", "message": str(exc)}}, status=503)
+
+        try:
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging")
+        except NoCapacityAvailable as exc:
+            return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
+
+        env = Environment.objects.create(project=project, kind="staging", branch=branch, server=server)
+
+        brand_domain = "apps.example.com"
+        from branding.models import BrandConfig
+
+        brand = BrandConfig.objects.first()
+        if brand and brand.default_environment_domain:
+            brand_domain = brand.default_environment_domain
+        slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
+        Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
+
+        # New staging always gets production's latest data -- never starts
+        # empty, unlike a development environment.
+        try:
+            _seed_environment_from_production(env, request.user)
+        except BackupStorageError as exc:
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("backup_engine_unavailable", exc)
+
+        _recompute_extra_staging(project)
+
+        record("environment.created", env, actor=request.user, kind="staging", branch=branch)
+        return Response(EnvironmentSerializer(env).data, status=status.HTTP_201_CREATED)
+
+
+class EnvironmentDeleteView(generics.DestroyAPIView):
+    """DELETE /environments/{id}/ -- staging and development environments
+    only; production is permanent for a project's lifetime."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        env = get_object_or_404(Environment.objects.for_user(self.request.user).select_related("project"), pk=self.kwargs["environment_id"])
+        if env.kind not in ("development", "staging"):
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"error": "Only staging and development environments can be deleted."})
+        role = _project_role(self.request.user, env.project)
+        if role not in ["owner", "admin"]:
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("Only owners/admins can remove staging/development environments.")
+        return env
+
+    def perform_destroy(self, instance):
+        get_engine().delete(instance)
+        github_branch_status = _delete_github_branch(instance.project, instance.branch)
+        record(
+            "environment.deleted",
+            instance,
+            actor=self.request.user,
+            kind=instance.kind,
+            branch=instance.branch,
+            github_branch_status=github_branch_status,
+        )
+        project = instance.project
+        instance.delete()
+        if instance.kind == "staging":
+            _recompute_extra_staging(project)
+
+
+class EnvironmentRefreshFromProductionView(APIView):
+    """
+    POST /environments/{id}/refresh-from-production/ -- docs/dev/06-odoo-
+    pipeline.md's "refresh staging from production" + dev/20-staging-
+    refresh.md. Only valid on a `staging` environment: snapshot production,
+    rebuild staging from that snapshot, restore the real dumped data into
+    it, then neutralize (Odoo stack only -- see
+    deployment_engine/adapter.py's DeploymentEngine.neutralize) so nothing
+    copied in from production can fire for real from staging.
+
+    This response's "neutralized" list used to be a hardcoded set of
+    strings claiming outgoing mail/cron/payment keys/webhooks were
+    neutralized on every refresh, regardless of stack or whether anything
+    actually ran -- it was never wired to a real action. It now reports
+    what genuinely happened: Odoo's own real `odoo neutralize` command for
+    the Odoo stack (confirmed: sets ir_config_parameter's
+    "database.is_neutralized", which Odoo's own payment/mail/iap modules
+    check), and an explicit, honest "not applicable" for every other
+    stack, which Runcify has no generic way to neutralize inside an
+    arbitrary customer database schema.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        staging = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project"), pk=environment_id
+        )
+        if staging.kind != "staging":
+            return Response({"error": {"code": "not_staging", "message": "Only a staging environment can be refreshed from production."}}, status=400)
+
+        production = Environment.objects.filter(project=staging.project, kind="production").first()
+        if not production:
+            return Response({"error": {"code": "no_production", "message": "This project has no production environment."}}, status=409)
+
+        # Snapshot production, rebuild staging from it, restore the real
+        # dumped data, then neutralize -- the same real logic new-staging-
+        # creation and promote-to-staging use, see
+        # _seed_environment_from_production (which itself calls
+        # engine.neutralize() right after restore_data()).
+        try:
+            pre_refresh_backup = _seed_environment_from_production(staging, request.user)
+        except BackupStorageError as exc:
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("backup_engine_unavailable", exc)
+
+        if staging.project.stack == "odoo":
+            neutralized = ["database.is_neutralized flag set (Odoo's real `odoo neutralize` command)", "non-essential scheduled actions (ir.cron) deactivated"]
+        else:
+            neutralized = []
+        record(
+            "environment.refreshed_from_production",
+            staging,
+            actor=request.user,
+            source_backup_id=str(pre_refresh_backup.id) if pre_refresh_backup else None,
+            neutralized=neutralized,
+        )
+        return Response(
+            {
+                "refreshed": True,
+                "source_backup_id": str(pre_refresh_backup.id) if pre_refresh_backup else None,
+                "neutralization_note": (
+                    "Odoo's own database-level neutralization ran for real."
+                    if staging.project.stack == "odoo"
+                    else "No generic database-level neutralization exists for this stack -- your app can check the "
+                    "RUNCIFY_ENVIRONMENT_KIND environment variable (set to 'staging' here) to disable real "
+                    "integrations itself."
+                ),
+                "neutralized": neutralized,
+            }
+        )
+
+
+class EnvironmentMoveView(APIView):
+    """
+    POST /environments/{id}/move/ -- Odoo.sh-style drag-and-drop
+    promote/demote between development and staging. Body:
+    {"to_kind": "staging" | "development"}. The git branch never changes
+    either direction -- only `Environment.kind` does. Promoting to staging
+    additionally refreshes the database from production's latest (the same
+    real pipeline "refresh from production" and new-staging-creation use):
+    code carries over as-is, but data does not merge in from whatever the
+    development environment had -- it's replaced with production's latest,
+    matching Odoo.sh's own promote semantics. Demoting to development makes
+    no destructive database change (development environments are allowed
+    to start with whatever data they already have).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace", "project__subscription__plan"),
+            pk=environment_id,
+        )
+        to_kind = request.data.get("to_kind")
+        if to_kind not in ("staging", "development"):
+            return Response({"error": {"code": "invalid_to_kind", "message": "to_kind must be 'staging' or 'development'."}}, status=400)
+        if env.kind not in ("staging", "development"):
+            return Response({"error": {"code": "production_immutable", "message": "Production cannot be moved."}}, status=400)
+        if env.kind == to_kind:
+            return Response({"error": {"code": "no_change", "message": f"This environment is already {to_kind}."}}, status=400)
+
+        project = env.project
+        role = _project_role(request.user, project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can move environments between staging and development.")
+
+        if to_kind == "staging":
+            subscription = getattr(project, "subscription", None)
+            if not subscription:
+                return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
+            current_staging_count = Environment.objects.filter(project=project, kind="staging").count()
+            extra_after = current_staging_count + 1 - subscription.plan.included_staging_count
+            if extra_after > 3:
+                return Response(
+                    {"error": {"code": "staging_quota_exceeded", "message": "You can have at most 3 paid extra staging environments per project. Remove one before promoting another."}},
+                    status=409,
+                )
+
+        previous_kind = env.kind
+        env.kind = to_kind
+        env.save(update_fields=["kind"])
+
+        pre_refresh_backup = None
+        if to_kind == "staging":
+            try:
+                pre_refresh_backup = _seed_environment_from_production(env, request.user)
+            except BackupStorageError as exc:
+                # Don't leave a half-promoted environment if seeding fails.
+                env.kind = previous_kind
+                env.save(update_fields=["kind"])
+                return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            except (NotImplementedError, RuntimeError) as exc:
+                env.kind = previous_kind
+                env.save(update_fields=["kind"])
+                return _unavailable("backup_engine_unavailable", exc)
+
+        _recompute_extra_staging(project)
+
+        record(
+            "environment.moved",
+            env,
+            actor=request.user,
+            from_kind=previous_kind,
+            to_kind=to_kind,
+            source_backup_id=str(pre_refresh_backup.id) if pre_refresh_backup else None,
+        )
+        return Response(EnvironmentSerializer(env).data)
+
+
+class EnvironmentMergeView(APIView):
+    """
+    POST /environments/{id}/merge/ with {target_environment_id, strategy}
+    -- strategy is "merge" (default, a merge commit via the Compare API) or
+    "rebase" (opens/reuses a PR and merges it with merge_method=rebase,
+    since GitHub's REST API has no branch-to-branch rebase outside a PR).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        source = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id)
+        target_id = request.data.get("target_environment_id")
+        strategy = request.data.get("strategy", "merge")
+        if strategy not in ["merge", "rebase"]:
+            return Response({"error": {"code": "invalid_strategy", "message": "strategy must be 'merge' or 'rebase'."}}, status=400)
+        target = get_object_or_404(Environment.objects.for_user(request.user), pk=target_id, project=source.project)
+        role = _project_role(request.user, source.project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can merge branches.")
+        if source.id == target.id:
+            return Response({"error": {"code": "same_branch", "message": "Choose two different branches to merge."}}, status=400)
+        gh = getattr(source.project, "github_installation", None)
+        if not gh or gh.installation_id.startswith("manual-"):
+            return Response({"error": {"code": "github_not_connected", "message": "Connect a real GitHub repository before merging branches."}}, status=409)
+        try:
+            if strategy == "rebase":
+                result = rebase_branch(
+                    installation_id=gh.installation_id,
+                    repo_full_name=gh.repo_full_name,
+                    base_branch=target.branch,
+                    head_branch=source.branch,
+                )
+            else:
+                result = merge_branch(
+                    installation_id=gh.installation_id,
+                    repo_full_name=gh.repo_full_name,
+                    base_branch=target.branch,
+                    head_branch=source.branch,
+                )
+            head = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=target.branch)
+        except GitHubIntegrationError as exc:
+            code = "github_rebase_failed" if strategy == "rebase" else "github_merge_failed"
+            return Response({"error": {"code": code, "message": str(exc)}}, status=503)
+
+        deployment = trigger_deployment(
+            target,
+            commit_sha=head["sha"],
+            triggered_by="manual",
+            commit_message=head["message"],
+            commit_author=head["author"],
+            commit_url=head["url"],
+        )
+        record(
+            "environment.branch_merged" if strategy == "merge" else "environment.branch_rebased",
+            target,
+            actor=request.user,
+            source_branch=source.branch,
+            target_branch=target.branch,
+            strategy=strategy,
+            github_sha=result.get("sha") or head["sha"],
+            deployment_id=str(deployment.id),
+        )
+        return Response({"merged": True, "strategy": strategy, "target_environment_id": str(target.id), "deployment_id": str(deployment.id)})

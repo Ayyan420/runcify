@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: runcify
+      POSTGRES_USER: runcify
+      POSTGRES_PASSWORD: runcify
+    ports:
+      - "55432:5432"   # 5432/5433 already in use by host Postgres -- see docs/dev/02-local-dev-setup.md
+    volumes:
+      - runcify-postgres-dev:/var/lib/postgresql/data
+
+  valkey:
+    image: valkey/valkey:8
+    ports:
+      - "56379:6379"   # 6379 already in use on the host
+
+volumes:
+  runcify-postgres-dev:

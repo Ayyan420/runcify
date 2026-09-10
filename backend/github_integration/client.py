@@ -1,0 +1,265 @@
+import time
+
+import jwt
+import requests
+from django.conf import settings
+
+
+class GitHubIntegrationError(Exception):
+    pass
+
+
+def _private_key():
+    key = settings.GITHUB_APP_PRIVATE_KEY
+    if "\\n" in key:
+        key = key.replace("\\n", "\n")
+    return key
+
+
+def app_jwt():
+    if not settings.GITHUB_APP_ID or not settings.GITHUB_APP_PRIVATE_KEY:
+        raise GitHubIntegrationError("GitHub App ID/private key are not configured.")
+    now = int(time.time())
+    payload = {
+        "iat": now - 60,
+        "exp": now + 9 * 60,
+        "iss": settings.GITHUB_APP_ID,
+    }
+    return jwt.encode(payload, _private_key(), algorithm="RS256")
+
+
+def _github_request(method, url, *, token, **kwargs):
+    res = requests.request(
+        method,
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            **kwargs.pop("headers", {}),
+        },
+        timeout=20,
+        **kwargs,
+    )
+    if res.status_code >= 400:
+        raise GitHubIntegrationError(f"GitHub API error {res.status_code}: {res.text[:500]}")
+    return res.json() if res.text else {}
+
+
+def installation_access_token(installation_id: str):
+    data = _github_request(
+        "POST",
+        f"https://api.github.com/app/installations/{installation_id}/access_tokens",
+        token=app_jwt(),
+    )
+    return data["token"]
+
+
+def list_installation_repos(installation_id: str):
+    token = installation_access_token(installation_id)
+    data = _github_request("GET", "https://api.github.com/installation/repositories", token=token)
+    return [
+        {
+            "full_name": repo["full_name"],
+            "default_branch": repo.get("default_branch") or "main",
+            "private": repo.get("private", False),
+        }
+        for repo in data.get("repositories", [])
+    ]
+
+
+def exchange_oauth_code(code: str):
+    if not settings.GITHUB_APP_CLIENT_ID or not settings.GITHUB_APP_CLIENT_SECRET:
+        raise GitHubIntegrationError("GitHub OAuth client is not configured.")
+    res = requests.post(
+        "https://github.com/login/oauth/access_token",
+        headers={"Accept": "application/json"},
+        data={
+            "client_id": settings.GITHUB_APP_CLIENT_ID,
+            "client_secret": settings.GITHUB_APP_CLIENT_SECRET,
+            "code": code,
+        },
+        timeout=20,
+    )
+    data = res.json()
+    if "access_token" not in data:
+        raise GitHubIntegrationError(f"GitHub OAuth exchange failed: {data}")
+    return data["access_token"]
+
+
+def create_repo_from_template(*, token: str, template_repo: str, repo_name: str, private: bool = True):
+    owner, template = template_repo.split("/", 1)
+    return _github_request(
+        "POST",
+        f"https://api.github.com/repos/{owner}/{template}/generate",
+        token=token,
+        json={"name": repo_name, "private": private, "include_all_branches": False},
+    )
+
+
+def create_branch_from_source(*, installation_id: str, repo_full_name: str, source_branch: str, new_branch: str):
+    token = installation_access_token(installation_id)
+    ref = _github_request(
+        "GET",
+        f"https://api.github.com/repos/{repo_full_name}/git/ref/heads/{source_branch}",
+        token=token,
+    )
+    sha = ref["object"]["sha"]
+    return _github_request(
+        "POST",
+        f"https://api.github.com/repos/{repo_full_name}/git/refs",
+        token=token,
+        json={"ref": f"refs/heads/{new_branch}", "sha": sha},
+    )
+
+
+def delete_branch(*, installation_id: str, repo_full_name: str, branch: str):
+    token = installation_access_token(installation_id)
+    return _github_request(
+        "DELETE",
+        f"https://api.github.com/repos/{repo_full_name}/git/refs/heads/{branch}",
+        token=token,
+    )
+
+
+def merge_branch(*, installation_id: str, repo_full_name: str, base_branch: str, head_branch: str):
+    token = installation_access_token(installation_id)
+    return _github_request(
+        "POST",
+        f"https://api.github.com/repos/{repo_full_name}/merges",
+        token=token,
+        json={
+            "base": base_branch,
+            "head": head_branch,
+            "commit_message": f"Merge {head_branch} into {base_branch}",
+        },
+    )
+
+
+def rebase_branch(*, installation_id: str, repo_full_name: str, base_branch: str, head_branch: str):
+    """
+    GitHub's REST API has no direct "rebase branch A onto branch B"
+    endpoint outside of a pull request -- a true rebase-merge only exists
+    as a PR merge strategy. So a rebase here means: open a PR from
+    head_branch into base_branch, then merge it with merge_method=rebase.
+    If a PR already exists between these branches, reuse it instead of
+    erroring.
+    """
+    token = installation_access_token(installation_id)
+    pr = _github_request(
+        "POST",
+        f"https://api.github.com/repos/{repo_full_name}/pulls",
+        token=token,
+        json={
+            "title": f"Rebase {head_branch} onto {base_branch}",
+            "head": head_branch,
+            "base": base_branch,
+        },
+    )
+    if "number" not in pr:
+        # 422 "A pull request already exists" -- look it up instead of failing.
+        existing = _github_request(
+            "GET",
+            f"https://api.github.com/repos/{repo_full_name}/pulls",
+            token=token,
+            params={"head": f"{repo_full_name.split('/')[0]}:{head_branch}", "base": base_branch, "state": "open"},
+        )
+        if not existing:
+            raise GitHubIntegrationError(f"Could not open or find a pull request to rebase: {pr}")
+        pr = existing[0]
+
+    return _github_request(
+        "PUT",
+        f"https://api.github.com/repos/{repo_full_name}/pulls/{pr['number']}/merge",
+        token=token,
+        json={"merge_method": "rebase"},
+    )
+
+
+def ensure_dockerfile(*, installation_id: str, repo_full_name: str, branch: str, path: str, base_image: str) -> str | None:
+    """
+    docs/dev/06-odoo-pipeline.md: the customer's Git repository contains
+    only their custom addons (and a runcify.yaml) -- never a Dockerfile,
+    since it never needs to know the base image exists at all. Called
+    before every Odoo deploy (environments/odoo_tasks.py); a no-op once
+    the file exists, so an advanced customer who commits their own
+    Dockerfile (e.g. to add extra system packages) is never overwritten --
+    this only ever fills in the file the first time.
+
+    Returns the new commit sha if a commit was actually made, else None --
+    the caller must deploy that sha instead of whatever sha triggered this
+    deployment, since that sha is now one commit behind and lacks the
+    Dockerfile this same deploy needs to build from.
+    """
+    import base64
+
+    token = installation_access_token(installation_id)
+    normalized = path.strip("/") or "."
+    file_path = f"{normalized}/Dockerfile" if normalized != "." else "Dockerfile"
+    try:
+        _github_request(
+            "GET",
+            f"https://api.github.com/repos/{repo_full_name}/contents/{file_path}",
+            token=token,
+            params={"ref": branch},
+        )
+        return None  # already exists -- leave it alone
+    except GitHubIntegrationError as exc:
+        if "404" not in str(exc):
+            raise
+
+    content = f"FROM {base_image}\nCOPY . /mnt/extra-addons\n"
+    result = _github_request(
+        "PUT",
+        f"https://api.github.com/repos/{repo_full_name}/contents/{file_path}",
+        token=token,
+        json={
+            "message": "Runcify: add Dockerfile for Odoo deployment",
+            "content": base64.b64encode(content.encode()).decode(),
+            "branch": branch,
+        },
+    )
+    return result["commit"]["sha"]
+
+
+def add_deploy_key(*, installation_id: str, repo_full_name: str, public_key: str, title: str):
+    """
+    docs/install/04-deployment-engine-setup.md: registers Coolify's
+    read-only SSH deploy key on a customer's private repo so
+    deployment_engine/coolify_engine.py can git-clone it. Idempotent --
+    GitHub 422s "key is already in use" if this exact key is already
+    attached, which is not an error for our purposes.
+    """
+    token = installation_access_token(installation_id)
+    try:
+        return _github_request(
+            "POST",
+            f"https://api.github.com/repos/{repo_full_name}/keys",
+            token=token,
+            json={"title": title, "key": public_key, "read_only": True},
+        )
+    except GitHubIntegrationError as exc:
+        if "already in use" not in str(exc):
+            raise
+        return None
+
+
+def branch_head(*, installation_id: str, repo_full_name: str, branch: str):
+    token = installation_access_token(installation_id)
+    ref = _github_request(
+        "GET",
+        f"https://api.github.com/repos/{repo_full_name}/git/ref/heads/{branch}",
+        token=token,
+    )
+    sha = ref["object"]["sha"]
+    commit = _github_request(
+        "GET",
+        f"https://api.github.com/repos/{repo_full_name}/commits/{sha}",
+        token=token,
+    )
+    return {
+        "sha": sha,
+        "message": commit.get("commit", {}).get("message", "").splitlines()[0],
+        "author": commit.get("commit", {}).get("author", {}).get("name", ""),
+        "url": commit.get("html_url", ""),
+    }

@@ -1,0 +1,70 @@
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrandingProvider } from "./context/BrandingContext";
+import { ThemeProvider } from "./context/ThemeContext";
+import { ToastProvider } from "./context/ToastContext";
+import { Layout } from "./components/Layout";
+import { RequireAuth } from "./components/RequireAuth";
+import { SignupPage } from "./pages/SignupPage";
+import { LoginPage } from "./pages/LoginPage";
+import { ResetPasswordPage } from "./pages/ResetPasswordPage";
+import { HomePage } from "./pages/HomePage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { CreateProjectPage } from "./pages/CreateProjectPage";
+import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { LegalPage } from "./pages/LegalPage";
+
+export default function App() {
+  return (
+    <ThemeProvider>
+      <BrandingProvider>
+        <ToastProvider>
+          <BrowserRouter>
+            <Layout>
+              <Routes>
+                <Route path="/signup" element={<SignupPage />} />
+                <Route path="/login" element={<LoginPage />} />
+                <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/" element={<HomePage />} />
+                <Route path="/terms" element={<LegalPage kind="terms" />} />
+                <Route path="/privacy" element={<LegalPage kind="privacy" />} />
+                <Route
+                  path="/dashboard"
+                  element={
+                    <RequireAuth>
+                      <DashboardPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/projects/new"
+                  element={
+                    <RequireAuth>
+                      <CreateProjectPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/projects/:id"
+                  element={
+                    <RequireAuth>
+                      <ProjectDetailPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/settings"
+                  element={
+                    <RequireAuth>
+                      <SettingsPage />
+                    </RequireAuth>
+                  }
+                />
+              </Routes>
+            </Layout>
+          </BrowserRouter>
+        </ToastProvider>
+      </BrandingProvider>
+    </ThemeProvider>
+  );
+}

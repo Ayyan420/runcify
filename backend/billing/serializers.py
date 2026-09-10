@@ -1,0 +1,80 @@
+from rest_framework import serializers
+
+from billing.models import Invoice, Plan, PricingRule, Subscription
+from branding.models import PlatformConfig
+
+
+def _rule_price(resource_type: str, stack: str, annual: bool = False):
+    rule = (
+        PricingRule.objects.filter(resource_type=resource_type, stack=stack, is_active=True).first()
+        or PricingRule.objects.filter(resource_type=resource_type, stack="", is_active=True).first()
+    )
+    if not rule:
+        return 0
+    return rule.unit_price_annual_cents if annual else rule.unit_price_monthly_cents
+
+
+class PlanSerializer(serializers.ModelSerializer):
+    currency_code = serializers.SerializerMethodField()
+    extra_staging_monthly_cents = serializers.SerializerMethodField()
+    extra_staging_annual_cents = serializers.SerializerMethodField()
+    extra_storage_gb_monthly_cents = serializers.SerializerMethodField()
+    extra_ram_gb_monthly_cents = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Plan
+        fields = [
+            "id", "name", "stack",
+            "production_cpu", "production_ram_mb",
+            "production_workers",
+            "staging_cpu", "staging_ram_mb",
+            "storage_gb", "included_staging_count",
+            "backup_retention_daily", "backup_retention_weekly", "scheduled_backups_per_day",
+            "requires_dedicated_server",
+            "price_monthly_cents", "price_annual_cents", "currency_code",
+            "extra_staging_monthly_cents", "extra_staging_annual_cents",
+            "extra_storage_gb_monthly_cents", "extra_ram_gb_monthly_cents",
+            "stripe_price_monthly_id", "stripe_price_annual_id",
+        ]
+
+    def get_currency_code(self, obj):
+        platform = PlatformConfig.objects.first()
+        return getattr(platform, "currency_code", "USD")
+
+    def get_extra_staging_monthly_cents(self, obj):
+        return _rule_price("staging_environment", obj.stack)
+
+    def get_extra_staging_annual_cents(self, obj):
+        return _rule_price("staging_environment", obj.stack, annual=True)
+
+    def get_extra_storage_gb_monthly_cents(self, obj):
+        return _rule_price("storage_gb", obj.stack)
+
+    def get_extra_ram_gb_monthly_cents(self, obj):
+        return _rule_price("ram_gb", obj.stack)
+
+
+class SubscriptionSerializer(serializers.ModelSerializer):
+    plan = PlanSerializer(read_only=True)
+
+    class Meta:
+        model = Subscription
+        fields = [
+            "id", "plan", "status", "billing_period", "trial_ends_at", "current_period_end",
+            "extra_staging_count", "extra_storage_gb", "extra_ram_gb",
+        ]
+        read_only_fields = fields
+
+
+class ChangePlanSerializer(serializers.Serializer):
+    plan_id = serializers.UUIDField()
+    billing_period = serializers.ChoiceField(choices=["monthly", "annual"], required=False)
+
+
+class InvoiceSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source="subscription.project.name", read_only=True)
+
+    class Meta:
+        model = Invoice
+        fields = ["id", "project_name", "amount_cents", "status", "created_at"]
+        read_only_fields = fields

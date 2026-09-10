@@ -1,0 +1,52 @@
+# docs/dev/09-monitoring-logging.md / docs/install/06-monitoring-stack-setup.md
+# Prometheus + cAdvisor for the dashboard's Monitor tab
+# (deployment_engine/prometheus.py). Bring up with:
+#   docker compose -f docker-compose.monitoring.yml up -d
+# Set PROMETHEUS_URL=http://localhost:9090 in backend/.env to match.
+#
+# cAdvisor scrapes every container on this Docker host and exposes it as
+# Prometheus metrics, labeled by each container's real Docker labels
+# (including Coolify's own "coolify.name" label, which
+# deployment_engine/prometheus.py's _container_selector() keys its
+# per-environment queries on).
+
+services:
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: runcify-cadvisor
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks:
+      - runcify-monitoring
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: runcify-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=6h
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - runcify-prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - runcify-monitoring
+    depends_on:
+      - cadvisor
+
+networks:
+  runcify-monitoring:
+    name: runcify-monitoring
+
+volumes:
+  runcify-prometheus-data:

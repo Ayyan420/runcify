@@ -1,0 +1,199 @@
+from django.db import models
+from encrypted_model_fields.fields import EncryptedCharField
+
+from core.models import TimestampedModel
+
+
+class Server(TimestampedModel):
+    """
+    docs/dev/13-infrastructure-and-placement.md: a physical/cloud host you
+    (the operator) have provisioned -- Linode, EC2, Hetzner, etc. Customer
+    Environments get scheduled onto one of these; customers never see this
+    model directly, only the Ops Panel does.
+    """
+
+    PROVIDER_CHOICES = [
+        ("linode", "Linode"),
+        ("aws_ec2", "AWS EC2"),
+        ("hetzner", "Hetzner"),
+        ("other", "Other"),
+    ]
+    STATUS_CHOICES = [
+        ("active", "Active"),
+        ("maintenance", "Maintenance"),
+        ("decommissioned", "Decommissioned"),
+    ]
+    COMMAND_RUNNER_CHOICES = [
+        ("disabled", "Disabled"),
+        ("ssh_docker", "SSH + Docker CLI"),
+        ("coolify_api", "Coolify API"),
+        # Coolify 4.3.18 has no application command-execution REST endpoint
+        # at all (confirmed against a real instance: every plausible path
+        # 404s) -- "Coolify API" above assumes one exists and doesn't work
+        # on this version. When Coolify and the Runcify worker run on the
+        # same Docker host (true for a local/small install like ours),
+        # this execs directly via the local Docker CLI instead, the same
+        # way deployment_engine/coolify_engine.py's shell_target() already
+        # does for the dashboard's Shell tab.
+        ("local_docker", "Local Docker CLI (same host as Coolify)"),
+    ]
+
+    name = models.CharField(max_length=100, unique=True)
+    provider = models.CharField(max_length=20, choices=PROVIDER_CHOICES)
+    region = models.CharField(max_length=100)
+    hostname_or_ip = models.CharField(max_length=255)
+
+    total_cpu = models.DecimalField(max_digits=5, decimal_places=1)
+    total_ram_mb = models.PositiveIntegerField()
+    total_disk_gb = models.PositiveIntegerField()
+
+    # docs/dev/13-infrastructure-and-placement.md placement policy: a
+    # dedicated server is pinned to exactly one workspace (Enterprise
+    # tier); a shared server hosts environments from many workspaces,
+    # each resource-limited via Docker --cpus/--memory.
+    is_dedicated = models.BooleanField(default=False)
+    dedicated_to_workspace = models.ForeignKey(
+        "workspaces.Workspace",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="dedicated_servers",
+    )
+
+    tags = models.JSONField(default=list, blank=True)  # e.g. ["region:eu", "tier:pro"]
+    monthly_cost_cents = models.PositiveIntegerField(
+        default=0, help_text="What this server costs you -- for margin visibility, not customer-facing."
+    )
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="active")
+
+    # docs/install/04-deployment-engine-setup.md: the id Coolify (or
+    # whichever engine) uses to identify this server when scheduling a
+    # deploy onto it -- see deployment_engine/coolify_engine.py.
+    deployment_engine_ref = models.CharField(max_length=255, blank=True)
+    command_runner = models.CharField(
+        max_length=20,
+        choices=COMMAND_RUNNER_CHOICES,
+        default="disabled",
+        help_text="How Runcify may run internal maintenance commands such as Odoo module updates.",
+    )
+    ssh_user = models.CharField(max_length=100, blank=True)
+    ssh_port = models.PositiveIntegerField(default=22)
+    ssh_key_path = models.CharField(
+        max_length=500,
+        blank=True,
+        help_text="Path on the backend worker host to the private key for SSH + Docker command execution.",
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_provider_display()}, {self.region})"
+
+    def allocated_ram_mb(self) -> int:
+        """Sum of RAM already committed to running/provisioning Environments on this server."""
+        from environments.models import Environment
+
+        envs = Environment.objects.filter(server=self).exclude(status__in=["stopped", "deleting"])
+        total = 0
+        for env in envs:
+            plan = getattr(getattr(env.project, "subscription", None), "plan", None)
+            if not plan:
+                continue
+            total += plan.production_ram_mb if env.kind == "production" else plan.staging_ram_mb
+        return total
+
+    def free_ram_mb(self) -> int:
+        return self.total_ram_mb - self.allocated_ram_mb()
+
+
+class CloudProviderAccount(TimestampedModel):
+    """
+    Operator-owned cloud account metadata. Do not store raw API keys here;
+    store a secret reference that points to environment variables, Vault,
+    AWS Secrets Manager, etc. The customer UI only sees enabled regions.
+    """
+
+    PROVIDER_CHOICES = [
+        ("aws_ec2", "AWS EC2"),
+        ("linode", "Linode"),
+        ("google_cloud", "Google Cloud"),
+        ("hetzner", "Hetzner"),
+        ("other", "Other"),
+    ]
+
+    name = models.CharField(max_length=100, unique=True)
+    provider = models.CharField(max_length=30, choices=PROVIDER_CHOICES)
+    credential_secret_ref = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Reference to the real secret, e.g. env:AWS_PROD_CREDS or vault:path/key.",
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["provider", "name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_provider_display()})"
+
+
+class DeploymentRegion(TimestampedModel):
+    """
+    Customer-selectable deployment region. This is controlled in the Ops
+    Panel and maps onto one or more active Server rows.
+    """
+
+    provider_account = models.ForeignKey(
+        CloudProviderAccount,
+        on_delete=models.PROTECT,
+        related_name="regions",
+        null=True,
+        blank=True,
+    )
+    code = models.CharField(max_length=64, unique=True)
+    label = models.CharField(max_length=120)
+    provider_region = models.CharField(max_length=100, blank=True)
+    monthly_adjustment_cents = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+
+    def __str__(self):
+        return self.label
+
+
+class IntegrationCredential(TimestampedModel):
+    """
+    Encrypted admin-managed integration credentials for MVP/self-hosted
+    installs. For larger production, prefer credential_secret_ref fields
+    pointing at a dedicated secrets manager.
+    """
+
+    SERVICE_CHOICES = [
+        ("github", "GitHub"),
+        ("google_oauth", "Google OAuth"),
+        ("stripe", "Stripe"),
+        ("aws", "AWS"),
+        ("linode", "Linode"),
+        ("google_cloud", "Google Cloud"),
+        ("google_drive", "Google Drive"),
+        ("s3", "S3-compatible storage"),
+        ("other", "Other"),
+    ]
+
+    service = models.CharField(max_length=40, choices=SERVICE_CHOICES)
+    name = models.CharField(max_length=120)
+    key = models.CharField(max_length=120)
+    value = EncryptedCharField(max_length=4000)
+    is_active = models.BooleanField(default=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        unique_together = [("service", "name", "key")]
+        ordering = ["service", "name", "key"]
+
+    def __str__(self):
+        return f"{self.get_service_display()} / {self.name} / {self.key}"

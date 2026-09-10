@@ -1,0 +1,101 @@
+import stripe
+from django.conf import settings
+
+from billing.providers.base import CheckoutSession, ProviderEvent
+
+_STRIPE_EVENT_MAP = {
+    "checkout.session.completed": "checkout_completed",
+    "invoice.paid": "invoice_paid",
+    "invoice.payment_failed": "payment_failed",
+    "customer.subscription.deleted": "subscription_deleted",
+}
+
+
+class StripeProvider:
+    slug = "stripe"
+
+    def __init__(self):
+        stripe.api_key = settings.STRIPE_SECRET_KEY
+
+    def create_checkout_session(self, subscription, success_url: str, cancel_url: str) -> CheckoutSession:
+        # docs/dev/07-billing-state-machine.md: a pending plan change
+        # (billing/views.py's SubscriptionChangePlanView, for a
+        # subscription that isn't live-billed yet) is what this checkout
+        # is actually for, if one is staged -- otherwise this is the
+        # ordinary "pay for my current plan" checkout.
+        plan = subscription.pending_plan or subscription.plan
+        billing_period = subscription.pending_billing_period or subscription.billing_period
+        session = stripe.checkout.Session.create(
+            mode="subscription",
+            line_items=[{"price": self._price_id_for_plan(subscription, plan=plan, billing_period=billing_period), "quantity": 1}],
+            success_url=success_url,
+            cancel_url=cancel_url,
+            client_reference_id=str(subscription.id),
+        )
+        return CheckoutSession(checkout_url=session.url, provider_session_id=session.id)
+
+    def verify_webhook(self, payload: bytes, headers: dict) -> ProviderEvent:
+        sig_header = headers.get("Stripe-Signature", "")
+        event = stripe.Webhook.construct_event(payload, sig_header, settings.STRIPE_WEBHOOK_SECRET)
+        # This SDK version's event/nested objects are StripeObject
+        # instances, not plain dicts -- .get() on them raises AttributeError
+        # ("'get' is a dict method, but a Customer is not a dict"), it only
+        # LOOKS dict-like via [] and attribute access. .to_dict() is what
+        # actually makes .get() safe to use below.
+        obj = event["data"]["object"].to_dict()
+        provider_sub_id = obj.get("subscription") or obj.get("id")
+        # Stripe invoices carry amount_paid in cents already; checkout
+        # sessions carry amount_total. Other event types (subscription
+        # deleted) carry neither -- amount_cents defaults to 0 for those.
+        amount_cents = obj.get("amount_paid") or obj.get("amount_total") or 0
+        return ProviderEvent(
+            event_id=event["id"],
+            event_type=_STRIPE_EVENT_MAP.get(event["type"], event["type"]),
+            provider_subscription_id=provider_sub_id,
+            raw=event,
+            amount_cents=amount_cents,
+            client_reference_id=obj.get("client_reference_id") or "",
+            provider_customer_id=obj.get("customer") or "",
+        )
+
+    def _price_id_for_plan(self, subscription, plan=None, billing_period=None) -> str:
+        plan = plan or subscription.plan
+        billing_period = billing_period or subscription.billing_period
+        price_id = plan.stripe_price_annual_id if billing_period == "annual" else plan.stripe_price_monthly_id
+        if not price_id:
+            raise ValueError(
+                f"Stripe price is not configured for plan '{plan.name}' ({billing_period})."
+            )
+        return price_id
+
+    def change_subscription_plan(self, subscription, new_plan):
+        """
+        docs/user/03-deploying-a-project.md self-service "upgrade plan":
+        swaps the live Stripe subscription's price and lets Stripe prorate
+        the difference on the next invoice. Only meaningful once the
+        subscription has a real provider_subscription_id -- a trialing
+        subscription that hasn't been billed yet is switched by the caller
+        without touching Stripe at all.
+        """
+        stripe_sub = stripe.Subscription.retrieve(subscription.provider_subscription_id)
+        item_id = stripe_sub["items"]["data"][0]["id"]
+        stripe.Subscription.modify(
+            subscription.provider_subscription_id,
+            items=[{"id": item_id, "price": self._price_id_for_plan(subscription, plan=new_plan)}],
+            proration_behavior="create_prorations",
+        )
+
+    def create_addon_invoice_item(self, subscription, description: str, amount_cents: int):
+        """
+        One-off invoice line item for metered add-ons that aren't a plan
+        swap -- extra staging/storage/RAM usage beyond the plan's included
+        amount (billing/tasks.py's nightly overage billing). Attaches to
+        the customer's next invoice rather than charging immediately.
+        """
+        stripe.InvoiceItem.create(
+            customer=subscription.provider_customer_id,
+            subscription=subscription.provider_subscription_id,
+            amount=amount_cents,
+            currency="usd",
+            description=description,
+        )

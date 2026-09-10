@@ -1,0 +1,206 @@
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from billing.models import Plan
+from branding.models import StackConfig
+from github_integration.client import GitHubIntegrationError
+from infrastructure.models import Server
+from projects.models import Project
+from workspaces.models import Workspace
+
+
+class ProjectCreateRuntimeDatabaseTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("owner@example.com", "password12345")
+        self.workspace = Workspace.objects.create(name="Owner Workspace", owner=self.user)
+        self.plan = Plan.objects.create(
+            name="Starter",
+            stack="any",
+            production_cpu=1,
+            production_ram_mb=1024,
+            production_workers=0,
+            staging_cpu=1,
+            staging_ram_mb=1024,
+            storage_gb=10,
+            included_staging_count=1,
+            backup_retention_daily=7,
+            backup_retention_weekly=4,
+            scheduled_backups_per_day=1,
+            price_monthly_cents=1000,
+            price_annual_cents=10000,
+        )
+        Server.objects.create(
+            name="local-test-server",
+            provider="other",
+            region="local",
+            hostname_or_ip="127.0.0.1",
+            total_cpu=4,
+            total_ram_mb=8192,
+            total_disk_gb=100,
+            deployment_engine_ref="coolify-server-test",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def _payload(self, **overrides):
+        payload = {
+            "name": "Node App",
+            "stack": "node",
+            "stack_version": "node-22",
+            "database": "postgres",
+            "plan_id": str(self.plan.id),
+            "billing_period": "monthly",
+            "start_trial": True,
+            "installation_id": "manual-test",
+            "repo_full_name": "example/node-app",
+            "default_branch": "main",
+            "staging_branches": ["staging"],
+            "repo_source": "imported",
+            "runtime_config": {
+                "root_directory": "apps/web",
+                "install_command": "npm ci",
+                "build_command": "npm run build",
+                "start_command": "npm run start",
+                "app_port": 3000,
+                "health_check_path": "/health",
+            },
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_project_persists_database_and_runtime_config(self):
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+
+        self.assertEqual(res.status_code, 201, res.data)
+        project = Project.objects.get(id=res.data["id"])
+        self.assertEqual(project.database, "postgres")
+        self.assertEqual(project.runtime_config.root_directory, "apps/web")
+        self.assertEqual(project.runtime_config.install_command, "npm ci")
+        self.assertEqual(project.runtime_config.health_check_path, "/health")
+        self.assertEqual(project.environments.filter(kind="production").count(), 1)
+        self.assertEqual(project.environments.filter(kind="staging").count(), 1)
+
+    def test_redis_is_not_accepted_as_builtin_database(self):
+        res = self.client.post("/api/projects/", self._payload(database="redis"), format="json")
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("database", res.data)
+
+    def test_stack_config_allowed_database_keys_are_enforced(self):
+        StackConfig.objects.update_or_create(
+            stack="node",
+            defaults={
+                "label": "Node.js",
+                "allowed_database_keys": ["none", "postgres"],
+                "default_database_key": "none",
+                "is_active": True,
+            },
+        )
+
+        res = self.client.post("/api/projects/", self._payload(database="mongodb"), format="json")
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("database", res.data)
+
+    def test_odoo_forces_postgres_and_defaults_filestore(self):
+        self.plan.production_cpu = 2
+        self.plan.production_ram_mb = 4096
+        self.plan.save(update_fields=["production_cpu", "production_ram_mb"])
+
+        res = self.client.post(
+            "/api/projects/",
+            self._payload(name="Odoo App", stack="odoo", stack_version="18", database="mongodb"),
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        project = Project.objects.get(id=res.data["id"])
+        self.assertEqual(project.database, "postgres")
+        self.assertEqual(project.runtime_config.odoo_filestore_path, "/var/lib/odoo/filestore")
+
+
+class ProjectCreateGitHubBranchTests(ProjectCreateRuntimeDatabaseTests):
+    """
+    A real (non-"manual-") GitHub installation must get its staging
+    branch(es) actually created on GitHub at first deploy -- not just when
+    a staging environment is added later (environments/views.py's
+    ProjectStagingEnvironmentCreateView already did this; project creation
+    itself didn't, which left a staging Environment pointing at a branch
+    that was never pushed).
+    """
+
+    _fake_head = {"sha": "a" * 40, "message": "test commit", "author": "tester", "url": "https://github.com/acme/real-repo/commit/" + "a" * 40}
+
+    def test_real_installation_creates_staging_branch_on_github(self):
+        with patch("projects.serializers.create_branch_from_source") as mock_create_branch, \
+                patch("projects.serializers.add_deploy_key") as mock_add_deploy_key, \
+                patch("projects.serializers.branch_head", return_value=self._fake_head):
+            res = self.client.post(
+                "/api/projects/",
+                self._payload(installation_id="12345", repo_full_name="acme/real-repo"),
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        mock_create_branch.assert_called_once_with(
+            installation_id="12345", repo_full_name="acme/real-repo", source_branch="main", new_branch="staging",
+        )
+        # docs/install/04-deployment-engine-setup.md: only called when a
+        # Coolify deploy key is actually configured for this environment
+        # -- assertion here just confirms the real-installation path
+        # reaches it, not that it was skipped.
+        if settings.COOLIFY_DEPLOY_PUBLIC_KEY:
+            mock_add_deploy_key.assert_called_once()
+
+    def test_manual_installation_skips_github_branch_creation(self):
+        with patch("projects.serializers.create_branch_from_source") as mock_create_branch, \
+                patch("projects.serializers.add_deploy_key") as mock_add_deploy_key:
+            res = self.client.post("/api/projects/", self._payload(), format="json")
+
+        self.assertEqual(res.status_code, 201, res.data)
+        mock_create_branch.assert_not_called()
+        mock_add_deploy_key.assert_not_called()
+
+    def test_branch_already_existing_on_github_does_not_fail_creation(self):
+        with patch("projects.serializers.create_branch_from_source") as mock_create_branch, \
+                patch("projects.serializers.add_deploy_key"), \
+                patch("projects.serializers.branch_head", return_value=self._fake_head):
+            mock_create_branch.side_effect = GitHubIntegrationError("GitHub API error 422: Reference already exists")
+            res = self.client.post(
+                "/api/projects/",
+                self._payload(installation_id="12345", repo_full_name="acme/real-repo"),
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+
+    def test_other_github_errors_fail_creation_cleanly(self):
+        with patch("projects.serializers.create_branch_from_source") as mock_create_branch, \
+                patch("projects.serializers.add_deploy_key"):
+            mock_create_branch.side_effect = GitHubIntegrationError("GitHub API error 401: Bad credentials")
+            res = self.client.post(
+                "/api/projects/",
+                self._payload(installation_id="12345", repo_full_name="acme/real-repo"),
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(Project.objects.filter(name="Node App").exists())
+
+    def test_deploy_key_registration_failure_fails_creation_cleanly(self):
+        with patch("projects.serializers.create_branch_from_source"), \
+                patch("projects.serializers.add_deploy_key") as mock_add_deploy_key, \
+                patch("projects.serializers.settings.COOLIFY_DEPLOY_PUBLIC_KEY", "ssh-ed25519 AAAA test"):
+            mock_add_deploy_key.side_effect = GitHubIntegrationError("GitHub API error 404: Not Found")
+            res = self.client.post(
+                "/api/projects/",
+                self._payload(installation_id="12345", repo_full_name="acme/real-repo"),
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(Project.objects.filter(name="Node App").exists())

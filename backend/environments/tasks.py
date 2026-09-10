@@ -1,0 +1,224 @@
+"""
+docs/dev/05-deployment-engine-adapter.md deploy sequence, implemented as a
+Celery task so a deploy survives the triggering request/browser tab
+closing and can be retried. This is the generic path (Node/Django/
+FastAPI/Flask/Dockerfile); the Odoo-specific pipeline (backup, maintenance
+window, targeted module update, rollback -- docs/dev/06-odoo-pipeline.md)
+lives in environments/odoo_tasks.py and is routed to by trigger_deployment()
+below based on project.stack.
+"""
+
+import time
+from datetime import timedelta
+
+from celery import shared_task
+from django.utils import timezone
+
+from audit.models import record
+from branding.models import PlatformConfig
+from deployment_engine.adapter import get_engine
+from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
+from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.models import BackupRecord, Deployment, Environment
+
+
+@shared_task(bind=True, max_retries=0)
+def run_deployment(self, deployment_id):
+    deployment = Deployment.objects.select_related("environment__project").get(id=deployment_id)
+    environment = deployment.environment
+
+    try:
+        with environment_deploy_lock(environment.id):
+            deployment.status = "building"
+            deployment.started_at = timezone.now()
+            deployment.save(update_fields=["status", "started_at"])
+
+            engine = get_engine()
+            try:
+                handle = engine.deploy(environment, deployment.git_commit_sha)
+            except Exception as exc:
+                # docs/dev/05-deployment-engine-adapter.md: a failed deploy
+                # must never replace a healthy running environment -- we
+                # simply don't touch environment.status here.
+                deployment.status = "failed"
+                deployment.finished_at = timezone.now()
+                deployment.log_ref = str(exc)
+                deployment.save(update_fields=["status", "finished_at", "log_ref"])
+                record("deployment.failed", deployment, metadata={"error": str(exc)})
+                return
+
+            deployment.status = "deploying"
+            deployment.image_ref = handle.image_ref
+            deployment.save(update_fields=["status", "image_ref"])
+
+            # A Coolify deployment reporting "finished" (waited for inside
+            # engine.deploy()) means the new container has *started* --
+            # not that its own Docker healthcheck has converged yet
+            # (health_check_start_period/interval/retries is a separate,
+            # slightly slower clock). A single immediate inspect() here
+            # raced that and failed perfectly good deploys outright. Only
+            # surfaced by real Django/Odoo deploys that happened to get
+            # inspected right in that gap; FakeEngine's status is
+            # synchronous and never has this race.
+            status = engine.inspect(environment)
+            for _ in range(5):
+                if status.healthy:
+                    break
+                time.sleep(3)
+                status = engine.inspect(environment)
+            if not status.healthy:
+                deployment.status = "failed"
+                deployment.finished_at = timezone.now()
+                deployment.save(update_fields=["status", "finished_at"])
+                record("deployment.failed", deployment, metadata={"reason": "health check failed", "detail": status.detail})
+                return
+
+            environment.status = "running"
+            environment.container_ref = handle.container_ref
+            environment.save(update_fields=["status", "container_ref"])
+
+            deployment.status = "succeeded"
+            deployment.finished_at = timezone.now()
+            deployment.save(update_fields=["status", "finished_at"])
+            record("deployment.succeeded", deployment)
+
+    except EnvironmentLocked:
+        # Another deploy is in flight -- re-queue behind it rather than
+        # running concurrently. See the deployment lock rule in
+        # docs/dev/05-deployment-engine-adapter.md.
+        deployment.status = "queued"
+        deployment.save(update_fields=["status"])
+        run_deployment.apply_async(args=[deployment_id], countdown=15)
+    except Exception as exc:
+        # Anything unexpected outside the engine.deploy() call itself
+        # (e.g. get_engine() failing to import/construct) previously left
+        # the deployment stuck at "building" forever with no failure
+        # recorded and nothing to look at. Never leave it silently stuck.
+        deployment.status = "failed"
+        deployment.finished_at = timezone.now()
+        deployment.log_ref = str(exc)
+        deployment.save(update_fields=["status", "finished_at", "log_ref"])
+        record("deployment.failed", deployment, metadata={"error": str(exc)})
+        raise
+
+
+def trigger_deployment(
+    environment: Environment,
+    commit_sha: str,
+    triggered_by: str,
+    github_delivery_id: str = "",
+    odoo_modules: list[str] | None = None,
+    commit_message: str = "",
+    commit_author: str = "",
+    commit_url: str = "",
+):
+    """
+    Entry point used by both the GitHub webhook handler and the manual
+    "redeploy" API endpoint. Idempotent on github_delivery_id per
+    docs/dev/05-deployment-engine-adapter.md. Routes to the Odoo-specific
+    pipeline (docs/dev/06-odoo-pipeline.md) or the generic one based on
+    project.stack -- everything else about triggering is identical.
+    """
+    if github_delivery_id:
+        existing = Deployment.objects.filter(github_delivery_id=github_delivery_id).first()
+        if existing:
+            return existing
+
+    deployment = Deployment.objects.create(
+        environment=environment,
+        git_commit_sha=commit_sha,
+        triggered_by=triggered_by,
+        github_delivery_id=github_delivery_id,
+        odoo_modules=odoo_modules or [],
+        commit_message=commit_message[:500],
+        commit_author=commit_author[:255],
+        commit_url=commit_url,
+    )
+    if environment.project.stack == "odoo":
+        from environments.odoo_tasks import run_odoo_deployment
+
+        run_odoo_deployment.delay(str(deployment.id))
+    else:
+        run_deployment.delay(str(deployment.id))
+    return deployment
+
+
+def _prune_scheduled_backups(environment, plan, storage):
+    """
+    docs/dev/16-backup-schedules.md's Plan.backup_retention_daily/_weekly
+    fields were admin-editable and shown in billing/serializers.py's plan
+    payload, but nothing ever read them to actually delete anything --
+    scheduled backups accumulated in storage forever regardless of the
+    configured retention. Only surfaced by asking "which backups get kept,
+    and how," not by any existing test (none asserted old backups were
+    ever removed).
+
+    This enforces backup_retention_daily as "keep the most recent N
+    scheduled backups, delete the rest" -- the schema only tracks one
+    scheduled-backup tier (kind="scheduled"), not a separate weekly
+    rotation bucket, so backup_retention_weekly has no real tier to apply
+    against yet; a true daily/weekly grandfather-father-son rotation would
+    need a schema change (tagging which rotation tier each scheduled
+    backup belongs to at creation time), not just a retention count.
+    Manual and pre_migration backups are never pruned here -- a customer
+    explicitly requested those, or they're a safety net tied to a specific
+    promote/refresh/redeploy operation, not routine rotation.
+    """
+    keep = plan.backup_retention_daily
+    if keep <= 0:
+        return
+    stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").order_by("-created_at")[keep:]
+    for backup in stale:
+        try:
+            storage.delete(backup.storage_key)
+        except Exception as exc:  # noqa: BLE001 -- a storage-delete failure must not block the loop
+            record("backup.prune_failed", environment, error=str(exc), backup_id=str(backup.id))
+            continue
+        backup.delete()
+        record("backup.pruned", environment, backup_id=str(backup.id), kind="scheduled")
+
+
+@shared_task
+def run_scheduled_backups():
+    """
+    docs/dev/16-backup-schedules.md: runs via celery-beat (hourly). A
+    production Environment is due for a scheduled backup when
+    (24h / plan.scheduled_backups_per_day) has elapsed since its last
+    scheduled backup -- plan.scheduled_backups_per_day=0 means manual-only,
+    skipped entirely. Retention (_prune_scheduled_backups) runs every cycle
+    regardless of whether a new backup was just taken, so a plan's
+    retention count that's lowered still takes effect on existing backups.
+    """
+    now = timezone.now()
+    for environment in Environment.objects.filter(kind="production", status="running").select_related(
+        "project__subscription__plan"
+    ):
+        subscription = getattr(environment.project, "subscription", None)
+        if not subscription or subscription.status not in ("trialing", "active"):
+            continue
+        plan = subscription.plan
+        per_day = plan.scheduled_backups_per_day
+
+        try:
+            platform = PlatformConfig.objects.first()
+            storage = get_backup_storage(platform)
+        except BackupStorageError as exc:
+            record("backup.scheduled_failed", environment, error=str(exc))
+            continue
+
+        if per_day > 0:
+            interval = timedelta(hours=24 / per_day)
+            last = BackupRecord.objects.filter(environment=environment, kind="scheduled").order_by("-created_at").first()
+            if not last or (now - last.created_at) >= interval:
+                try:
+                    data = get_engine().dump_data(environment)
+                    storage_key, size_bytes = storage.save(environment, data)
+                except (BackupStorageError, RuntimeError) as exc:
+                    record("backup.scheduled_failed", environment, error=str(exc))
+                else:
+                    backup = BackupRecord.objects.create(
+                        environment=environment, kind="scheduled", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(data)
+                    )
+                    record("backup.scheduled", backup)
+
+        _prune_scheduled_backups(environment, plan, storage)

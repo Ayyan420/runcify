@@ -1,0 +1,27 @@
+# Backend
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/**/migrations/__pycache__/
+backend/.env
+backend/*.pyc
+backend/staticfiles/
+backend/.runtime/
+backend/media/
+backend/celerybeat-schedule.db
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+# General
+.DS_Store
+*.log
+
+# Secrets -- never commit real private keys, even to a private repo.
+*.pem
+*.key
+.env
+.env.*
+!.env.production.example

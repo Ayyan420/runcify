@@ -1,0 +1,379 @@
+from django.db import models
+from encrypted_model_fields.fields import EncryptedCharField, EncryptedTextField
+
+from core.models import TimestampedModel
+
+
+class BrandConfig(TimestampedModel):
+    """
+    docs/dev/11-branding-and-white-label.md: single row for MVP. "Runcify"
+    is only this codebase's engineering codename -- what customers actually
+    see is read from here at runtime via GET /api/branding/.
+    """
+
+    product_name = models.CharField(max_length=100)
+    # Uploaded file wins over logo_url when both are set -- logo_url stays
+    # only as a fallback for operators who'd rather point at an
+    # already-hosted image than upload one through Django Admin.
+    logo = models.ImageField(upload_to="branding/logo/", blank=True)
+    logo_url = models.URLField(blank=True)
+    favicon = models.ImageField(upload_to="branding/favicon/", blank=True)
+    favicon_url = models.URLField(blank=True)
+    primary_color = models.CharField(max_length=7, default="#4F46E5")  # hex
+    support_email = models.EmailField()
+    default_environment_domain = models.CharField(
+        max_length=255,
+        help_text="The apps.yourdomain.com suffix used for default environment hostnames.",
+    )
+    google_oauth_enabled = models.BooleanField(default=False)
+    google_oauth_client_id = models.CharField(max_length=255, blank=True)
+
+    # SEO -- rendered into the public marketing site's <head> by the
+    # frontend from GET /api/branding/, never hardcoded in the bundle.
+    seo_title = models.CharField(max_length=70, blank=True)
+    seo_description = models.CharField(max_length=200, blank=True)
+    seo_keywords = models.CharField(max_length=255, blank=True)
+    seo_og_image = models.ImageField(upload_to="branding/og/", blank=True)
+
+    # Real, operator-editable legal content (Markdown-ish plain text,
+    # rendered as paragraphs by the frontend) -- these used to be a
+    # hardcoded "Terms of service (coming soon)" / "Privacy policy (coming
+    # soon)" label with no page behind it at all, per docs/dev/11-branding-
+    # and-white-label.md's rule that everything customer-facing should
+    # come from here at runtime, not be hardcoded. Seeded with a generic
+    # SaaS-boilerplate starting point in the initial migration -- an
+    # operator running this for real should have their own counsel review
+    # and replace it, but launching with an honest baseline beats a dead
+    # "coming soon" link.
+    terms_of_service = models.TextField(blank=True)
+    privacy_policy = models.TextField(blank=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.product_name
+
+    def save(self, *args, **kwargs):
+        # Single-row table for MVP -- see docs/dev/11-branding-and-white-label.md.
+        self.pk = self.pk or "00000000-0000-0000-0000-000000000001"
+        super().save(*args, **kwargs)
+
+    class Meta:
+        verbose_name = "Brand configuration"
+        verbose_name_plural = "Brand configuration"
+
+
+class SocialLink(TimestampedModel):
+    """Footer social/profile links -- shown on the public marketing site."""
+
+    PLATFORM_CHOICES = [
+        ("linkedin", "LinkedIn"),
+        ("github", "GitHub"),
+        ("facebook", "Facebook"),
+        ("x", "X (Twitter)"),
+        ("instagram", "Instagram"),
+        ("youtube", "YouTube"),
+        ("other", "Other"),
+    ]
+
+    platform = models.CharField(max_length=20, choices=PLATFORM_CHOICES)
+    label = models.CharField(max_length=100, blank=True, help_text="Optional override for the link text; defaults to the platform name.")
+    url = models.URLField()
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort_order", "platform"]
+
+    def __str__(self):
+        return self.label or self.get_platform_display()
+
+
+class TeamMember(TimestampedModel):
+    """Public "team" section on the marketing site, managed from the Ops Panel."""
+
+    name = models.CharField(max_length=120)
+    role_title = models.CharField(max_length=120, blank=True)
+    photo = models.ImageField(upload_to="branding/team/", blank=True)
+    bio = models.TextField(blank=True)
+    linkedin_url = models.URLField(blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class ContactMessage(TimestampedModel):
+    """
+    Every public-website contact-form submission, persisted regardless of
+    whether the notification email succeeds -- so a message is never lost
+    just because support_email/EmailConfig isn't set up yet. Viewed and
+    triaged from the Ops Panel.
+    """
+
+    name = models.CharField(max_length=120)
+    email = models.EmailField()
+    message = models.TextField()
+    handled_at = models.DateTimeField(null=True, blank=True)
+    notified = models.BooleanField(default=False, help_text="Whether the notification email to support_email was sent successfully.")
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.name} <{self.email}>"
+
+
+class StackConfig(TimestampedModel):
+    """
+    Ops Panel controlled stack catalog. This is how you decide which
+    stacks/versions are visible on the customer deploy form without editing
+    frontend code for every rollout.
+    """
+
+    STACK_CHOICES = [
+        ("odoo", "Odoo"),
+        ("node", "Node.js"),
+        ("python_django", "Django"),
+        ("python_fastapi", "FastAPI"),
+        ("python_flask", "Flask"),
+        ("dockerfile", "Dockerfile"),
+    ]
+
+    stack = models.CharField(max_length=20, choices=STACK_CHOICES, unique=True)
+    label = models.CharField(max_length=100)
+    subtitle = models.CharField(max_length=160, blank=True)
+    versions = models.JSONField(default=list, blank=True)
+    allowed_database_keys = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Database option keys this stack may use. Empty means use each DatabaseOption.supported_stacks.",
+    )
+    default_database_key = models.CharField(
+        max_length=40,
+        blank=True,
+        help_text="Default database key for new projects on this stack. Odoo should be postgres.",
+    )
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    template_repo = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text=(
+            "owner/repo of a real GitHub repo marked \"Template repository\" in its own "
+            "Settings, used by CreateProjectPage's \"Create a new repository\" -> \"Start from "
+            "a template\" flow (github_integration.client.create_repo_from_template calls "
+            "GitHub's /generate endpoint, which 404s against a repo that isn't a real, "
+            "existing template). Leave blank to hide that option for this stack -- don't "
+            "point it at a repo you haven't actually created and marked as a template."
+        ),
+    )
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+
+    def __str__(self):
+        return self.label
+
+
+class DatabaseOption(TimestampedModel):
+    """
+    Operator-controlled free/open-source database catalog for project
+    creation. Managed/cloud-only databases are intentionally excluded from
+    the built-in list; customers can still connect those externally with
+    environment variables.
+    """
+
+    DATABASE_CHOICES = [
+        ("none", "No database"),
+        ("postgres", "PostgreSQL"),
+        ("mysql", "MySQL"),
+        ("mariadb", "MariaDB"),
+        ("mongodb", "MongoDB Community"),
+        ("valkey", "Valkey"),
+        ("redis", "Redis"),
+        ("minio", "MinIO / S3-compatible object storage"),
+        ("external", "External database via environment variables"),
+    ]
+
+    key = models.CharField(max_length=40, choices=DATABASE_CHOICES, unique=True)
+    label = models.CharField(max_length=100)
+    description = models.CharField(max_length=180, blank=True)
+    supported_stacks = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Stack keys this option appears for. Empty means all stacks.",
+    )
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+
+    def __str__(self):
+        return self.label
+
+
+class PlatformConfig(TimestampedModel):
+    """
+    Operator-owned global platform switches. Keep secrets in environment
+    variables or a real secrets store; this table stores non-secret choices
+    that the Ops Panel can safely display and edit.
+    """
+
+    DEPLOYMENT_MODE_CHOICES = [
+        ("single_docker_host", "Single Docker host"),
+        ("regional_docker_hosts", "Regional Docker hosts"),
+        ("dedicated_customer_hosts", "Dedicated customer hosts"),
+    ]
+    PAYMENT_PROVIDER_CHOICES = [
+        ("stripe", "Stripe"),
+        ("manual", "Manual/offline"),
+    ]
+    BACKUP_TARGET_CHOICES = [
+        ("s3", "S3-compatible storage"),
+        ("local_directory", "Local directory"),
+        ("google_drive", "Google Drive"),
+    ]
+    DEVELOPMENT_DATABASE_CHOICES = [
+        ("separate_empty", "Separate empty database per development branch"),
+        ("none", "No built-in database for development branches"),
+        ("copy_from_source", "Copy source branch data into development branches"),
+    ]
+
+    deployment_mode = models.CharField(max_length=40, choices=DEPLOYMENT_MODE_CHOICES, default="single_docker_host")
+    payment_provider = models.CharField(max_length=30, choices=PAYMENT_PROVIDER_CHOICES, default="stripe")
+    payment_public_label = models.CharField(max_length=100, default="Credit/debit card")
+    currency_code = models.CharField(max_length=3, default="USD")
+    trial_days = models.PositiveSmallIntegerField(default=30)
+    backups_enabled = models.BooleanField(default=True)
+    backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="s3")
+    backup_local_directory = models.CharField(max_length=500, blank=True)
+    backup_times_utc = models.JSONField(default=list, blank=True)
+    customer_downloads_enabled = models.BooleanField(default=True)
+    staging_restore_enabled = models.BooleanField(default=True)
+    development_database_mode = models.CharField(
+        max_length=30,
+        choices=DEVELOPMENT_DATABASE_CHOICES,
+        default="separate_empty",
+        help_text="Controls DB provisioning behavior for new development branches.",
+    )
+    # Backs up Runcify's OWN operational database (every account, project,
+    # subscription, billing record) -- distinct from everything above,
+    # which is all about backing up *customer* environments. Before this
+    # was added, nothing backed up the platform's own database at all: if
+    # its disk died, the whole business's records were gone, not just one
+    # customer's app data. Uses the same backup_target/backup_local_directory
+    # storage choice above.
+    self_backup_enabled = models.BooleanField(
+        default=True, help_text="Back up Runcify's own database (not customer environments) on a schedule."
+    )
+    self_backup_retention_count = models.PositiveSmallIntegerField(
+        default=14, help_text="Keep this many most-recent platform-database backups; older ones are deleted."
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return "Platform configuration"
+
+    def save(self, *args, **kwargs):
+        self.pk = self.pk or "00000000-0000-0000-0000-000000000002"
+        super().save(*args, **kwargs)
+
+    class Meta:
+        verbose_name = "Platform configuration"
+        verbose_name_plural = "Platform configuration"
+
+
+class EmailConfig(TimestampedModel):
+    """
+    Single operator-owned outbound email configuration for customer
+    verification, password reset, invites, and billing notifications.
+
+    "gmail"/"outlook"/"ses"/"azure" are SMTP-shaped (an app password or an
+    SMTP-AUTH mailbox on that provider). "gmail_oauth"/"microsoft_oauth"
+    instead call that provider's real HTTP API (Gmail API / Microsoft
+    Graph) authenticated via an OAuth app registered in Google Cloud
+    Console / Azure Portal -- see branding/email_delivery.py.
+    """
+
+    PROVIDER_CHOICES = [
+        ("custom_smtp", "Custom SMTP"),
+        ("gmail", "Gmail / Google Workspace (SMTP, app password)"),
+        ("gmail_oauth", "Gmail API (Google Cloud Console OAuth app)"),
+        ("outlook", "Outlook / Microsoft 365 (SMTP)"),
+        ("microsoft_oauth", "Microsoft Graph (Azure Portal OAuth app)"),
+        ("ses", "Amazon SES SMTP"),
+        ("azure", "Azure Communication Services SMTP"),
+        ("console", "Console only"),
+    ]
+    SECURITY_CHOICES = [
+        ("starttls", "STARTTLS"),
+        ("ssl", "SSL/TLS"),
+        ("none", "None"),
+    ]
+
+    provider = models.CharField(max_length=30, choices=PROVIDER_CHOICES, default="custom_smtp")
+    enabled = models.BooleanField(default=False)
+    from_name = models.CharField(max_length=100, default="Runcify")
+    from_email = models.EmailField(default="no-reply@example.com")
+    reply_to_email = models.EmailField(blank=True)
+
+    # SMTP-shaped providers.
+    host = models.CharField(max_length=255, blank=True)
+    port = models.PositiveIntegerField(default=587)
+    security = models.CharField(max_length=10, choices=SECURITY_CHOICES, default="starttls")
+    username = models.CharField(max_length=255, blank=True)
+    password = EncryptedCharField(max_length=500, blank=True)
+    timeout_seconds = models.PositiveSmallIntegerField(default=20)
+
+    # gmail_oauth / microsoft_oauth: an OAuth app's credentials plus a
+    # long-lived refresh token obtained once via that provider's consent
+    # screen (Google Cloud Console "OAuth client ID" / Azure Portal "App
+    # registration"). Every send exchanges the refresh token for a fresh
+    # access token -- nothing long-lived beyond the refresh token itself
+    # is stored.
+    oauth_client_id = models.CharField(max_length=255, blank=True)
+    oauth_client_secret = EncryptedCharField(max_length=500, blank=True)
+    oauth_refresh_token = EncryptedTextField(blank=True)
+    oauth_tenant_id = models.CharField(
+        max_length=255, blank=True,
+        help_text="microsoft_oauth only: the Azure AD tenant ID (or 'common') the app is registered under.",
+    )
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return "Email configuration"
+
+    def save(self, *args, **kwargs):
+        self.pk = self.pk or "00000000-0000-0000-0000-000000000003"
+        super().save(*args, **kwargs)
+
+    class Meta:
+        verbose_name = "Email configuration"
+        verbose_name_plural = "Email configuration"
+
+
+class PlatformBackupRecord(TimestampedModel):
+    """
+    One real backup of Runcify's own operational database -- see
+    PlatformConfig.self_backup_enabled and branding/platform_backup.py.
+    Deliberately its own model, not environments.BackupRecord: that model
+    is foreign-keyed to a customer Environment, and this backup has
+    nothing to do with any one customer -- it's the whole platform's data.
+    """
+
+    storage_key = models.CharField(max_length=500)
+    size_bytes = models.BigIntegerField(default=0)
+    checksum = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Platform backup {self.created_at:%Y-%m-%d %H:%M}"
