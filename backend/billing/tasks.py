@@ -27,6 +27,7 @@ TRIAL_REMINDER_DAYS = [14, 7, 3, 1]
 def nightly_reconciliation():
     _expire_overdue_trials()
     _purge_expired_past_grace()
+    _escalate_past_due()
     _bill_extra_usage()
     _reminder_emails()
 
@@ -66,6 +67,95 @@ def _purge_expired_past_grace():
         record("project.purged", sub.project, reason="trial_grace_elapsed")
         # NOTE per dev/07-billing-state-machine.md: the customer's GitHub
         # repository is NEVER deleted here -- only Runcify-owned resources.
+
+
+def _resume_environments(sub: Subscription):
+    """
+    billing/webhooks.py's _on_invoice_paid(): a subscription recovering
+    from "suspended" had its environments really stopped by
+    _escalate_past_due() below -- paying again must really start them
+    back up, not just flip the Subscription row back to "active" and
+    leave the customer's app dark. Redeploys each environment at its
+    current branch HEAD, the same real commit-resolution EnvironmentDeployView
+    uses for a manual Redeploy click. Best-effort per environment: one
+    environment failing to resume (e.g. a transient GitHub API error) must
+    never block the others, or stop the payment recovery itself from
+    completing.
+    """
+    from github_integration.client import GitHubIntegrationError, branch_head
+
+    from environments.tasks import trigger_deployment
+
+    for env in sub.project.environments.exclude(status="deleting"):
+        commit_sha = "0" * 40
+        gh = getattr(sub.project, "github_installation", None)
+        if gh and not gh.installation_id.startswith("manual-"):
+            try:
+                commit_sha = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=env.branch)["sha"]
+            except GitHubIntegrationError:
+                pass
+        try:
+            trigger_deployment(env, commit_sha=commit_sha, triggered_by="manual")
+        except Exception as exc:
+            record("environment.resume_failed", env, error=str(exc))
+
+
+def _escalate_past_due():
+    """
+    docs/dev/07-billing-state-machine.md's documented (but previously
+    unimplemented) path: past_due -> grace -> suspended, both thresholds
+    measured from Subscription.past_due_at (set the moment a payment first
+    fails -- billing/webhooks.py's _on_payment_failed). Before this
+    existed, nothing anywhere ever moved a subscription past "past_due" --
+    a customer whose card failed kept full access forever regardless of
+    how long they went unpaid, and SUSPENDED_GRACE_PERIOD was defined but
+    never referenced.
+
+    Same "recheck immediately before acting" rule as _expire_overdue_trials:
+    a payment may have succeeded (billing/webhooks.py's _on_invoice_paid,
+    which resets status to "active") since the queryset was built.
+    """
+    now = timezone.now()
+
+    to_grace = Subscription.objects.filter(status="past_due", past_due_at__lt=now - TRIAL_GRACE_PERIOD).select_related("project")
+    for sub in to_grace:
+        sub.refresh_from_db()
+        if sub.status != "past_due":
+            continue  # a late payment already recovered it
+        sub.status = "grace"
+        sub.save(update_fields=["status"])
+        record("subscription.entered_grace", sub)
+        title = "Your payment is still past due"
+        message = (
+            f"{sub.project.name}'s subscription has an unpaid invoice from over a week ago. "
+            "Update your payment method now -- continued non-payment will suspend this project."
+        )
+        notify_project(sub.project, "subscription_past_due", title, message, severity="critical")
+        send_platform_email(sub.project.workspace.owner.email, title, message)
+
+    to_suspend = Subscription.objects.filter(status="grace", past_due_at__lt=now - SUSPENDED_GRACE_PERIOD).select_related("project")
+    for sub in to_suspend:
+        sub.refresh_from_db()
+        if sub.status != "grace":
+            continue  # a late payment already recovered it
+        sub.status = "suspended"
+        sub.save(update_fields=["status"])
+        engine = get_engine()
+        for env in sub.project.environments.exclude(status="deleting"):
+            try:
+                engine.stop(env)
+            except Exception:
+                pass
+            env.status = "stopped"
+            env.save(update_fields=["status"])
+        record("subscription.suspended", sub, reason="payment_never_recovered")
+        title = "Your project has been suspended"
+        message = (
+            f"{sub.project.name} has been suspended after {SUSPENDED_GRACE_PERIOD.days} days of unpaid "
+            "invoices. Your data and backups are untouched -- update your payment method to bring it back online."
+        )
+        notify_project(sub.project, "subscription_expired", title, message, severity="critical")
+        send_platform_email(sub.project.workspace.owner.email, title, message)
 
 
 def _rule_price(resource_type: str, stack: str) -> int:

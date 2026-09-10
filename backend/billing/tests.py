@@ -253,6 +253,98 @@ class ExtraUsageBillingTests(_ProjectFixtureTestCase):
         mock_get_provider.assert_not_called()
 
 
+class PastDueEscalationTests(_ProjectFixtureTestCase):
+    """
+    billing/tasks.py's _escalate_past_due(): before this existed, a
+    subscription that went "past_due" never moved anywhere else --
+    SUSPENDED_GRACE_PERIOD was defined and never referenced. A customer
+    whose card failed kept full access forever.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.subscription.status = "past_due"
+        self.subscription.past_due_at = timezone.now() - timezone.timedelta(days=8)
+        self.subscription.save(update_fields=["status", "past_due_at"])
+
+    def test_past_due_over_a_week_escalates_to_grace(self):
+        from billing.tasks import _escalate_past_due
+
+        _escalate_past_due()
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.status, "grace")
+
+    def test_past_due_under_a_week_does_not_escalate_yet(self):
+        from billing.tasks import _escalate_past_due
+
+        self.subscription.past_due_at = timezone.now() - timezone.timedelta(days=2)
+        self.subscription.save(update_fields=["past_due_at"])
+
+        _escalate_past_due()
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.status, "past_due")
+
+    def test_grace_over_two_weeks_suspends_and_stops_environments(self):
+        from billing.tasks import _escalate_past_due
+
+        self.subscription.status = "grace"
+        self.subscription.past_due_at = timezone.now() - timezone.timedelta(days=15)
+        self.subscription.save(update_fields=["status", "past_due_at"])
+
+        with patch("billing.tasks.get_engine") as mock_get_engine:
+            _escalate_past_due()
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.status, "suspended")
+        self.assertTrue(mock_get_engine.return_value.stop.called)
+        for env in self.project.environments.all():
+            env.refresh_from_db()
+            self.assertEqual(env.status, "stopped")
+
+    def test_a_payment_that_lands_during_the_run_wins_the_race(self):
+        """A late payment recovering the subscription mid-loop (a real
+        webhook could land concurrently) must not be clobbered."""
+        from billing.tasks import _escalate_past_due
+
+        real_refresh = Subscription.refresh_from_db
+
+        def fake_refresh(sub, *args, **kwargs):
+            real_refresh(sub, *args, **kwargs)
+            Subscription.objects.filter(id=sub.id).update(status="active")
+            sub.status = "active"
+
+        with patch.object(Subscription, "refresh_from_db", fake_refresh):
+            _escalate_past_due()
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.status, "active")
+
+    def test_payment_recovery_resumes_a_suspended_subscriptions_environments(self):
+        from billing.webhooks import PaymentWebhookView
+        from billing.providers.base import ProviderEvent
+
+        self.subscription.status = "suspended"
+        self.subscription.provider_subscription_id = "sub_live_456"
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+        for env in self.project.environments.all():
+            env.status = "stopped"
+            env.save(update_fields=["status"])
+
+        event = ProviderEvent(
+            event_id="evt_recover1", event_type="invoice_paid",
+            provider_subscription_id="sub_live_456", raw={}, amount_cents=1000,
+        )
+        with patch("environments.tasks.run_deployment") as mock_run_deployment:
+            PaymentWebhookView()._on_invoice_paid(self.subscription, event)
+
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.status, "active")
+        self.assertIsNone(self.subscription.past_due_at)
+        self.assertTrue(mock_run_deployment.delay.called)
+
+
 class _FakeStripeObject:
     """
     Stands in for a real Stripe SDK response object -- unlike a dict, it

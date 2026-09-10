@@ -192,6 +192,15 @@ class Subscription(SoftDeleteModel):
 
     trial_ends_at = models.DateTimeField(null=True, blank=True)
     current_period_end = models.DateTimeField(null=True, blank=True)
+    # billing/tasks.py's _escalate_past_due(): the anchor the real
+    # past_due -> grace -> suspended escalation is measured from. Set the
+    # moment a payment first fails (billing/webhooks.py's
+    # _on_payment_failed), cleared the moment a payment succeeds again
+    # (_on_invoice_paid). Before this field existed, nothing ever measured
+    # how long a subscription had been past_due, so nothing ever moved it
+    # further -- a failed card just sat at "past_due" forever with full
+    # access still granted.
+    past_due_at = models.DateTimeField(null=True, blank=True)
 
     # docs/dev/14-payment-providers.md: which processor handles this
     # subscription -- "stripe" for MVP, extensible per-subscription so a

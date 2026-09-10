@@ -12,6 +12,7 @@ normalized ProviderEvent shape, not a Stripe-specific payload.
 
 import logging
 
+from django.utils import timezone
 from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -99,9 +100,15 @@ class PaymentWebhookView(APIView):
         sub.save(update_fields=update_fields)
 
     def _on_invoice_paid(self, sub: Subscription, event: ProviderEvent):
-        if sub.status in ("past_due", "grace", "trialing"):
+        if sub.status in ("past_due", "grace", "suspended", "trialing"):
+            was_suspended = sub.status == "suspended"
             sub.status = "active"
-            sub.save(update_fields=["status"])
+            sub.past_due_at = None
+            sub.save(update_fields=["status", "past_due_at"])
+            if was_suspended:
+                from billing.tasks import _resume_environments
+
+                _resume_environments(sub)
         # docs/dev/14-payment-providers.md: this is what populates the
         # customer-visible billing history -- GET /billing/invoices/.
         Invoice.objects.create(
@@ -112,10 +119,12 @@ class PaymentWebhookView(APIView):
     def _on_payment_failed(self, sub: Subscription, event: ProviderEvent):
         if sub.status == "active":
             sub.status = "past_due"
-            sub.save(update_fields=["status"])
+            sub.past_due_at = timezone.now()
+            sub.save(update_fields=["status", "past_due_at"])
             # docs/dev/07-billing-state-machine.md: further escalation
             # (past_due -> grace -> suspended) happens in the nightly
-            # reconciliation job (billing/tasks.py), not here.
+            # reconciliation job -- billing/tasks.py's _escalate_past_due(),
+            # anchored on past_due_at set just above.
             notify_project(
                 sub.project, "subscription_past_due",
                 "Payment failed",
