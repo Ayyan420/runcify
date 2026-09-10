@@ -25,3 +25,4 @@ frontend/.env.local
 .env
 .env.*
 !.env.production.example
+monitoring/alertmanager.yml

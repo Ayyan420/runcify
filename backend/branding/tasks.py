@@ -6,6 +6,7 @@ run_scheduled_backups but for the platform's own data, not a customer's.
 
 from celery import shared_task
 
+from branding.alerts import alert_operator
 from branding.models import PlatformConfig
 from branding.platform_backup import backup_platform_database, prune_platform_backups
 from environments.backup_storage import BackupStorageError
@@ -18,13 +19,14 @@ def run_platform_backup():
         return
     try:
         backup_platform_database()
-    except BackupStorageError:
-        # A failed platform backup is serious enough to want a real alert
-        # in production (paging/Sentry, per docs/dev/10-operations-
-        # runbook.md), not silently swallowed -- re-raise so Celery marks
-        # the task failed and it shows up wherever task failures are
-        # already monitored, rather than inventing a new, untested
-        # notification path here.
+    except BackupStorageError as exc:
+        # This is the whole business's database, not one customer's app --
+        # the most serious backup failure this codebase can have. Real
+        # email alert via branding/alerts.py (the same proven Gmail SMTP
+        # path already used for customer email), plus re-raise so Celery
+        # still marks the task failed for whatever task-failure monitoring
+        # exists on top of that.
+        alert_operator("Runcify's own database backup failed", str(exc))
         raise
     finally:
         prune_platform_backups(platform.self_backup_retention_count)

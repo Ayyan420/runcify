@@ -15,6 +15,7 @@ from celery import shared_task
 from django.utils import timezone
 
 from audit.models import record
+from branding.alerts import alert_operator
 from branding.models import PlatformConfig
 from deployment_engine.adapter import get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
@@ -143,31 +144,62 @@ def trigger_deployment(
     return deployment
 
 
+def _is_new_iso_week(environment) -> bool:
+    """
+    True when no scheduled backup has been flagged BackupRecord.is_weekly_marker
+    for this environment's current ISO calendar week yet -- meaning the
+    next scheduled backup taken should become that week's marker. Compares
+    ISO (year, week) tuples rather than a date-range query so it's exact
+    across week/year boundaries without relying on a DB-specific ISO-week
+    lookup.
+    """
+    last_marker = BackupRecord.objects.filter(environment=environment, kind="scheduled", is_weekly_marker=True).order_by("-created_at").first()
+    if not last_marker:
+        return True
+    return last_marker.created_at.isocalendar()[:2] != timezone.now().isocalendar()[:2]
+
+
 def _prune_scheduled_backups(environment, plan, storage):
     """
-    docs/dev/16-backup-schedules.md's Plan.backup_retention_daily/_weekly
-    fields were admin-editable and shown in billing/serializers.py's plan
-    payload, but nothing ever read them to actually delete anything --
-    scheduled backups accumulated in storage forever regardless of the
-    configured retention. Only surfaced by asking "which backups get kept,
-    and how," not by any existing test (none asserted old backups were
-    ever removed).
+    docs/dev/16-backup-schedules.md's grandfather-father-son rotation.
+    Plan.backup_retention_daily/_weekly were admin-editable and shown in
+    billing/serializers.py's plan payload, but nothing ever read them to
+    actually delete anything -- scheduled backups accumulated in storage
+    forever regardless of the configured retention. Only surfaced by
+    asking "which backups get kept, and how," not by any existing test
+    (none asserted old backups were ever removed).
 
-    This enforces backup_retention_daily as "keep the most recent N
-    scheduled backups, delete the rest" -- the schema only tracks one
-    scheduled-backup tier (kind="scheduled"), not a separate weekly
-    rotation bucket, so backup_retention_weekly has no real tier to apply
-    against yet; a true daily/weekly grandfather-father-son rotation would
-    need a schema change (tagging which rotation tier each scheduled
-    backup belongs to at creation time), not just a retention count.
+    Two independent "keep" sets, unioned:
+    - backup_retention_daily: the N most recent kind="scheduled" backups,
+      full stop.
+    - backup_retention_weekly: the M most recent ones flagged
+      is_weekly_marker=True (one per ISO week, set at creation time below)
+      -- these survive even after they've aged out of the daily window,
+      which is the actual point of a weekly tier: a customer who wants
+      "yesterday" AND "4 weeks ago" both recoverable, not just the last N
+      backups regardless of how far apart they are.
+
     Manual and pre_migration backups are never pruned here -- a customer
     explicitly requested those, or they're a safety net tied to a specific
     promote/refresh/redeploy operation, not routine rotation.
     """
-    keep = plan.backup_retention_daily
-    if keep <= 0:
+    keep_ids = set()
+    if plan.backup_retention_daily > 0:
+        keep_ids.update(
+            BackupRecord.objects.filter(environment=environment, kind="scheduled")
+            .order_by("-created_at")[: plan.backup_retention_daily]
+            .values_list("id", flat=True)
+        )
+    if plan.backup_retention_weekly > 0:
+        keep_ids.update(
+            BackupRecord.objects.filter(environment=environment, kind="scheduled", is_weekly_marker=True)
+            .order_by("-created_at")[: plan.backup_retention_weekly]
+            .values_list("id", flat=True)
+        )
+    if plan.backup_retention_daily <= 0 and plan.backup_retention_weekly <= 0:
         return
-    stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").order_by("-created_at")[keep:]
+
+    stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").exclude(id__in=keep_ids)
     for backup in stale:
         try:
             storage.delete(backup.storage_key)
@@ -204,6 +236,10 @@ def run_scheduled_backups():
             storage = get_backup_storage(platform)
         except BackupStorageError as exc:
             record("backup.scheduled_failed", environment, error=str(exc))
+            alert_operator(
+                f"Scheduled backup failed for {environment.project.name} ({environment.kind})",
+                f"Backup storage is unavailable: {exc}",
+            )
             continue
 
         if per_day > 0:
@@ -215,9 +251,14 @@ def run_scheduled_backups():
                     storage_key, size_bytes = storage.save(environment, data)
                 except (BackupStorageError, RuntimeError) as exc:
                     record("backup.scheduled_failed", environment, error=str(exc))
+                    alert_operator(
+                        f"Scheduled backup failed for {environment.project.name} ({environment.kind})",
+                        str(exc),
+                    )
                 else:
                     backup = BackupRecord.objects.create(
-                        environment=environment, kind="scheduled", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(data)
+                        environment=environment, kind="scheduled", storage_key=storage_key, size_bytes=size_bytes,
+                        checksum=checksum(data), is_weekly_marker=_is_new_iso_week(environment),
                     )
                     record("backup.scheduled", backup)
 

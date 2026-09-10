@@ -265,3 +265,24 @@ class PlatformBackupTests(TestCase):
                 run_platform_backup()
 
         mock_prune.assert_called_once_with(self.platform.self_backup_retention_count)
+
+    def test_run_platform_backup_task_alerts_the_operator_on_failure(self):
+        """
+        This is the whole business's database, not one customer's app --
+        before branding/alerts.py, a failed platform backup left nothing
+        but an unmonitored Celery task failure. Confirms the real alert
+        path fires with the actual failure reason.
+        """
+        from environments.backup_storage import BackupStorageError
+
+        with patch("branding.tasks.backup_platform_database", side_effect=BackupStorageError("disk full")), \
+                patch("branding.tasks.alert_operator") as mock_alert:
+            from branding.tasks import run_platform_backup
+
+            with self.assertRaises(BackupStorageError):
+                run_platform_backup()
+
+        mock_alert.assert_called_once()
+        args = mock_alert.call_args[0]
+        self.assertIn("backup", args[0].lower())
+        self.assertIn("disk full", args[1])

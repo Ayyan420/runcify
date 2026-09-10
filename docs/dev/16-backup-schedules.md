@@ -1,9 +1,8 @@
 # Backup Schedules
 
 `Plan.scheduled_backups_per_day` controls how *often* a scheduled backup
-runs. `Plan.backup_retention_daily` controls how many of them are *kept*.
-`Plan.backup_retention_weekly` is a plan field but has no rotation tier to
-apply against yet -- see "What this does not do yet" below.
+runs. `Plan.backup_retention_daily`/`backup_retention_weekly` control how
+many are *kept*, as a real grandfather-father-son rotation (see below).
 
 ## How it works
 
@@ -22,13 +21,24 @@ Environment with an active/trialing subscription:
 4. Otherwise, create a new `BackupRecord(kind="scheduled")` via a real
    `engine.dump_data()` call, written to whichever backup target
    `PlatformConfig.backup_target` selects (local directory or
-   S3-compatible storage -- `environments/backup_storage.py`).
-5. `_prune_scheduled_backups()` then enforces `backup_retention_daily`:
-   keep the most recent N `kind="scheduled"` `BackupRecord`s for this
-   environment, delete the storage object and DB row for the rest. Runs
-   every cycle, independent of whether step 4 took a new backup this run
-   -- lowering a plan's retention count takes effect on existing backups
-   the next hour, not only on future ones.
+   S3-compatible storage -- `environments/backup_storage.py`). Flagged
+   `is_weekly_marker=True` if it's the first scheduled backup taken for
+   this environment in the current ISO calendar week (`_is_new_iso_week`
+   compares ISO (year, week) against the environment's last marked
+   backup) -- that flag is what `backup_retention_weekly` keys off below.
+5. `_prune_scheduled_backups()` then enforces retention as a real
+   grandfather-father-son rotation, unioning two independent "keep" sets:
+   - `backup_retention_daily`: the N most recent `kind="scheduled"`
+     backups, full stop.
+   - `backup_retention_weekly`: the M most recent `is_weekly_marker=True`
+     backups -- these survive even after they've aged out of the daily
+     window, so a customer can recover "yesterday" *and* "4 weeks ago",
+     not just the last N backups regardless of how far apart they land.
+
+   Everything outside both sets gets its storage object and DB row
+   deleted. Runs every cycle, independent of whether step 4 took a new
+   backup this run -- lowering a plan's retention counts takes effect on
+   existing backups the next hour, not only on future ones.
 
 Hourly is coarse on purpose: even a plan's highest realistic
 `scheduled_backups_per_day` (a handful) stays accurate to within an hour,
@@ -60,20 +70,20 @@ Business `3`/day kept for `14`. This is a plan-wide setting for MVP, not a
 per-customer override; a customer on a given plan gets that plan's
 schedule and retention, full stop.
 
-## What this does not do yet
+## What's real here
 
-`backup_retention_weekly` has no real rotation tier to apply against: the
-schema only tracks one scheduled-backup kind, so there's no way today to
-distinguish "this scheduled backup is this environment's weekly one" from
-"this is just another daily one." A genuine daily/weekly grandfather-
-father-son rotation (keep 7 dailies, plus 4 additional weeklies going back
-further) would need a schema change -- tagging which rotation tier a
-scheduled backup belongs to at creation time -- not just a second
-retention count read alongside the first. Until that's built,
-`backup_retention_weekly` is stored and shown in the plan payload but has
-no effect.
+Everything in this pipeline is real and tested: the scheduling decision
+(is a backup due), the actual data capture (a real `pg_dump`/
+`psql`-equivalent via `deployment_engine`, not a stub), the weekly-marker
+tagging, and the daily/weekly retention enforcement above
+(`environments/tests.py`'s `ScheduledBackupPruningTests` -- including a
+test that a weekly-marked backup survives after aging out of the daily
+window, which is the actual point of having a weekly tier at all).
 
-Everything else in this pipeline is real and tested: the scheduling
-decision (is a backup due), the actual data capture (a real `pg_dump`/
-`psql`-equivalent via `deployment_engine`, not a stub), and the retention
-enforcement above (`environments/tests.py`'s `ScheduledBackupPruningTests`).
+One real limitation: `is_weekly_marker` only ever tags one backup per ISO
+week (the first one taken that week) -- there's no separate monthly/
+yearly tier beyond that, and no way to pick a specific historical backup
+as "keep this one forever" outside of `kind="manual"` (which is never
+auto-pruned). If you want a longer-horizon tier than weekly, that's a
+similar addition to this one (another boolean flag + another retention
+count), not yet built.

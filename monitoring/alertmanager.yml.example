@@ -1,0 +1,26 @@
+# Copy to alertmanager.yml (gitignored -- holds a real SMTP app password)
+# and fill in real values. Routes every alert from alert_rules.yml to a
+# real inbox via the same kind of SMTP send already proven for the app
+# itself (backend/branding/email_delivery.py) -- Alertmanager has no
+# built-in env-var substitution, so this file holds real values directly,
+# same reasoning as backend/.env vs .env.production.example.
+
+global:
+  smtp_from: "<SET-ME, e.g. alerts@yourdomain.com>"
+  smtp_smarthost: "smtp.gmail.com:587"
+  smtp_auth_username: "<SET-ME, your SMTP username>"
+  smtp_auth_password: "<SET-ME, your SMTP app password>"
+  smtp_require_tls: true
+
+route:
+  receiver: operator-email
+  group_by: ["alertname"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: operator-email
+    email_configs:
+      - to: "<SET-ME, the real address that should be paged>"
+        send_resolved: true

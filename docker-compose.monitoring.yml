@@ -1,8 +1,14 @@
 # docs/dev/09-monitoring-logging.md / docs/install/06-monitoring-stack-setup.md
 # Prometheus + cAdvisor for the dashboard's Monitor tab
-# (deployment_engine/prometheus.py). Bring up with:
+# (deployment_engine/prometheus.py), plus node-exporter (host-level disk/
+# CPU/memory) and Alertmanager (real paging -- monitoring/alert_rules.yml)
+# on top. Bring up with:
 #   docker compose -f docker-compose.monitoring.yml up -d
 # Set PROMETHEUS_URL=http://localhost:9090 in backend/.env to match.
+# Copy monitoring/alertmanager.yml.example to monitoring/alertmanager.yml
+# (gitignored -- holds a real SMTP password) and fill in real values
+# before alerts can actually be delivered; without it Alertmanager starts
+# with nothing configured to send to.
 #
 # cAdvisor scrapes every container on this Docker host and exposes it as
 # Prometheus metrics, labeled by each container's real Docker labels
@@ -27,6 +33,32 @@ services:
     networks:
       - runcify-monitoring
 
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: runcify-node-exporter
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - runcify-monitoring
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: runcify-alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - runcify-alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    networks:
+      - runcify-monitoring
+
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: runcify-prometheus
@@ -36,6 +68,7 @@ services:
       - --storage.tsdb.retention.time=6h
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       - runcify-prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
@@ -43,6 +76,8 @@ services:
       - runcify-monitoring
     depends_on:
       - cadvisor
+      - node-exporter
+      - alertmanager
 
 networks:
   runcify-monitoring:
@@ -50,3 +85,4 @@ networks:
 
 volumes:
   runcify-prometheus-data:
+  runcify-alertmanager-data:

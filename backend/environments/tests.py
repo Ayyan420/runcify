@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
@@ -438,10 +438,55 @@ class ScheduledBackupPruningTests(_ProjectFixtureTestCase):
         from environments.tasks import run_scheduled_backups
 
         self.plan.backup_retention_daily = 0
-        self.plan.save(update_fields=["backup_retention_daily"])
+        self.plan.backup_retention_weekly = 0
+        self.plan.save(update_fields=["backup_retention_daily", "backup_retention_weekly"])
         for _ in range(3):
             self._make_backup()
 
         run_scheduled_backups()
 
         self.assertEqual(BackupRecord.objects.filter(environment=self.production, kind="scheduled").count(), 3)
+
+    def test_weekly_marker_survives_after_aging_out_of_daily_window(self):
+        """
+        The actual point of a weekly tier: a marked backup from weeks ago
+        must survive even though it's long gone from the "most recent N
+        daily" window, as long as backup_retention_weekly still counts it.
+        """
+        from environments.tasks import run_scheduled_backups
+
+        self.plan.backup_retention_daily = 2
+        self.plan.backup_retention_weekly = 1
+        self.plan.save(update_fields=["backup_retention_daily", "backup_retention_weekly"])
+
+        old_marked = self._make_backup()
+        BackupRecord.objects.filter(id=old_marked.id).update(
+            is_weekly_marker=True, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc)
+        )
+        recent = [self._make_backup() for _ in range(3)]
+        for i, backup in enumerate(recent):
+            BackupRecord.objects.filter(id=backup.id).update(created_at=datetime(2026, 3, i + 1, tzinfo=timezone.utc))
+
+        run_scheduled_backups()
+
+        remaining = set(BackupRecord.objects.filter(environment=self.production, kind="scheduled").values_list("id", flat=True))
+        # The 2 most recent (daily) plus the old weekly-marked one, which
+        # would otherwise have been pruned by the daily-only rule.
+        self.assertEqual(remaining, {old_marked.id, recent[-1].id, recent[-2].id})
+
+    def test_new_scheduled_backup_is_marked_weekly_on_first_backup_of_the_iso_week(self):
+        from environments.tasks import run_scheduled_backups
+
+        self.plan.scheduled_backups_per_day = 1
+        self.plan.save(update_fields=["scheduled_backups_per_day"])
+
+        run_scheduled_backups()
+
+        backup = BackupRecord.objects.get(environment=self.production, kind="scheduled")
+        self.assertTrue(backup.is_weekly_marker)
+
+        # A second backup later the same ISO week must NOT also be marked.
+        BackupRecord.objects.filter(id=backup.id).update(created_at=datetime.now(timezone.utc) - timedelta(days=1))
+        run_scheduled_backups()
+        backups = BackupRecord.objects.filter(environment=self.production, kind="scheduled").order_by("created_at")
+        self.assertEqual(list(backups.values_list("is_weekly_marker", flat=True)), [True, False])

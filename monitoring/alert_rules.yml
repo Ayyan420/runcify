@@ -1,0 +1,47 @@
+groups:
+  - name: runcify-infrastructure
+    rules:
+      # "nothing pages you if a server goes down" -- fires when Prometheus
+      # can't scrape a target (cAdvisor, node-exporter, or anything added
+      # later) for 2+ minutes, meaning that host/service is unreachable.
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monitoring target {{ $labels.job }} on {{ $labels.instance }} is down"
+          description: "Prometheus has not been able to scrape {{ $labels.job }} ({{ $labels.instance }}) for 2 minutes."
+
+      # "nothing pages you if disk fills up" -- fires below 10% free on
+      # the host root filesystem (node-exporter).
+      - alert: HostDiskSpaceLow
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"} < 0.10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host {{ $labels.instance }} is below 10% free disk space"
+          description: "Only {{ $value | humanizePercentage }} of the root filesystem is free on {{ $labels.instance }}."
+
+      - alert: HostDiskSpaceCritical
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"} < 0.03
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host {{ $labels.instance }} is critically low on disk space (<3% free)"
+          description: "Deployments and backups will start failing imminently on {{ $labels.instance }}."
+
+      # A container using nearly all of its own configured memory limit
+      # sustained for 5m -- an early warning before Docker OOM-kills it
+      # (matches the real hard per-plan memory limits deployment_engine/
+      # coolify_engine.py sets, see docs/dev/13-infrastructure-and-placement.md).
+      - alert: ContainerNearMemoryLimit
+        expr: (container_memory_working_set_bytes / container_spec_memory_limit_bytes) > 0.9 and container_spec_memory_limit_bytes > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} is near its memory limit"
+          description: "{{ $labels.name }} has used over 90% of its configured memory limit for 5 minutes."

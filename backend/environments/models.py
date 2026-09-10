@@ -194,6 +194,15 @@ class BackupRecord(TimestampedModel):
     storage_key = models.CharField(max_length=500)  # path in the S3-compatible bucket
     size_bytes = models.BigIntegerField(default=0)
     checksum = models.CharField(max_length=128, blank=True)
+    # docs/dev/16-backup-schedules.md's grandfather-father-son rotation:
+    # the first kind="scheduled" backup taken in a given ISO calendar week
+    # for this environment is flagged here, at creation time
+    # (environments/tasks.py's run_scheduled_backups). Plan.backup_retention_weekly
+    # keeps the N most recent flagged backups even after they've aged out
+    # of Plan.backup_retention_daily's "most recent N, full stop" window --
+    # without this flag there's no way to tell "this scheduled backup is
+    # this week's designated survivor" from "just another daily one".
+    is_weekly_marker = models.BooleanField(default=False)
     verified_restored_at = models.DateTimeField(
         null=True,
         blank=True,
