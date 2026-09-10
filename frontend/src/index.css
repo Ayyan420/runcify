@@ -293,7 +293,6 @@ button { font-family: inherit; }
 .sidebar-project-list {
   display: flex; flex-direction: column; gap: 2px; margin-bottom: 18px;
   max-height: 216px; flex-shrink: 0; overflow-y: auto; padding-right: 2px;
-  mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
   scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
 }
 .sidebar-project-list::-webkit-scrollbar { width: 5px; }
@@ -492,6 +491,8 @@ button { font-family: inherit; }
 .confirm-dialog {
   position: relative;
   width: min(420px, 100%);
+  max-height: min(640px, 90vh);
+  overflow-y: auto;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--surface-raised);
