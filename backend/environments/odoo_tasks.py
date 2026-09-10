@@ -8,6 +8,7 @@ routes to whichever task matches project.stack.
 """
 
 import time
+from pathlib import Path
 
 from celery import shared_task
 from django.conf import settings
@@ -20,6 +21,28 @@ from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment
 from github_integration.client import GitHubIntegrationError, ensure_dockerfile
+
+# Self-contained Dockerfile committed straight into the customer's own
+# repo (github_integration.client.ensure_dockerfile) -- built directly
+# from the real, public, always-available official `odoo:X.0` image, not
+# a custom pre-built base image that would need to live in some container
+# registry an operator maintains by hand. curl is needed for the
+# dashboard's health check (the stock odoo image doesn't ship it);
+# python3-yaml is needed by the entrypoint script below to read the
+# customer repo's runcify.yaml.
+_ODOO_DOCKERFILE_TEMPLATE = """FROM odoo:{version}.0
+USER root
+RUN apt-get update \\
+    && apt-get install -y --no-install-recommends curl python3-yaml \\
+    && rm -rf /var/lib/apt/lists/*
+COPY runcify-entrypoint.sh /runcify-entrypoint.sh
+RUN chmod +x /runcify-entrypoint.sh
+USER odoo
+ENTRYPOINT ["/runcify-entrypoint.sh"]
+COPY . /mnt/extra-addons
+"""
+
+_ODOO_ENTRYPOINT_PATH = Path(__file__).resolve().parent / "odoo_entrypoint.sh"
 
 
 @shared_task(bind=True, max_retries=0)
@@ -79,27 +102,39 @@ def run_odoo_deployment(self, deployment_id):
 
             # 2. Build/validate the image. The customer's repo holds only
             # addons (docs/dev/06-odoo-pipeline.md) -- ensure_dockerfile()
-            # fills in the trivial "FROM <base image>" Dockerfile the very
-            # first time so they never have to write or even know about
+            # fills in a real, self-contained Dockerfile the very first
+            # time (built straight from the official public odoo:X.0
+            # image, no custom pre-built base image or container registry
+            # involved) so they never have to write or even know about
             # one; a no-op on every later deploy.
             gh = getattr(environment.project, "github_installation", None)
             commit_sha = deployment.git_commit_sha
             if gh and not gh.installation_id.startswith("manual-"):
                 runtime = getattr(environment.project, "runtime_config", None)
-                build_context = getattr(runtime, "build_context", "") or "."
+                # root_directory, not build_context -- the subfolder this
+                # app actually lives in within the repo (e.g. a monorepo's
+                # "addons/"), matching deployment_engine/coolify_engine.py's
+                # own base_directory (fixed to the same field earlier this
+                # session). build_context is a different, Docker-specific
+                # concept (the build context *relative to* base_directory,
+                # almost always ".") that has nothing to do with where this
+                # Dockerfile needs to be committed -- using it here silently
+                # wrote the Dockerfile to the repo root while Coolify looked
+                # for it inside root_directory, for any Odoo project that
+                # actually used a subdirectory. Only surfaced by a real
+                # deploy into a real subdirectory; every prior Odoo test
+                # used the default (empty) root_directory, where both
+                # fields happened to agree.
+                build_context = getattr(runtime, "root_directory", "") or "."
                 try:
-                    stack_version = environment.project.stack_version
-                    base_image = (
-                        settings.ODOO_BASE_IMAGE_TEMPLATE.format(version=stack_version)
-                        if stack_version
-                        else settings.ODOO_BASE_IMAGE
-                    )
+                    version = environment.project.stack_version or settings.ODOO_DEFAULT_VERSION
                     new_sha = ensure_dockerfile(
                         installation_id=gh.installation_id,
                         repo_full_name=gh.repo_full_name,
                         branch=environment.branch,
                         path=build_context,
-                        base_image=base_image,
+                        dockerfile_content=_ODOO_DOCKERFILE_TEMPLATE.format(version=version),
+                        extra_files={"runcify-entrypoint.sh": _ODOO_ENTRYPOINT_PATH.read_text()},
                     )
                 except GitHubIntegrationError as exc:
                     return _fail("dockerfile_setup_failed", error=str(exc))

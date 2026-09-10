@@ -573,7 +573,7 @@ class CoolifyEngine:
         # doesn't get the full backup/addons pipeline docs/dev/06 describes.
         if environment.project.stack == "odoo" and database == "postgres" and environment.db_url:
             parsed = urlparse(environment.db_url)
-            # docker/odoo-base/entrypoint.sh also needs the database name
+            # environments/odoo_entrypoint.sh also needs the database name
             # itself, not just how to connect -- only surfaced by a real
             # auto-Dockerfile deploy actually reaching the entrypoint
             # ("DB_NAME: DB_NAME is required"); every earlier Odoo test
@@ -868,7 +868,7 @@ class CoolifyEngine:
         if result.exit_code != 0:
             raise CoolifyAPIError(f"Odoo filestore restore failed: {result.output}")
 
-    # docker/odoo-base/entrypoint.sh's own long-running `odoo` process gets
+    # environments/odoo_entrypoint.sh's own long-running `odoo` process gets
     # its connection details as CLI flags (--db_host etc, expanded from
     # $HOST/$PORT/$USER/$PASSWORD/$DB_NAME) at container start -- nothing
     # persists them to /etc/odoo/odoo.conf, so a *separate* `odoo` exec

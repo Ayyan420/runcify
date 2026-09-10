@@ -10,7 +10,7 @@ from billing.models import Plan
 from deployment_engine.database_backups import dump_database, restore_database
 from deployment_engine.loki import LokiClient
 from deployment_engine.prometheus import PrometheusClient
-from environments.models import BackupRecord, Domain, Environment
+from environments.models import BackupRecord, Deployment, Domain, Environment
 from infrastructure.models import DeploymentRegion, Server
 from projects.models import Project
 from workspaces.models import Workspace
@@ -145,6 +145,67 @@ class _ProjectFixtureTestCase(TestCase):
         self.project = Project.objects.get(id=res.data["id"])
         self.production = self.project.environments.get(kind="production")
         self.staging = self.project.environments.get(kind="staging")
+
+
+class OdooDockerfileCommitTests(TestCase):
+    """
+    environments/odoo_tasks.py's run_odoo_deployment: the auto-committed
+    Dockerfile (github_integration.client.ensure_dockerfile) used to be
+    written using ProjectRuntimeConfig.build_context (default ".") while
+    deployment_engine/coolify_engine.py tells Coolify to build from
+    root_directory -- for any Odoo project actually using a subdirectory
+    (a real, live-tested case this session), the Dockerfile landed at the
+    repo root while Coolify looked for it inside root_directory, and the
+    real build failed with "open Dockerfile: no such file or directory".
+    Verified live end-to-end against a real GitHub repo and a real Odoo
+    18 deploy (HTTP 200 from /web/login) after this fix.
+    """
+
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("owner@example.com", "password12345")
+        self.workspace = Workspace.objects.create(name="Owner Workspace", owner=self.owner)
+        self.plan = Plan.objects.create(
+            name="Odoo Plan", stack="odoo",
+            production_cpu=2, production_ram_mb=4096, production_workers=0,
+            staging_cpu=1, staging_ram_mb=2048, storage_gb=20,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=5000, price_annual_cents=50000,
+        )
+        Server.objects.create(
+            name="local-test-server", provider="other", region="local", hostname_or_ip="127.0.0.1",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="test-server",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"):
+            res = self.client.post(
+                "/api/projects/",
+                {
+                    "name": "Odoo App", "stack": "odoo", "stack_version": "18", "database": "postgres",
+                    "plan_id": str(self.plan.id), "billing_period": "monthly", "start_trial": True,
+                    "installation_id": "real-install-1", "repo_full_name": "acme/odoo-addons", "default_branch": "main",
+                    "staging_branches": [], "repo_source": "imported",
+                    "runtime_config": {"root_directory": "addons", "app_port": 8069, "health_check_path": "/web/login"},
+                },
+                format="json",
+            )
+        assert res.status_code == 201, res.data
+        self.project = Project.objects.get(id=res.data["id"])
+        self.production = self.project.environments.get(kind="production")
+
+    def test_dockerfile_is_committed_under_root_directory_not_build_context(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.ensure_dockerfile") as mock_ensure, \
+             patch("environments.odoo_tasks.get_engine") as mock_get_engine:
+            mock_ensure.return_value = None  # short-circuit: pretend it already exists
+            mock_get_engine.return_value.deploy.side_effect = RuntimeError("stop here -- only the dockerfile path matters")
+            run_odoo_deployment(deployment.id)
+
+        mock_ensure.assert_called_once()
+        self.assertEqual(mock_ensure.call_args.kwargs["path"], "addons")  # root_directory, not build_context's "."
 
 
 class ExtraRamAppliesToRealContainerLimitTests(_ProjectFixtureTestCase):

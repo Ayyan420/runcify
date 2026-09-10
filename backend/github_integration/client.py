@@ -176,30 +176,49 @@ def rebase_branch(*, installation_id: str, repo_full_name: str, base_branch: str
     )
 
 
-def ensure_dockerfile(*, installation_id: str, repo_full_name: str, branch: str, path: str, base_image: str) -> str | None:
+def ensure_dockerfile(
+    *, installation_id: str, repo_full_name: str, branch: str, path: str, dockerfile_content: str, extra_files: dict[str, str] | None = None
+) -> str | None:
     """
     docs/dev/06-odoo-pipeline.md: the customer's Git repository contains
     only their custom addons (and a runcify.yaml) -- never a Dockerfile,
-    since it never needs to know the base image exists at all. Called
+    since it never needs to know how the image is actually built. Called
     before every Odoo deploy (environments/odoo_tasks.py); a no-op once
-    the file exists, so an advanced customer who commits their own
-    Dockerfile (e.g. to add extra system packages) is never overwritten --
-    this only ever fills in the file the first time.
+    the Dockerfile exists, so an advanced customer who commits their own
+    (e.g. to add extra system packages) is never overwritten -- this only
+    ever fills the files in the first time.
+
+    Deliberately generic about *what* gets committed -- the caller
+    (odoo_tasks.py) owns the actual Odoo-specific Dockerfile content and
+    any files it needs alongside it (e.g. the real entrypoint script),
+    passed in via extra_files. This used to hardcode a trivial
+    "FROM <prebuilt base image>" Dockerfile pointing at a custom image
+    (runcify/odoo-base:X.0) that had to be built and pushed to a real
+    container registry by hand before it existed anywhere Coolify could
+    pull it from -- a real one-time infra dependency for every new Odoo
+    version. Committing a fully self-contained Dockerfile straight into
+    the customer's own repo instead means Coolify builds directly from
+    the real, public, always-available official `odoo:X.0` image with no
+    registry, no push step, and no per-version setup ever required again.
 
     Returns the new commit sha if a commit was actually made, else None --
     the caller must deploy that sha instead of whatever sha triggered this
-    deployment, since that sha is now one commit behind and lacks the
-    Dockerfile this same deploy needs to build from.
+    deployment, since that sha is now ahead of it and lacks the file(s)
+    this same deploy needs to build from.
     """
     import base64
 
     token = installation_access_token(installation_id)
     normalized = path.strip("/") or "."
-    file_path = f"{normalized}/Dockerfile" if normalized != "." else "Dockerfile"
+
+    def _repo_path(name: str) -> str:
+        return f"{normalized}/{name}" if normalized != "." else name
+
+    dockerfile_path = _repo_path("Dockerfile")
     try:
         _github_request(
             "GET",
-            f"https://api.github.com/repos/{repo_full_name}/contents/{file_path}",
+            f"https://api.github.com/repos/{repo_full_name}/contents/{dockerfile_path}",
             token=token,
             params={"ref": branch},
         )
@@ -208,14 +227,29 @@ def ensure_dockerfile(*, installation_id: str, repo_full_name: str, branch: str,
         if "404" not in str(exc):
             raise
 
-    content = f"FROM {base_image}\nCOPY . /mnt/extra-addons\n"
+    # Extra files (e.g. the entrypoint script the Dockerfile COPYs in)
+    # committed first, so the Dockerfile's own commit -- the one that
+    # actually gets deployed -- always has everything it needs already
+    # present in the same tree.
+    for name, file_content in (extra_files or {}).items():
+        _github_request(
+            "PUT",
+            f"https://api.github.com/repos/{repo_full_name}/contents/{_repo_path(name)}",
+            token=token,
+            json={
+                "message": f"Runcify: add {name} for Odoo deployment",
+                "content": base64.b64encode(file_content.encode()).decode(),
+                "branch": branch,
+            },
+        )
+
     result = _github_request(
         "PUT",
-        f"https://api.github.com/repos/{repo_full_name}/contents/{file_path}",
+        f"https://api.github.com/repos/{repo_full_name}/contents/{dockerfile_path}",
         token=token,
         json={
             "message": "Runcify: add Dockerfile for Odoo deployment",
-            "content": base64.b64encode(content.encode()).decode(),
+            "content": base64.b64encode(dockerfile_content.encode()).decode(),
             "branch": branch,
         },
     )
