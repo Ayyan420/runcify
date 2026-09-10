@@ -123,6 +123,55 @@ class ProjectCreateRuntimeDatabaseTests(TestCase):
         self.assertEqual(project.runtime_config.odoo_filestore_path, "/var/lib/odoo/filestore")
 
 
+class ProjectDeleteFreesServerCapacityTests(ProjectCreateRuntimeDatabaseTests):
+    """
+    projects/views.py ProjectDetailView.perform_destroy used to only
+    soft-delete the Project row -- it never tore down the real containers
+    or freed the capacity Server.free_ram_mb() tracks, so a deleted
+    project's RAM stayed "allocated" forever and starved real capacity
+    for new projects. This is a regression test for that fix.
+    """
+
+    def test_deleting_a_project_tears_down_containers_and_frees_capacity(self):
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+        project = Project.objects.get(id=res.data["id"])
+        server = Server.objects.get(name="local-test-server")
+        for env in project.environments.all():
+            env.server = server
+            env.status = "running"
+            env.container_ref = "fake-app-uuid"
+            env.save(update_fields=["server", "status", "container_ref"])
+
+        free_before = server.free_ram_mb()
+
+        with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            res = self.client.delete(f"/api/projects/{project.id}/")
+
+        self.assertEqual(res.status_code, 204, res.data if hasattr(res, "data") else res.content)
+        self.assertEqual(mock_get_engine.return_value.delete.call_count, project.environments.count())
+
+        project.refresh_from_db()
+        self.assertIsNotNone(project.deleted_at)
+        for env in project.environments.all():
+            self.assertEqual(env.status, "stopped")
+
+        self.assertGreater(server.free_ram_mb(), free_before)
+
+    def test_deleting_a_project_survives_a_broken_engine_call(self):
+        """A container already gone / an engine error must never block the
+        customer from deleting their own project record."""
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+        project = Project.objects.get(id=res.data["id"])
+
+        with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.delete.side_effect = RuntimeError("Coolify unreachable")
+            res = self.client.delete(f"/api/projects/{project.id}/")
+
+        self.assertEqual(res.status_code, 204)
+        project.refresh_from_db()
+        self.assertIsNotNone(project.deleted_at)
+
+
 class ProjectCreateGitHubBranchTests(ProjectCreateRuntimeDatabaseTests):
     """
     A real (non-"manual-") GitHub installation must get its staging

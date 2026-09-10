@@ -20,6 +20,7 @@ from deployment_engine.placement import NoCapacityAvailable, select_server_for_e
 from environments.models import Domain
 from environments.models import Environment
 from environments.tasks import trigger_deployment
+from environments.views import _project_region
 from projects.models import GitHubInstallation
 
 
@@ -109,7 +110,7 @@ class GitHubWebhookView(APIView):
         if not subscription:
             return Response({"ignored": "no subscription"}, status=200)
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging")
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
         except NoCapacityAvailable as exc:
             record("environment.github_branch_sync_failed", project, branch=branch, error=str(exc))
             return Response({"ignored": "no capacity"}, status=200)

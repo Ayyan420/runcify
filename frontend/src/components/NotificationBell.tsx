@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { notifications as notificationsApi } from "../api/endpoints";
 import type { AppNotification } from "../api/types";
+import { AsyncButton } from "./AsyncButton";
 
 const POLL_MS = 30000;
 
@@ -132,10 +133,10 @@ export function NotificationBell() {
       <div className="notif-panel-header">
         <span>Notifications</span>
         {unreadCount > 0 && (
-          <button className="notif-mark-all" onClick={onMarkAllRead}>
+          <AsyncButton className="notif-mark-all" onClick={onMarkAllRead} pendingLabel="Marking…">
             <CheckCheck size={13} />
             Mark all read
-          </button>
+          </AsyncButton>
         )}
       </div>
       {!items ? (

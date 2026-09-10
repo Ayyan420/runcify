@@ -82,9 +82,6 @@ class CoolifyEngine:
         raw_base_url = config("COOLIFY_API_URL", default="").strip().rstrip("/")
         self.base_url = raw_base_url[:-7] if raw_base_url.endswith("/api/v1") else raw_base_url
         self.token = config("COOLIFY_API_TOKEN", default="").strip()
-        self.project_uuid = config("COOLIFY_PROJECT_UUID", default="").strip()
-        self.environment_uuid = config("COOLIFY_ENVIRONMENT_UUID", default="").strip()
-        self.environment_name = config("COOLIFY_ENVIRONMENT_NAME", default="production").strip()
         self.default_server_uuid = config("COOLIFY_SERVER_UUID", default="").strip()
         self.timeout = config("COOLIFY_API_TIMEOUT_SECONDS", default=30, cast=int)
         self.exec_enabled = config("COOLIFY_EXEC_ENABLED", default=False, cast=bool)
@@ -101,10 +98,6 @@ class CoolifyEngine:
             missing.append("COOLIFY_API_URL")
         if not self.token:
             missing.append("COOLIFY_API_TOKEN")
-        if not self.project_uuid:
-            missing.append("COOLIFY_PROJECT_UUID")
-        if not self.environment_uuid and not self.environment_name:
-            missing.append("COOLIFY_ENVIRONMENT_UUID or COOLIFY_ENVIRONMENT_NAME")
         if missing:
             raise CoolifyConfigurationError(f"Coolify is not configured: set {', '.join(missing)}.")
 
@@ -265,6 +258,51 @@ class CoolifyEngine:
             return "static"
         return "nixpacks"
 
+    def _ensure_project(self, project) -> str:
+        """
+        Every Runcify Project gets its own Coolify Project, created on
+        first deploy, instead of every customer's every environment
+        sharing the one platform-wide project this engine used to point
+        at unconditionally (COOLIFY_PROJECT_UUID). Purely organizational:
+        Coolify's own dashboard now shows one folder per customer project
+        (with production/staging/dev environments inside it) instead of a
+        single flat list of every application on the platform. Does not
+        change network isolation between environments -- see
+        _ensure_environment and _application_payload's server/network
+        handling, which are unaffected by this.
+        """
+        if project.deployment_project_ref:
+            return project.deployment_project_ref
+        name = _clean_slug(f"{project.name}-{str(project.id)[:8]}")
+        created = self._request("POST", "/projects", json={"name": name, "description": f"Runcify project {project.id}"})
+        project_uuid = created.get("uuid") if isinstance(created, dict) else ""
+        if not project_uuid:
+            raise CoolifyAPIError("Coolify project create response did not include uuid.")
+        project.deployment_project_ref = project_uuid
+        project.save(update_fields=["deployment_project_ref"])
+        return project_uuid
+
+    def _ensure_environment(self, coolify_project_uuid: str, kind: str) -> str:
+        """
+        Within one Coolify project, group by Runcify's own environment
+        kind (production/staging/development) rather than one Coolify
+        environment per individual staging/dev branch -- keeps a project
+        with several staging environments or dev branches from exploding
+        into dozens of Coolify environments, while still separating them
+        from production in Coolify's own UI. Creating a Coolify project
+        auto-creates one default "production" environment already, so
+        that case is just found, never re-created.
+        """
+        detail = self._request("GET", f"/projects/{coolify_project_uuid}")
+        for env in detail.get("environments") or []:
+            if env.get("name") == kind:
+                return env["uuid"]
+        created = self._request("POST", f"/projects/{coolify_project_uuid}/environments", json={"name": kind})
+        env_uuid = created.get("uuid") if isinstance(created, dict) else ""
+        if not env_uuid:
+            raise CoolifyAPIError("Coolify environment create response did not include uuid.")
+        return env_uuid
+
     def _application_payload(self, environment, commit_sha: str) -> dict:
         runtime = self._runtime(environment)
         gh = getattr(environment.project, "github_installation", None)
@@ -281,10 +319,11 @@ class CoolifyEngine:
         else:
             git_repository = f"https://github.com/{gh.repo_full_name}"
 
+        project_uuid = self._ensure_project(environment.project)
         payload = {
-            "project_uuid": self.project_uuid,
+            "project_uuid": project_uuid,
             "server_uuid": self._server_uuid(environment),
-            "environment_name": self.environment_name,
+            "environment_uuid": self._ensure_environment(project_uuid, environment.kind),
             "git_repository": git_repository,
             "git_branch": environment.branch,
             "git_commit_sha": commit_sha,
@@ -335,9 +374,6 @@ class CoolifyEngine:
             ).decode(),
         }
 
-        if self.environment_uuid:
-            payload["environment_uuid"] = self.environment_uuid
-            payload.pop("environment_name", None)
         if payload["build_pack"] == "static":
             payload.update({"is_static": True, "is_spa": True, "static_image": "nginx:alpine"})
         if payload["build_pack"] == "dockerfile":
@@ -375,10 +411,11 @@ class CoolifyEngine:
         return {key: value for key, value in payload.items() if value not in ("", None)}
 
     def _database_base_payload(self, environment, name: str) -> dict:
+        project_uuid = self._ensure_project(environment.project)
         payload = {
-            "project_uuid": self.project_uuid,
+            "project_uuid": project_uuid,
             "server_uuid": self._server_uuid(environment),
-            "environment_name": self.environment_name,
+            "environment_uuid": self._ensure_environment(project_uuid, environment.kind),
             "name": name,
             "description": f"Runcify managed database for {environment.project.name} {environment.kind} ({environment.branch})",
             "is_public": False,
@@ -387,9 +424,6 @@ class CoolifyEngine:
             "limits_memory_reservation": "512m",
             "tags": ["runcify", f"project:{environment.project_id}", f"environment:{environment.id}"],
         }
-        if self.environment_uuid:
-            payload["environment_uuid"] = self.environment_uuid
-            payload.pop("environment_name", None)
         return payload
 
     def _ensure_database(self, environment) -> None:

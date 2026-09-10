@@ -65,6 +65,20 @@ def _unavailable(code, exc):
     return Response({"error": {"code": code, "message": str(exc)}}, status=503)
 
 
+def _project_region(project):
+    """
+    Project has no region field of its own -- the region a customer picked
+    at creation only exists as a side effect of which Server production
+    landed on. Adding a staging/development environment later must stay
+    in that same region rather than letting select_server_for_environment
+    fall back to "anywhere with capacity", which could otherwise silently
+    place it across the world from production (a real latency/data-
+    residency surprise, not just a style issue).
+    """
+    production = project.environments.filter(kind="production").select_related("server").first()
+    return production.server.region if production and production.server else None
+
+
 def _recompute_extra_staging(project):
     """Keep Subscription.extra_staging_count in sync with the actual
     number of staging environments, the same way ProjectCreateSerializer
@@ -913,7 +927,7 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
             return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
 
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging")
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
         except NoCapacityAvailable as exc:
             return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
 
@@ -1024,7 +1038,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
                     return Response({"error": {"code": "github_branch_create_failed", "message": str(exc)}}, status=503)
 
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging")
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
         except NoCapacityAvailable as exc:
             return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
 

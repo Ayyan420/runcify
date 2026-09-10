@@ -225,6 +225,45 @@ class OperatorMessageAdminTests(_ProjectFixtureTestCase):
         self.assertEqual(notification.kind, "operator_message")
         self.assertEqual(notification.severity, "warning")
 
+    def test_operator_can_broadcast_to_every_active_project(self):
+        other_workspace = Workspace.objects.create(name="Other Workspace", owner=self.other_user)
+        second_plan = Plan.objects.create(
+            name="Starter 2", stack="any",
+            production_cpu=1, production_ram_mb=1024, production_workers=0,
+            staging_cpu=1, staging_ram_mb=1024, storage_gb=10,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=1000, price_annual_cents=10000,
+        )
+        other_client = APIClient()
+        other_client.force_authenticate(self.other_user)
+        res = other_client.post(
+            "/api/projects/",
+            {
+                "name": "Second Workspace App", "stack": "node", "stack_version": "node-22", "database": "postgres",
+                "plan_id": str(second_plan.id), "billing_period": "monthly", "start_trial": True,
+                "installation_id": "manual-test-2", "repo_full_name": "example/second-app", "default_branch": "main",
+                "staging_branches": ["staging"], "repo_source": "imported",
+                "runtime_config": {"start_command": "npm run start", "app_port": 3000, "health_check_path": "/"},
+            },
+            format="json",
+        )
+        assert res.status_code == 201, res.data
+
+        from django.test import Client
+
+        client = Client()
+        client.force_login(self.staff)
+        res = client.post(
+            "/admin/notifications/notification/broadcast/",
+            {"severity": "critical", "title": "Platform maintenance", "message": "Down 2-4am UTC."},
+        )
+        self.assertEqual(res.status_code, 302, res.content)
+
+        for project in [self.project, Project.objects.get(name="Second Workspace App")]:
+            notification = Notification.objects.get(project=project, title="Platform maintenance")
+            self.assertEqual(notification.kind, "operator_message")
+            self.assertEqual(notification.severity, "critical")
+
     def test_kind_cannot_be_spoofed_as_an_automated_kind(self):
         from django.test import Client
 

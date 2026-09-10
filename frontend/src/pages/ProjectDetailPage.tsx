@@ -57,6 +57,7 @@ import { Breadcrumbs } from "../components/Breadcrumbs";
 import { DateRangeSelector } from "../components/DateRangeSelector";
 import { EmbeddedTerminal } from "../components/EmbeddedTerminal";
 import { EmptyState } from "../components/EmptyState";
+import { AsyncButton } from "../components/AsyncButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Skeleton } from "../components/Skeleton";
 import { StackIcon, stackLabel } from "../components/StackIcon";
@@ -223,13 +224,15 @@ function MonitorTab({ environmentId, status }: { environmentId: string; status: 
 
   const load = useCallback(() => {
     setError("");
-    environmentsApi.metrics(environmentId).then(setMetrics).catch((err) => {
-      const message = err instanceof ApiError ? err.message : "Metrics are not available yet.";
-      setError(message);
-      toast(message, "error");
-    });
-    environmentsApi.metricsHistory(environmentId, range).then((res) => setHistory(res.points)).catch(() => setHistory([]));
-    environmentsApi.slowRoutes(environmentId, range).then((res) => setSlowRoutes(res.routes)).catch(() => setSlowRoutes([]));
+    return Promise.all([
+      environmentsApi.metrics(environmentId).then(setMetrics).catch((err) => {
+        const message = err instanceof ApiError ? err.message : "Metrics are not available yet.";
+        setError(message);
+        toast(message, "error");
+      }),
+      environmentsApi.metricsHistory(environmentId, range).then((res) => setHistory(res.points)).catch(() => setHistory([])),
+      environmentsApi.slowRoutes(environmentId, range).then((res) => setSlowRoutes(res.routes)).catch(() => setSlowRoutes([])),
+    ]);
   }, [environmentId, range, toast]);
 
   useEffect(() => {
@@ -265,10 +268,10 @@ function MonitorTab({ environmentId, status }: { environmentId: string; status: 
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
         <DateRangeSelector value={range} onChange={setRange} />
-        <button className="btn btn-secondary btn-sm" onClick={load}>
+        <AsyncButton className="btn btn-secondary btn-sm" onClick={load}>
           <RefreshCw size={13} />
           Refresh
-        </button>
+        </AsyncButton>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginBottom: 12 }}>
@@ -483,7 +486,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
     (preserveScroll = false) => {
       const el = scrollRef.current;
       const wasNearBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight < 40 : true;
-      environmentsApi.logs(environmentId, range, level).then((res) => {
+      return environmentsApi.logs(environmentId, range, level).then((res) => {
         const sorted = [...res.lines].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
         setLines(sorted);
         // docs from the user's report: a live-updating log view that
@@ -555,10 +558,10 @@ function LogsTab({ environmentId }: { environmentId: string }) {
             {live ? <Pause size={13} /> : <Play size={13} />}
             {live ? "Live" : "Paused"}
           </button>
-          <button className="btn btn-secondary btn-sm" onClick={() => load(false)}>
+          <AsyncButton className="btn btn-secondary btn-sm" onClick={() => load(false)}>
             <RefreshCw size={13} />
             Refresh
-          </button>
+          </AsyncButton>
         </div>
       </div>
       {!lines ? (
@@ -859,9 +862,9 @@ function BackupsTab({
                   <td className="muted">{timeAgo(b.created_at)}</td>
                   <td>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                      <button className="btn-ghost btn-sm" onClick={() => onDownload(b)}>
+                      <AsyncButton className="btn-ghost btn-sm" onClick={() => onDownload(b)} pendingLabel="Downloading…">
                         Download
-                      </button>
+                      </AsyncButton>
                       <button className="btn-ghost btn-sm" onClick={() => onRestore(b)} disabled={restoringBackupId === b.id}>
                         {restoringBackupId === b.id ? "Restoring…" : "Restore to staging"}
                       </button>
@@ -1067,9 +1070,9 @@ function DomainsTab({ environmentId, onChanged }: { environmentId: string; onCha
                         </button>
                       )}
                       {d.kind === "custom" && d.ssl_source === "custom" && (
-                        <button className="btn-ghost btn-sm" onClick={() => onResetSsl(d)}>
+                        <AsyncButton className="btn-ghost btn-sm" onClick={() => onResetSsl(d)} pendingLabel="Switching…">
                           Use automatic SSL
-                        </button>
+                        </AsyncButton>
                       )}
                       {d.kind === "custom" && (
                         <button className="btn-ghost btn-sm" onClick={() => setRemoveTarget(d)} title="Remove domain">
@@ -1628,19 +1631,26 @@ function AddDevelopmentEnvironmentForm({
   onCancel,
 }: {
   sourceBranches: string[];
-  onAdd: (payload: { branch: string; source_branch: string }) => void;
+  onAdd: (payload: { branch: string; source_branch: string }) => Promise<void>;
   onCancel: () => void;
 }) {
   const [sourceBranch, setSourceBranch] = useState(sourceBranches[0] ?? "main");
   const [featureName, setFeatureName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const branch = featureName.includes("/") ? featureName.trim() : `feature/${featureName.trim()}`;
 
   return (
     <form
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        if (featureName.trim()) onAdd({ branch, source_branch: sourceBranch });
+        if (submitting || !featureName.trim()) return;
+        setSubmitting(true);
+        try {
+          await onAdd({ branch, source_branch: sourceBranch });
+        } finally {
+          setSubmitting(false);
+        }
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") onCancel();
@@ -1663,11 +1673,11 @@ function AddDevelopmentEnvironmentForm({
         title="Always created as a real GitHub branch"
       />
       <div className="dev-env-form-actions">
-        <button type="submit" className="btn btn-sm">
-          <Plus size={12} />
-          Create
+        <button type="submit" className="btn btn-sm" disabled={submitting}>
+          <Plus size={12} className={submitting ? "spin" : ""} />
+          {submitting ? "Creating…" : "Create"}
         </button>
-        <button type="button" className="btn-ghost btn-sm" onClick={onCancel}>
+        <button type="button" className="btn-ghost btn-sm" onClick={onCancel} disabled={submitting}>
           Cancel
         </button>
       </div>
@@ -1679,16 +1689,23 @@ function AddStagingEnvironmentForm({
   onAdd,
   onCancel,
 }: {
-  onAdd: (payload: { branch: string }) => void;
+  onAdd: (payload: { branch: string }) => Promise<void>;
   onCancel: () => void;
 }) {
   const [name, setName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   return (
     <form
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        if (name.trim()) onAdd({ branch: name.trim() });
+        if (submitting || !name.trim()) return;
+        setSubmitting(true);
+        try {
+          await onAdd({ branch: name.trim() });
+        } finally {
+          setSubmitting(false);
+        }
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") onCancel();
@@ -1704,11 +1721,11 @@ function AddStagingEnvironmentForm({
         title="Any name — not required to be called 'staging'"
       />
       <div className="dev-env-form-actions">
-        <button type="submit" className="btn btn-sm">
-          <Plus size={12} />
-          Create
+        <button type="submit" className="btn btn-sm" disabled={submitting}>
+          <Plus size={12} className={submitting ? "spin" : ""} />
+          {submitting ? "Creating…" : "Create"}
         </button>
-        <button type="button" className="btn-ghost btn-sm" onClick={onCancel}>
+        <button type="button" className="btn-ghost btn-sm" onClick={onCancel} disabled={submitting}>
           Cancel
         </button>
       </div>

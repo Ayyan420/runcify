@@ -1,6 +1,22 @@
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.shortcuts import redirect, render
+from django.urls import path
+from unfold.widgets import UnfoldAdminSelectWidget, UnfoldAdminTextareaWidget, UnfoldAdminTextInputWidget
 
 from notifications.models import Notification
+from notifications.utils import notify_project
+from projects.models import Project
+
+
+class BroadcastNotificationForm(forms.Form):
+    # Plain form (not tied to the Notification model, since it fans out to
+    # many rows) -- Unfold's own widgets are used explicitly so this page
+    # renders with the same input styling as the rest of the Ops Panel
+    # instead of unstyled browser-default form controls.
+    severity = forms.ChoiceField(choices=Notification.SEVERITY_CHOICES, initial="info", widget=UnfoldAdminSelectWidget)
+    title = forms.CharField(max_length=200, widget=UnfoldAdminTextInputWidget)
+    message = forms.CharField(required=False, widget=UnfoldAdminTextareaWidget)
 
 
 @admin.register(Notification)
@@ -42,3 +58,47 @@ class NotificationAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+    # Sending one message at a time (the add form above) covers a single
+    # project. This adds the other real operator need the user asked for:
+    # "send to a specific project or all projects" -- a broadcast that
+    # fans the same operator_message out to every active project at once
+    # (e.g. platform-wide maintenance), without an operator having to
+    # click through every project by hand.
+    def get_urls(self):
+        return [
+            path("broadcast/", self.admin_site.admin_view(self.broadcast_view), name="notifications_notification_broadcast"),
+        ] + super().get_urls()
+
+    def changelist_view(self, request, extra_context=None):
+        extra_context = extra_context or {}
+        extra_context["broadcast_url"] = "broadcast/"
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def broadcast_view(self, request):
+        projects = Project.objects.alive()
+        if request.method == "POST":
+            form = BroadcastNotificationForm(request.POST)
+            if form.is_valid():
+                count = 0
+                for project in projects:
+                    notify_project(
+                        project,
+                        "operator_message",
+                        form.cleaned_data["title"],
+                        form.cleaned_data["message"],
+                        severity=form.cleaned_data["severity"],
+                    )
+                    count += 1
+                self.message_user(request, f"Sent to {count} project{'s' if count != 1 else ''}.", messages.SUCCESS)
+                return redirect("admin:notifications_notification_changelist")
+        else:
+            form = BroadcastNotificationForm()
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Broadcast a message to every project",
+            "form": form,
+            "project_count": projects.count(),
+            "opts": self.model._meta,
+        }
+        return render(request, "admin/notifications/notification/broadcast.html", context)

@@ -10,18 +10,21 @@ customers see — the actual display name, logo, and colors are configured
 in the database and read at runtime. See `dev/11-branding-and-white-
 label.md` before assuming any brand-facing string here is fixed.
 
-This documentation set covers the **Phase 0 + Phase 1 (MVP) scope only** —
-what you need to build and ship the first real milestone:
+This documentation set originally scoped the Phase 0/1 MVP:
 
 > Signup → connect GitHub → deploy one Odoo version + one other stack (Node.js)
 > → production + staging → git push deploys → live logs → default subdomain
 > with SSL → basic backup/restore.
 
-Explicitly **out of scope** for this doc set (documented later, once built):
-team roles/invites, live web shell, multiple Odoo versions, multiple regions/
-servers, custom domains, usage-based billing. These are real features in the
-long-term plan — they just aren't part of the first thing you ship, so
-documenting them now would describe a product that doesn't exist yet.
+That MVP is done, and the platform has grown past it: team roles/invites,
+a restricted live web shell, multiple stacks (Odoo/Node/Django/Flask/
+FastAPI/Dockerfile) and database engines, custom domains, usage-based
+overage billing, real monitoring/alerting, and customer-facing
+notifications are all real and tested today — see the root
+[`README.md`](../README.md#whats-real-vs-stubbed-right-now) for the
+current, accurate list of what's built vs. still open. Still genuinely
+out of scope: cloud auto-provisioning, automatic multi-region failover,
+and full-server/VM snapshots — see that same section for details.
 
 ## Structure
 

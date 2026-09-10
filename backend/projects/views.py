@@ -70,6 +70,21 @@ class ProjectDetailView(generics.RetrieveDestroyAPIView):
         )
 
     def perform_destroy(self, instance):
+        from deployment_engine.adapter import get_engine
+
+        engine = get_engine()
+        for environment in instance.environments.exclude(status__in=["stopped", "deleting"]):
+            try:
+                engine.delete(environment)
+            except Exception:
+                # Best-effort: a container that's already gone, or an engine
+                # error, must never block the customer from deleting their
+                # own project record. What matters for server capacity is
+                # the status flip below, not whether the teardown call
+                # itself succeeded.
+                pass
+            environment.status = "stopped"
+            environment.save(update_fields=["status"])
         instance.soft_delete()
         record("project.deleted", instance, actor=self.request.user)
 

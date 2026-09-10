@@ -38,6 +38,14 @@ class Project(SoftDeleteModel):
         default="postgres",
         help_text="Selected built-in database option, or none/external when the app uses environment variables.",
     )
+    # deployment_engine/coolify_engine.py's _ensure_project(): the Coolify
+    # "Project" this Runcify project's environments are grouped under, so
+    # Coolify's own dashboard shows one folder per customer project
+    # (production/staging/dev environments inside it) instead of every
+    # application on the platform sitting in one flat list. Created lazily
+    # on this project's first deploy after the field was added -- blank
+    # here means "not created yet", not "no deployment engine in use".
+    deployment_project_ref = models.CharField(max_length=255, blank=True)
 
     objects = ProjectQuerySet.as_manager()
 

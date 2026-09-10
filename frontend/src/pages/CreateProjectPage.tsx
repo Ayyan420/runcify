@@ -12,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 import { billing, branding, github, infrastructure, projects as projectsApi } from "../api/endpoints";
 import type { DatabaseOption, DeploymentRegion, Plan, ProjectRuntimeConfig, Stack, StackConfig } from "../api/types";
 import { ApiError } from "../api/client";
+import { AsyncButton } from "../components/AsyncButton";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { StackIcon, stackLabel } from "../components/StackIcon";
 import { useToast } from "../context/ToastContext";
@@ -536,10 +537,10 @@ export function CreateProjectPage() {
                       the customer authorized. Local/demo mode keeps a manual field so the rest of the deploy flow stays testable.
                     </p>
                   </div>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={onConnectGithub}>
+                  <AsyncButton type="button" className="btn btn-secondary btn-sm" onClick={onConnectGithub} pendingLabel="Connecting…">
                     <GitBranch size={14} />
                     Connect GitHub
-                  </button>
+                  </AsyncButton>
                 </div>
                 {githubStatus === "not_configured" && (
                   <p className="muted" style={{ marginTop: 8 }}>
@@ -601,10 +602,10 @@ export function CreateProjectPage() {
                 <p className="hint" style={{ marginTop: 6 }}>
                   In production this creates a GitHub repository from your selected stack template, then connects it to this project.
                 </p>
-                <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAuthorizeRepoCreation}>
+                <AsyncButton type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAuthorizeRepoCreation} pendingLabel="Connecting…">
                   <GitBranch size={13} />
                   Authorize GitHub repo creation
-                </button>
+                </AsyncButton>
               </div>
             )}
           </div>

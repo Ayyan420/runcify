@@ -11,7 +11,7 @@ from deployment_engine.database_backups import dump_database, restore_database
 from deployment_engine.loki import LokiClient
 from deployment_engine.prometheus import PrometheusClient
 from environments.models import BackupRecord, Domain, Environment
-from infrastructure.models import Server
+from infrastructure.models import DeploymentRegion, Server
 from projects.models import Project
 from workspaces.models import Workspace
 
@@ -375,6 +375,86 @@ class AddStagingEnvironmentGitHubBranchTests(TestCase):
         self.assertEqual(res.status_code, 503)
         self.assertEqual(res.json()["error"]["code"], "github_branch_create_failed")
         self.assertFalse(Environment.objects.filter(project=self.project, branch="staging", kind="staging").exists())
+
+
+class AddedEnvironmentsStayInProjectRegionTests(TestCase):
+    """
+    select_server_for_environment() at project-creation time was always
+    given the region the customer picked (projects/serializers.py). But
+    adding a staging or development environment to an *existing* project
+    later called it with no region at all -- meaning a staging/dev
+    environment could silently land in a totally different region than
+    the project's own production environment, purely because that other
+    region's shared server happened to have more free RAM. Fixed via
+    _project_region(project), which derives the region from production's
+    own server.
+    """
+
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("owner@example.com", "password12345")
+        self.workspace = Workspace.objects.create(name="Owner Workspace", owner=self.owner)
+        self.plan = Plan.objects.create(
+            name="Starter", stack="any",
+            production_cpu=1, production_ram_mb=1024, production_workers=0,
+            staging_cpu=1, staging_ram_mb=1024, storage_gb=10,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=1000, price_annual_cents=10000,
+        )
+        # eu-server is where production will land, deliberately given
+        # LESS free RAM than asia-server so a region-blind placement call
+        # would prefer asia-server instead -- proving the fix actually
+        # constrains the search rather than coincidentally picking right.
+        Server.objects.create(
+            name="eu-server", provider="other", region="eu", hostname_or_ip="127.0.0.1",
+            total_cpu=4, total_ram_mb=2048, total_disk_gb=100, deployment_engine_ref="eu-server",
+        )
+        Server.objects.create(
+            name="asia-server", provider="other", region="asia", hostname_or_ip="127.0.0.2",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="asia-server",
+        )
+        DeploymentRegion.objects.create(code="eu", label="Europe", is_active=True)
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"):
+            res = self.client.post(
+                "/api/projects/",
+                {
+                    "name": "Node App", "stack": "node", "stack_version": "node-22", "database": "postgres",
+                    "plan_id": str(self.plan.id), "billing_period": "monthly", "start_trial": True,
+                    "installation_id": "12345", "repo_full_name": "acme/real-repo", "default_branch": "main",
+                    "staging_branches": [], "repo_source": "imported", "region": "eu",
+                    "runtime_config": {"start_command": "npm run start", "app_port": 3000, "health_check_path": "/"},
+                },
+                format="json",
+            )
+        assert res.status_code == 201, res.data
+        self.project = Project.objects.get(id=res.data["id"])
+        production = self.project.environments.get(kind="production")
+        assert production.server.region == "eu", production.server.region
+
+    def test_adding_a_staging_environment_stays_in_productions_region(self):
+        with patch("environments.views.create_branch_from_source"):
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/staging/",
+                {"branch": "staging"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        env = Environment.objects.get(project=self.project, kind="staging")
+        self.assertEqual(env.server.region, "eu")
+
+    def test_adding_a_development_environment_stays_in_productions_region(self):
+        with patch("environments.views.create_branch_from_source"):
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/development/",
+                {"branch": "feature/x", "source_branch": "main"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        env = Environment.objects.get(project=self.project, kind="development")
+        self.assertEqual(env.server.region, "eu")
 
 
 class ScheduledBackupPruningTests(_ProjectFixtureTestCase):
