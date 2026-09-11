@@ -174,12 +174,19 @@ button { font-family: inherit; }
   margin-bottom: 22px;
 }
 .app-sidebar-brand-inner { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 1.05rem; color: var(--text); }
-.app-sidebar-brand img { height: 24px; width: 24px; border-radius: 6px; }
-.app-sidebar-brand .logo-fallback {
+.app-sidebar-brand-inner img { height: 24px; width: 24px; border-radius: 6px; }
+/* Not scoped to .app-sidebar-brand -- .app-sidebar-brand-inner is reused
+   as-is inside .app-mobile-topbar (a sibling container, not nested under
+   .app-sidebar-brand), and scoping this to the parent meant the mobile
+   topbar's copy rendered with none of this box/gradient styling: a bare
+   unstyled "R" character sitting directly against "Runcify", reading as
+   a doubled letter. */
+.app-sidebar-brand-inner .logo-fallback {
   height: 28px; width: 28px; border-radius: 8px;
   background: linear-gradient(135deg, var(--brand), var(--brand-dark));
   display: flex; align-items: center; justify-content: center;
   color: white; font-weight: 800; font-size: 0.82rem;
+  flex-shrink: 0;
   box-shadow: 0 2px 8px var(--brand-glow);
 }
 
