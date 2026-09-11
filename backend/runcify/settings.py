@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from decouple import Csv, config
+from django.urls import reverse_lazy
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -83,7 +84,15 @@ ROOT_URLCONF = "runcify.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [],
+        # templates/admin/index.html overrides Unfold's own default admin
+        # home page with the real-data KPI dashboard in core/dashboard.py.
+        # Must be a filesystem DIRS entry, not an app's own templates/ dir:
+        # the app_directories loader resolves by INSTALLED_APPS order, and
+        # "unfold" is deliberately listed first (it overrides the built-in
+        # admin templates) -- so any of our apps' own admin/index.html
+        # would lose to Unfold's, not override it. The filesystem loader
+        # is checked before app_directories regardless of app order.
+        "DIRS": [BASE_DIR / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -263,6 +272,10 @@ STRIPE_WEBHOOK_SECRET = config("STRIPE_WEBHOOK_SECRET", default="")
 # whenever the operator's OS preferred dark) -- a calmer, friendlier
 # admin surface, deliberately distinct from the customer app's own indigo
 # brand color so the two are never visually confused.
+def _nav(title, icon, viewname):
+    return {"title": title, "icon": icon, "link": reverse_lazy(viewname)}
+
+
 UNFOLD = {
     "SITE_TITLE": "Runcify Ops",
     "SITE_HEADER": "Runcify Ops Panel",
@@ -277,5 +290,98 @@ UNFOLD = {
             "600": "5 150 105", "700": "4 120 87", "800": "6 95 70",
             "900": "6 78 59", "950": "2 44 34",
         },
+    },
+    # core/dashboard.py: replaces the default flat app/model list with a
+    # real-data KPI dashboard (templates/admin/index.html).
+    "DASHBOARD_CALLBACK": "core.dashboard.dashboard_callback",
+    # Groups the sidebar by what an operator is actually looking for,
+    # instead of Django's default alphabetical-by-app-label list -- e.g.
+    # "environments" (app label) and "projects" would otherwise sit far
+    # apart even though they're the same concern day to day.
+    "SIDEBAR": {
+        "show_search": True,
+        "show_all_applications": True,
+        "navigation": [
+            {
+                "title": "Overview",
+                "items": [
+                    _nav("Dashboard", "space_dashboard", "admin:index"),
+                ],
+            },
+            {
+                "title": "Accounts & access",
+                "collapsible": True,
+                "items": [
+                    _nav("Users", "person", "admin:accounts_user_changelist"),
+                    _nav("SSH public keys", "key", "admin:accounts_sshpublickey_changelist"),
+                    _nav("Groups", "group", "admin:auth_group_changelist"),
+                    _nav("Workspaces", "corporate_fare", "admin:workspaces_workspace_changelist"),
+                ],
+            },
+            {
+                "title": "Projects & environments",
+                "collapsible": True,
+                "items": [
+                    _nav("Projects", "deployed_code", "admin:projects_project_changelist"),
+                    _nav("Project members", "groups", "admin:projects_projectmember_changelist"),
+                    _nav("Project invitations", "mail", "admin:projects_projectinvitation_changelist"),
+                    _nav("Environments", "layers", "admin:environments_environment_changelist"),
+                    _nav("Deployments", "rocket_launch", "admin:environments_deployment_changelist"),
+                    _nav("Domains", "public", "admin:environments_domain_changelist"),
+                    _nav("Secrets", "lock", "admin:environments_secret_changelist"),
+                    _nav("Backups", "backup", "admin:environments_backuprecord_changelist"),
+                ],
+            },
+            {
+                "title": "Billing",
+                "collapsible": True,
+                "items": [
+                    _nav("Plans", "sell", "admin:billing_plan_changelist"),
+                    _nav("Pricing rules", "price_change", "admin:billing_pricingrule_changelist"),
+                    _nav("Subscriptions", "receipt_long", "admin:billing_subscription_changelist"),
+                    _nav("Invoices", "payments", "admin:billing_invoice_changelist"),
+                ],
+            },
+            {
+                "title": "Infrastructure",
+                "collapsible": True,
+                "items": [
+                    _nav("Servers", "dns", "admin:infrastructure_server_changelist"),
+                    _nav("Cloud provider accounts", "cloud", "admin:infrastructure_cloudprovideraccount_changelist"),
+                    _nav("Deployment regions", "map", "admin:infrastructure_deploymentregion_changelist"),
+                    _nav("Integration credentials", "vpn_key", "admin:infrastructure_integrationcredential_changelist"),
+                ],
+            },
+            {
+                "title": "Integrations",
+                "collapsible": True,
+                "items": [
+                    _nav("GitHub installations", "hub", "admin:github_integration_githubinstallationlink_changelist"),
+                ],
+            },
+            {
+                "title": "Branding & platform",
+                "collapsible": True,
+                "items": [
+                    _nav("Platform configuration", "tune", "admin:branding_platformconfig_changelist"),
+                    _nav("Brand configuration", "palette", "admin:branding_brandconfig_changelist"),
+                    _nav("Email configuration", "mail", "admin:branding_emailconfig_changelist"),
+                    _nav("Stack configuration", "code_blocks", "admin:branding_stackconfig_changelist"),
+                    _nav("Database options", "database", "admin:branding_databaseoption_changelist"),
+                    _nav("Social links", "share", "admin:branding_sociallink_changelist"),
+                    _nav("Team members", "badge", "admin:branding_teammember_changelist"),
+                    _nav("Contact messages", "forum", "admin:branding_contactmessage_changelist"),
+                    _nav("Platform backups", "backup", "admin:branding_platformbackuprecord_changelist"),
+                ],
+            },
+            {
+                "title": "Notifications & audit",
+                "collapsible": True,
+                "items": [
+                    _nav("Notifications", "notifications", "admin:notifications_notification_changelist"),
+                    _nav("Audit events", "fact_check", "admin:audit_auditevent_changelist"),
+                ],
+            },
+        ],
     },
 }
