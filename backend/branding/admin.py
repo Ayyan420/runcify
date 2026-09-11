@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.utils.html import format_html
 
 from branding.models import (
     BrandConfig,
@@ -39,9 +40,20 @@ class SocialLinkAdmin(admin.ModelAdmin):
 
 @admin.register(TeamMember)
 class TeamMemberAdmin(admin.ModelAdmin):
-    list_display = ["name", "role_title", "is_active", "sort_order"]
+    list_display = ["photo_thumbnail", "name", "role_title", "is_active", "sort_order"]
     list_filter = ["is_active"]
     search_fields = ["name", "role_title"]
+    fieldsets = [
+        (None, {"fields": ["name", "role_title", "photo", "bio"]}),
+        ("Links", {"fields": ["linkedin_url", "github_url", "portfolio_url"]}),
+        ("Display", {"fields": ["is_active", "sort_order"]}),
+    ]
+
+    @admin.display(description="Photo")
+    def photo_thumbnail(self, obj):
+        if not obj.photo:
+            return "—"
+        return format_html('<img src="{}" style="height:32px;width:32px;border-radius:50%;object-fit:cover;">', obj.photo.url)
 
 
 @admin.register(ContactMessage)

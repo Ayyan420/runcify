@@ -4,11 +4,11 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import path, reverse
-from django.utils.html import format_html
 
 from accounts.impersonation import create_impersonation_code
 from accounts.models import SSHPublicKey, User
 from audit.models import record
+from core.admin_widgets import admin_button
 
 
 @admin.register(User)
@@ -33,7 +33,7 @@ class UserAdmin(DjangoUserAdmin):
         if obj.is_staff or obj.is_superuser or not obj.is_active:
             return "—"
         url = reverse("admin:accounts_user_impersonate", args=[obj.pk])
-        return format_html('<a class="button" href="{}">Login as</a>', url)
+        return admin_button(url, "Login as", icon="login", variant="secondary")
 
     def get_urls(self):
         return [

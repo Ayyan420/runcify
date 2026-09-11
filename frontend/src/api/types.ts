@@ -11,6 +11,8 @@ export interface TeamMember {
   role_title: string;
   bio: string;
   linkedin_url: string;
+  github_url: string;
+  portfolio_url: string;
   photo_url: string;
 }
 

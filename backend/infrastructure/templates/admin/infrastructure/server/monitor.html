@@ -31,6 +31,24 @@
                     {% if server.is_dedicated %}Dedicated{% if server.dedicated_to_workspace %} &middot; {{ server.dedicated_to_workspace }}{% endif %}{% else %}Shared{% endif %}
                 </div>
             </div>
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Monthly cost" %}</div>
+                <div class="font-medium">${{ monthly_cost_dollars }}</div>
+            </div>
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Command runner" %}</div>
+                <div class="font-medium">{{ server.get_command_runner_display }}</div>
+            </div>
+            {% if server.tags %}
+                <div class="col-span-2">
+                    <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Tags" %}</div>
+                    <div class="mt-1 flex flex-wrap gap-1.5">
+                        {% for tag in server.tags %}
+                            {% component "unfold/helpers/label.html" with variant="info" text=tag %}{% endcomponent %}
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
         </div>
     {% endcomponent %}
 
@@ -106,6 +124,31 @@
         {% else %}
             <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "No environments are currently scheduled on this server." %}</div>
         {% endif %}
+    {% endcomponent %}
+
+    {% component "unfold/components/card.html" with title=_("Recent deployments on this server") %}
+        <div class="flex flex-col gap-3">
+            {% for deployment in recent_deployments %}
+                <div class="flex items-center justify-between gap-3 text-sm">
+                    <div class="min-w-0">
+                        <div class="truncate font-medium text-font-important-light dark:text-font-important-dark">
+                            {{ deployment.environment.project.name }}
+                            <span class="font-normal text-font-subtle-light dark:text-font-subtle-dark">/ {{ deployment.environment.kind }}</span>
+                        </div>
+                        <div class="text-xs text-font-subtle-light dark:text-font-subtle-dark">{{ deployment.created_at|timesince }} {% translate "ago" %} &middot; {{ deployment.get_triggered_by_display }}</div>
+                    </div>
+                    {% if deployment.status == "succeeded" %}
+                        {% component "unfold/helpers/label.html" with variant="success" text=deployment.get_status_display %}{% endcomponent %}
+                    {% elif deployment.status == "failed" or deployment.status == "rolled_back" %}
+                        {% component "unfold/helpers/label.html" with variant="danger" text=deployment.get_status_display %}{% endcomponent %}
+                    {% else %}
+                        {% component "unfold/helpers/label.html" with variant="warning" text=deployment.get_status_display %}{% endcomponent %}
+                    {% endif %}
+                </div>
+            {% empty %}
+                <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "No deployments on this server yet." %}</div>
+            {% endfor %}
+        </div>
     {% endcomponent %}
 
 </div>

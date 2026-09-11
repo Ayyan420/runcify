@@ -97,6 +97,8 @@ class TeamMember(TimestampedModel):
     photo = models.ImageField(upload_to="branding/team/", blank=True)
     bio = models.TextField(blank=True)
     linkedin_url = models.URLField(blank=True)
+    github_url = models.URLField(blank=True)
+    portfolio_url = models.URLField(blank=True, help_text="Personal site, portfolio, or any other link.")
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveSmallIntegerField(default=100)
 

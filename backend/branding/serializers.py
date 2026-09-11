@@ -84,7 +84,7 @@ class TeamMemberSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TeamMember
-        fields = ["name", "role_title", "bio", "linkedin_url", "photo_url"]
+        fields = ["name", "role_title", "bio", "linkedin_url", "github_url", "portfolio_url", "photo_url"]
 
     def get_photo_url(self, obj):
         request = self.context.get("request")

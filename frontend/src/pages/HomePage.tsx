@@ -9,8 +9,10 @@ import {
   DatabaseBackup,
   Gauge,
   GitBranch,
+  Github,
   Globe,
   KeyRound,
+  Linkedin,
   Link2,
   Lock,
   Mail,
@@ -404,10 +406,24 @@ export function HomePage() {
                     <h4>{member.name}</h4>
                     {member.role_title && <p className="faint">{member.role_title}</p>}
                     {member.bio && <p className="muted">{member.bio}</p>}
-                    {member.linkedin_url && (
-                      <a href={member.linkedin_url} target="_blank" rel="noreferrer" className="faint" style={{ fontWeight: 600 }}>
-                        LinkedIn →
-                      </a>
+                    {(member.linkedin_url || member.github_url || member.portfolio_url) && (
+                      <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 6 }}>
+                        {member.linkedin_url && (
+                          <a href={member.linkedin_url} target="_blank" rel="noreferrer" className="faint" aria-label={`${member.name} on LinkedIn`}>
+                            <Linkedin size={16} />
+                          </a>
+                        )}
+                        {member.github_url && (
+                          <a href={member.github_url} target="_blank" rel="noreferrer" className="faint" aria-label={`${member.name} on GitHub`}>
+                            <Github size={16} />
+                          </a>
+                        )}
+                        {member.portfolio_url && (
+                          <a href={member.portfolio_url} target="_blank" rel="noreferrer" className="faint" aria-label={`${member.name}'s portfolio`}>
+                            <Globe size={16} />
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
                 </Reveal>

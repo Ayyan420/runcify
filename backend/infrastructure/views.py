@@ -34,7 +34,7 @@ class ServerMonitorView(UnfoldModelAdminViewMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         from deployment_engine.prometheus import PrometheusClient, PrometheusUnavailable
-        from environments.models import Environment
+        from environments.models import Deployment, Environment
         from infrastructure.models import Server
 
         context = super().get_context_data(**kwargs)
@@ -45,6 +45,12 @@ class ServerMonitorView(UnfoldModelAdminViewMixin, TemplateView):
             .exclude(status__in=["stopped", "deleting"])
             .select_related("project__subscription__plan")
             .order_by("project__name", "kind")
+        )
+
+        recent_deployments = list(
+            Deployment.objects.filter(environment__server=server)
+            .select_related("environment__project")
+            .order_by("-created_at")[:8]
         )
 
         allocated_ram_mb = server.allocated_ram_mb()
@@ -83,6 +89,8 @@ class ServerMonitorView(UnfoldModelAdminViewMixin, TemplateView):
                 "live_cpu_percent": live_cpu_percent,
                 "live_ram_used_gb": round(live_ram_used_mb / 1024, 2) if live_ram_used_mb is not None else None,
                 "live_note": live_note,
+                "recent_deployments": recent_deployments,
+                "monthly_cost_dollars": f"{server.monthly_cost_cents / 100:,.2f}",
             }
         )
         return context
