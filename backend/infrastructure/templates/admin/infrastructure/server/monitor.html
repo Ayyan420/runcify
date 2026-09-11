@@ -35,23 +35,35 @@
     {% endcomponent %}
 
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {% component "unfold/components/card.html" with icon="dns" %}
+        {% component "unfold/components/card.html" %}
+            <span class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-primary-100 text-primary-600 dark:bg-primary-500/20 dark:text-primary-400">
+                <span class="material-symbols-outlined text-xl">dns</span>
+            </span>
             <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Capacity allocated" %}</div>
             <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{{ capacity_pct }}%</div>
             <div class="mt-1 text-xs text-font-subtle-light dark:text-font-subtle-dark">{{ allocated_ram_gb }} / {{ total_ram_gb }} GB allocated</div>
         {% endcomponent %}
 
-        {% component "unfold/components/card.html" with icon="memory" %}
+        {% component "unfold/components/card.html" %}
+            <span class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-400">
+                <span class="material-symbols-outlined text-xl">memory</span>
+            </span>
             <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Free RAM" %}</div>
             <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{{ free_ram_gb }} GB</div>
         {% endcomponent %}
 
-        {% component "unfold/components/card.html" with icon="speed" %}
+        {% component "unfold/components/card.html" %}
+            <span class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-orange-100 text-orange-700 dark:bg-orange-500/20 dark:text-orange-400">
+                <span class="material-symbols-outlined text-xl">speed</span>
+            </span>
             <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Live CPU (all environments)" %}</div>
             <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{% if live_cpu_percent != None %}{{ live_cpu_percent }}%{% else %}&mdash;{% endif %}</div>
         {% endcomponent %}
 
-        {% component "unfold/components/card.html" with icon="developer_board" %}
+        {% component "unfold/components/card.html" %}
+            <span class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400">
+                <span class="material-symbols-outlined text-xl">developer_board</span>
+            </span>
             <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Live RAM used (all environments)" %}</div>
             <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{% if live_ram_used_gb != None %}{{ live_ram_used_gb }} GB{% else %}&mdash;{% endif %}</div>
         {% endcomponent %}
