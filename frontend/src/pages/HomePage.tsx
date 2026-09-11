@@ -14,12 +14,16 @@ import {
   Link2,
   Lock,
   Mail,
+  Menu,
   MessageCircle,
+  Moon,
   Rocket,
   ServerCog,
   ShieldCheck,
+  Sun,
   Terminal,
   Users,
+  X,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
@@ -27,6 +31,7 @@ import { ApiError } from "../api/client";
 import { billing, branding } from "../api/endpoints";
 import type { Plan, StackConfig } from "../api/types";
 import { useBranding } from "../context/BrandingContext";
+import { useTheme } from "../context/ThemeContext";
 import { Reveal } from "../components/Reveal";
 
 // lucide-react dropped third-party brand marks a while back (no Github or
@@ -218,6 +223,7 @@ function FaqItem({ q, a, open, onToggle }: { q: string; a: string; open: boolean
 
 export function HomePage() {
   const brand = useBranding();
+  const { theme, setTheme } = useTheme();
   const [stacks, setStacks] = useState<StackConfig[] | null>(null);
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [pricingPeriod, setPricingPeriod] = useState<"monthly" | "annual">("monthly");
@@ -228,11 +234,26 @@ export function HomePage() {
   const [contactEmail, setContactEmail] = useState("");
   const [contactMessage, setContactMessage] = useState("");
   const [contactError, setContactError] = useState("");
+  const [scrolled, setScrolled] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     branding.stacks().then((res) => setStacks(res.results)).catch(() => setStacks([]));
     billing.listPlans().then((res) => setPlans(res.results)).catch(() => setPlans([]));
   }, []);
+
+  // The header is sticky at all scroll positions (fixes it disappearing
+  // once you scroll past the hero) but stays visually transparent over
+  // the hero itself, then picks up a background/shadow once scrolled --
+  // toggling one class rather than animating scroll position directly.
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const isDark = theme === "dark" || (theme === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
 
   const onContactSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -254,21 +275,52 @@ export function HomePage() {
 
   return (
     <div className="public-page">
-      <header className="public-nav">
-        <Link to="/" className="public-brand">
-          {brand.logo_url ? <img src={brand.logo_url} alt="" /> : <Rocket size={22} />}
-          {brand.product_name}
-        </Link>
-        <nav style={{ display: "flex", gap: 22, alignItems: "center" }} className="public-nav-links">
-          <a href="#how-it-works" className="faint" style={{ fontWeight: 600 }}>How it works</a>
-          <a href="#pricing" className="faint" style={{ fontWeight: 600 }}>Pricing</a>
-          <a href="#faq" className="faint" style={{ fontWeight: 600 }}>FAQ</a>
-          <a href="#contact" className="faint" style={{ fontWeight: 600 }}>Contact</a>
-        </nav>
-        <div className="public-actions">
-          <Link to="/login" className="btn btn-secondary btn-sm">Log in</Link>
-          <Link to="/signup" className="btn btn-sm">Start trial</Link>
+      <header className={`public-nav-outer ${scrolled ? "scrolled" : ""}`}>
+        <div className="public-nav">
+          <Link to="/" className="public-brand">
+            {brand.logo_url ? <img src={brand.logo_url} alt="" /> : <Rocket size={22} />}
+            {brand.product_name}
+          </Link>
+          <nav style={{ display: "flex", gap: 22, alignItems: "center" }} className="public-nav-links">
+            <a href="#how-it-works" className="faint" style={{ fontWeight: 600 }}>How it works</a>
+            <a href="#pricing" className="faint" style={{ fontWeight: 600 }}>Pricing</a>
+            <a href="#faq" className="faint" style={{ fontWeight: 600 }}>FAQ</a>
+            <a href="#contact" className="faint" style={{ fontWeight: 600 }}>Contact</a>
+          </nav>
+          <div className="public-actions">
+            <button
+              className="theme-toggle"
+              title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+            >
+              {isDark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+            <Link to="/login" className="btn btn-secondary btn-sm">Log in</Link>
+            <Link to="/signup" className="btn btn-sm">Start trial</Link>
+          </div>
+          <button className="public-nav-burger" aria-label="Menu" onClick={() => setMobileNavOpen((v) => !v)}>
+            {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
         </div>
+        {mobileNavOpen && (
+          <div className="public-nav-mobile">
+            <a href="#how-it-works" onClick={() => setMobileNavOpen(false)}>How it works</a>
+            <a href="#pricing" onClick={() => setMobileNavOpen(false)}>Pricing</a>
+            <a href="#faq" onClick={() => setMobileNavOpen(false)}>FAQ</a>
+            <a href="#contact" onClick={() => setMobileNavOpen(false)}>Contact</a>
+            <div className="public-nav-mobile-actions">
+              <button
+                className="theme-toggle"
+                title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                onClick={() => setTheme(isDark ? "light" : "dark")}
+              >
+                {isDark ? <Sun size={15} /> : <Moon size={15} />}
+              </button>
+              <Link to="/login" className="btn btn-secondary btn-sm" style={{ flex: 1, justifyContent: "center" }}>Log in</Link>
+              <Link to="/signup" className="btn btn-sm" style={{ flex: 1, justifyContent: "center" }}>Start trial</Link>
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="public-main">

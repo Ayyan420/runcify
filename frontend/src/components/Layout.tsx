@@ -1,4 +1,4 @@
-import { LayoutGrid, LifeBuoy, LogOut, Moon, Plus, Settings, Sun } from "lucide-react";
+import { LayoutGrid, LifeBuoy, LogOut, Menu, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth, projects as projectsApi } from "../api/endpoints";
@@ -48,12 +48,21 @@ export function Layout({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  // Below 860px .app-sidebar becomes a slide-in drawer instead of the
+  // permanent column -- previously it was just `display: none` with
+  // nothing replacing it, so a phone visitor had no way to reach
+  // Projects/Settings/Deploy/Logout at all once logged in.
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;
     auth.me().then((me) => setEmail(me.email)).catch(() => {});
     projectsApi.list().then((res) => setProjects(res.results)).catch(() => {});
   }, [authed, isPublicRoute]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   const logout = () => {
     clearTokens();
@@ -72,7 +81,24 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-shell">
-      <aside className="app-sidebar">
+      <div className="app-mobile-topbar">
+        <button className="app-mobile-menu-btn" aria-label="Open menu" onClick={() => setMobileNavOpen(true)}>
+          <Menu size={20} />
+        </button>
+        <Link to="/dashboard" className="app-sidebar-brand-inner">
+          {brand.logo_url ? (
+            <img src={brand.logo_url} alt={brand.product_name} />
+          ) : (
+            <span className="logo-fallback">{brand.product_name.slice(0, 1)}</span>
+          )}
+          {brand.product_name}
+        </Link>
+        <NotificationBell />
+      </div>
+
+      {mobileNavOpen && <div className="app-sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />}
+
+      <aside className={`app-sidebar ${mobileNavOpen ? "open" : ""}`}>
         <div className="app-sidebar-brand">
           <Link to="/dashboard" className="app-sidebar-brand-inner">
             {brand.logo_url ? (
@@ -90,6 +116,9 @@ export function Layout({ children }: { children: ReactNode }) {
               onClick={() => setTheme(isDark ? "light" : "dark")}
             >
               {isDark ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+            <button className="app-mobile-close-btn" aria-label="Close menu" onClick={() => setMobileNavOpen(false)}>
+              <X size={18} />
             </button>
           </div>
         </div>
