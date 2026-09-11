@@ -21,7 +21,17 @@ function formatMoney(cents: number, currency = "USD") {
   }).format(cents / 100);
 }
 
-const PUBLIC_ROUTES = ["/", "/login", "/signup", "/reset-password"];
+// Every route that must never render inside the authenticated dashboard
+// shell -- checked by route, not token presence (see below), so a
+// stale/expired token sitting in localStorage can never make one of
+// these render with the app shell around it. PUBLIC_ROUTES is exact-path
+// pages; PUBLIC_ROUTE_PREFIXES is for dynamic ones (e.g. /impersonate/:code)
+// where the full path can't be listed up front. Forgetting to add a new
+// standalone page here is exactly how /terms and /privacy briefly ended
+// up rendering inside the dashboard sidebar for a logged-in tab even
+// though LegalPage was written as a bare standalone page.
+const PUBLIC_ROUTES = ["/", "/login", "/signup", "/reset-password", "/terms", "/privacy"];
+const PUBLIC_ROUTE_PREFIXES = ["/impersonate/"];
 
 export function Layout({ children }: { children: ReactNode }) {
   const brand = useBranding();
@@ -31,7 +41,9 @@ export function Layout({ children }: { children: ReactNode }) {
   // Auth pages always render full-bleed, no sidebar chrome -- based on the
   // route, not token presence, so a stale/expired token sitting in
   // localStorage can never make /login render with the app shell around it.
-  const isPublicRoute = PUBLIC_ROUTES.includes(location.pathname);
+  const isPublicRoute =
+    PUBLIC_ROUTES.includes(location.pathname) ||
+    PUBLIC_ROUTE_PREFIXES.some((prefix) => location.pathname.startsWith(prefix));
   const authed = isAuthenticated();
   const [email, setEmail] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
