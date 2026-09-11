@@ -15,6 +15,7 @@ const FALLBACK_BRAND: Brand = {
   google_oauth_enabled: false,
   google_oauth_client_id: "",
   currency_code: "USD",
+  trial_days: 7,
   seo_title: "",
   seo_description: "",
   seo_keywords: "",

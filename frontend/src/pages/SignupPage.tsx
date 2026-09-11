@@ -82,13 +82,24 @@ export function SignupPage() {
         <h2>Deploy your first project in minutes.</h2>
         <p className="auth-visual-sub">
           Odoo, Node.js, Django, FastAPI, Flask, or a plain Dockerfile — production and staging
-          provisioned automatically, with a 30-day trial on every plan.
+          provisioned automatically, with a {brand.trial_days}-day trial on every plan.
         </p>
         <ul>
           <li><CheckCircle2 size={17} />No server or DevOps knowledge required</li>
           <li><CheckCircle2 size={17} />GitHub App connection, not a personal token</li>
           <li><CheckCircle2 size={17} />Cancel or upgrade any time before the trial ends</li>
         </ul>
+        <div className="public-console auth-visual-console" aria-label="Platform preview">
+          <div className="console-top">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="console-line" style={{ animationDelay: "0.1s" }}>repository connected</div>
+          <div className="console-line success" style={{ animationDelay: "0.35s" }}>production provisioned</div>
+          <div className="console-line" style={{ animationDelay: "0.6s" }}>staging environment ready</div>
+          <div className="console-line success" style={{ animationDelay: "0.85s" }}>ssl certificate issued</div>
+        </div>
       </div>
       <div className="auth-form-side">
       <div className="auth-card">

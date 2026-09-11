@@ -5,6 +5,7 @@ from branding.models import BrandConfig, ContactMessage, DatabaseOption, Platfor
 
 class BrandConfigSerializer(serializers.ModelSerializer):
     currency_code = serializers.SerializerMethodField()
+    trial_days = serializers.SerializerMethodField()
     logo_url = serializers.SerializerMethodField()
     favicon_url = serializers.SerializerMethodField()
     seo_og_image_url = serializers.SerializerMethodField()
@@ -23,6 +24,7 @@ class BrandConfigSerializer(serializers.ModelSerializer):
             "google_oauth_enabled",
             "google_oauth_client_id",
             "currency_code",
+            "trial_days",
             "seo_title",
             "seo_description",
             "seo_keywords",
@@ -36,6 +38,11 @@ class BrandConfigSerializer(serializers.ModelSerializer):
     def get_currency_code(self, obj):
         platform = PlatformConfig.objects.first()
         return getattr(platform, "currency_code", "USD")
+
+    def get_trial_days(self, obj):
+        from projects.serializers import trial_days
+
+        return trial_days()
 
     def _absolute(self, request, url):
         if not url:

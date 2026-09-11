@@ -102,6 +102,17 @@ export function LoginPage() {
           <li><Archive size={17} />Automated backups with one-click staging refresh</li>
           <li><Terminal size={17} />A restricted shell, no sudo required</li>
         </ul>
+        <div className="public-console auth-visual-console" aria-label="Platform preview">
+          <div className="console-top">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="console-line success" style={{ animationDelay: "0.1s" }}>production main running</div>
+          <div className="console-line" style={{ animationDelay: "0.35s" }}>staging synced 12m ago</div>
+          <div className="console-line success" style={{ animationDelay: "0.6s" }}>backup completed overnight</div>
+          <div className="console-line" style={{ animationDelay: "0.85s" }}>shell session ready</div>
+        </div>
       </div>
       <div className="auth-form-side">
       <div className="auth-card">

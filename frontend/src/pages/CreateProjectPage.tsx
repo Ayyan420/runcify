@@ -15,6 +15,7 @@ import { ApiError } from "../api/client";
 import { AsyncButton } from "../components/AsyncButton";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { StackIcon, stackLabel } from "../components/StackIcon";
+import { useBranding } from "../context/BrandingContext";
 import { useToast } from "../context/ToastContext";
 
 const STACKS: Stack[] = ["node", "odoo", "python_django", "python_fastapi", "python_flask", "dockerfile"];
@@ -163,6 +164,7 @@ function readDraft(): ProjectDraft | null {
 export function CreateProjectPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const brand = useBranding();
   // Read once on mount -- a stray GitHub redirect round trip must restore
   // whatever was typed before the page navigated away, not the defaults.
   const [draft] = useState(() => readDraft());
@@ -427,7 +429,7 @@ export function CreateProjectPage() {
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: "Deploy a project" }]} />
       <h1 style={{ marginBottom: 4 }}>Deploy a project</h1>
       <p className="muted" style={{ marginBottom: 26 }}>
-        Production and staging are provisioned automatically, with a 30-day free trial.
+        Production and staging are provisioned automatically, with a {brand.trial_days}-day free trial.
       </p>
 
       <form onSubmit={onSubmit}>
@@ -827,7 +829,7 @@ export function CreateProjectPage() {
           )}
 
           <p className="muted" style={{ marginTop: 14 }}>
-            Start with a 30-day trial, or route this step through the configured payment provider before provisioning.
+            Start with a {brand.trial_days}-day trial, or route this step through the configured payment provider before provisioning.
           </p>
         </div>
 

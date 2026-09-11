@@ -1080,6 +1080,10 @@ tbody tr:hover { background: var(--surface-sunken); }
 .auth-visual ul { list-style: none; padding: 0; margin-top: 32px; display: flex; flex-direction: column; gap: 16px; position: relative; }
 .auth-visual ul li { display: flex; gap: 11px; align-items: flex-start; font-size: 0.9rem; }
 .auth-visual ul li svg { flex-shrink: 0; margin-top: 2px; }
+/* Same mockup card as the homepage hero (.public-console), but the
+   auth panel is a narrower stacked column, not a wide two-up hero --
+   drop the 3D tilt/float so it doesn't compete with the list above it. */
+.auth-visual-console { margin-top: 28px; max-width: 360px; transform: none; animation: none; position: relative; }
 .auth-form-side {
   display: flex;
   align-items: center;

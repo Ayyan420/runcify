@@ -62,14 +62,20 @@ const FEATURES = [
   { icon: ServerCog, title: "Server placement", text: "Start on one server, then place new projects onto regional app servers as you grow.", tint: "tint-info" },
 ];
 
-const STEPS = [
-  { title: "Create your account", text: "Sign up with email or Google. No server or DevOps knowledge required." },
-  { title: "Deploy a project", text: "Pick a stack — Odoo, Node.js, Django, FastAPI, Flask, or a plain Dockerfile." },
-  { title: "Connect GitHub", text: "Link an existing repo or generate a new one from a template, then choose which branch each environment tracks." },
-  { title: "Choose plan & region", text: "Pick CPU, RAM, storage and staging count, select a region, and start a 30-day trial or subscribe." },
-  { title: "Watch it deploy", text: "Production and staging provision automatically with live build and deploy logs." },
-  { title: "Manage it all", text: "Branches, monitoring, backups, a restricted shell, custom domains, and team roles — one dashboard." },
-];
+// Trial length is admin-configurable (branding.PlatformConfig.trial_days,
+// default 7) -- these two entries are functions of it rather than static
+// arrays so the marketing copy can't drift from the real value the way a
+// hardcoded "30-day" did before.
+function getSteps(trialDays: number) {
+  return [
+    { title: "Create your account", text: "Sign up with email or Google. No server or DevOps knowledge required." },
+    { title: "Deploy a project", text: "Pick a stack — Odoo, Node.js, Django, FastAPI, Flask, or a plain Dockerfile." },
+    { title: "Connect GitHub", text: "Link an existing repo or generate a new one from a template, then choose which branch each environment tracks." },
+    { title: "Choose plan & region", text: `Pick CPU, RAM, storage and staging count, select a region, and start a ${trialDays}-day trial or subscribe.` },
+    { title: "Watch it deploy", text: "Production and staging provision automatically with live build and deploy logs." },
+    { title: "Manage it all", text: "Branches, monitoring, backups, a restricted shell, custom domains, and team roles — one dashboard." },
+  ];
+}
 
 const HIGHLIGHTS = [
   {
@@ -116,16 +122,18 @@ function planSpecs(plan: Plan): string[] {
   ];
 }
 
-const FAQS = [
-  { q: "How long is the free trial?", a: "Every new project can start on a 30-day trial with full access to its plan. Add a subscription any time before the trial ends to keep it running uninterrupted." },
-  { q: "What happens when a trial or subscription lapses?", a: "Environments are stopped so nothing keeps running unbilled. Add a plan before expiry to avoid any interruption — your GitHub repository is always yours and is never touched." },
-  { q: "Which stacks and versions are supported?", a: "Odoo Community (17, 18, 19), Node.js, Django, FastAPI, Flask, and any project with a Dockerfile. New stacks and versions are added from the platform's admin configuration." },
-  { q: "What GitHub access do you need?", a: "We use a GitHub App, not a personal token. You choose exactly which repositories to install it on, and you can revoke access at any time from GitHub." },
-  { q: "Can I restore a backup to staging?", a: "Yes — download any backup from the dashboard, or use one-click staging refresh to rebuild staging from a recent production backup with secrets rotated automatically." },
-  { q: "Can I invite my team?", a: "Yes. Invite teammates by email to a specific project with an Owner, Admin, Developer, or Tester role — they only ever see the projects they're invited to." },
-  { q: "Do I get shell access?", a: "Yes, a restricted shell into the application environment itself — no sudo, no host access — with every command audit-logged." },
-  { q: "Can I use my own domain?", a: "Yes. Point a CNAME at your environment, we verify ownership and issue a TLS certificate automatically." },
-];
+function getFaqs(trialDays: number) {
+  return [
+    { q: "How long is the free trial?", a: `Every new project can start on a ${trialDays}-day trial with full access to its plan. Add a subscription any time before the trial ends to keep it running uninterrupted.` },
+    { q: "What happens when a trial or subscription lapses?", a: "Environments are stopped so nothing keeps running unbilled. Add a plan before expiry to avoid any interruption — your GitHub repository is always yours and is never touched." },
+    { q: "Which stacks and versions are supported?", a: "Odoo Community (17, 18, 19), Node.js, Django, FastAPI, Flask, and any project with a Dockerfile. New stacks and versions are added from the platform's admin configuration." },
+    { q: "What GitHub access do you need?", a: "We use a GitHub App, not a personal token. You choose exactly which repositories to install it on, and you can revoke access at any time from GitHub." },
+    { q: "Can I restore a backup to staging?", a: "Yes — download any backup from the dashboard, or use one-click staging refresh to rebuild staging from a recent production backup with secrets rotated automatically." },
+    { q: "Can I invite my team?", a: "Yes. Invite teammates by email to a specific project with an Owner, Admin, Developer, or Tester role — they only ever see the projects they're invited to." },
+    { q: "Do I get shell access?", a: "Yes, a restricted shell into the application environment itself — no sudo, no host access — with every command audit-logged." },
+    { q: "Can I use my own domain?", a: "Yes. Point a CNAME at your environment, we verify ownership and issue a TLS certificate automatically." },
+  ];
+}
 
 function StepCard({ index, title, text }: { index: number; title: string; text: string }) {
   return (
@@ -346,7 +354,7 @@ export function HomePage() {
             </div>
           </Reveal>
           <div className="steps" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
-            {STEPS.map((step, i) => (
+            {getSteps(brand.trial_days).map((step, i) => (
               <StepCard key={step.title} index={i} title={step.title} text={step.text} />
             ))}
           </div>
@@ -455,7 +463,7 @@ export function HomePage() {
             <div className="public-section-head">
               <div className="public-kicker" style={{ display: "inline-flex" }}><Building2 size={14} />Pricing</div>
               <h2>Real pricing, per project</h2>
-              <p>Every plan includes a 30-day trial. Extra staging environments, RAM, and storage are available as add-ons on any plan.</p>
+              <p>Every plan includes a {brand.trial_days}-day trial. Extra staging environments, RAM, and storage are available as add-ons on any plan.</p>
             </div>
           </Reveal>
           <Reveal className="pricing-toggle">
@@ -511,7 +519,7 @@ export function HomePage() {
               })}
             </div>
           )}
-          <p className="pricing-note">All plans include a 30-day trial. Add extra staging environments, RAM, or storage to any plan later.</p>
+          <p className="pricing-note">All plans include a {brand.trial_days}-day trial. Add extra staging environments, RAM, or storage to any plan later.</p>
         </section>
 
         <section id="faq" className="public-section alt">
@@ -522,7 +530,7 @@ export function HomePage() {
             </div>
           </Reveal>
           <Reveal className="faq-list">
-            {FAQS.map((f, i) => (
+            {getFaqs(brand.trial_days).map((f, i) => (
               <FaqItem key={f.q} q={f.q} a={f.a} open={openFaq === i} onToggle={() => setOpenFaq(openFaq === i ? -1 : i)} />
             ))}
           </Reveal>
@@ -531,7 +539,7 @@ export function HomePage() {
         <Reveal>
           <section className="cta-banner">
             <h2>Ready to deploy your first project?</h2>
-            <p>Start on a 30-day trial — no server setup, no Kubernetes, no manual SSL.</p>
+            <p>Start on a {brand.trial_days}-day trial — no server setup, no Kubernetes, no manual SSL.</p>
             <div className="public-cta">
               <Link to="/signup" className="btn btn-secondary">Deploy your first project</Link>
               <Link to="/login" className="btn" style={{ background: "rgba(255,255,255,0.16)", color: "white" }}>Open dashboard</Link>

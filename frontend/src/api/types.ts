@@ -26,6 +26,7 @@ export interface Brand {
   google_oauth_enabled: boolean;
   google_oauth_client_id: string;
   currency_code: string;
+  trial_days: number;
   seo_title: string;
   seo_description: string;
   seo_keywords: string;
