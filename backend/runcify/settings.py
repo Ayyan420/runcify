@@ -258,18 +258,24 @@ STRIPE_WEBHOOK_SECRET = config("STRIPE_WEBHOOK_SECRET", default="")
 
 # django-unfold: the Ops Panel's (Django Admin) theme. Purely cosmetic --
 # has no bearing on the customer-facing app, which never touches /admin/.
+# Forced to light mode with a warm emerald accent (was an unforced
+# light/dark/system switcher defaulting to a stark violet-on-black look
+# whenever the operator's OS preferred dark) -- a calmer, friendlier
+# admin surface, deliberately distinct from the customer app's own indigo
+# brand color so the two are never visually confused.
 UNFOLD = {
     "SITE_TITLE": "Runcify Ops",
     "SITE_HEADER": "Runcify Ops Panel",
     "SITE_SYMBOL": "rocket_launch",
     "SHOW_HISTORY": True,
     "SHOW_VIEW_ON_SITE": True,
+    "THEME": "light",
     "COLORS": {
         "primary": {
-            "50": "238 240 255", "100": "224 227 255", "200": "199 205 255",
-            "300": "163 172 255", "400": "129 140 248", "500": "99 102 241",
-            "600": "79 70 229", "700": "67 56 202", "800": "55 48 163",
-            "900": "49 46 129", "950": "30 27 75",
+            "50": "236 253 245", "100": "209 250 229", "200": "167 243 208",
+            "300": "110 231 183", "400": "52 211 153", "500": "16 185 129",
+            "600": "5 150 105", "700": "4 120 87", "800": "6 95 70",
+            "900": "6 78 59", "950": "2 44 34",
         },
     },
 }
