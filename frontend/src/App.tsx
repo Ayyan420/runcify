@@ -7,6 +7,7 @@ import { RequireAuth } from "./components/RequireAuth";
 import { SignupPage } from "./pages/SignupPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
+import { ImpersonatePage } from "./pages/ImpersonatePage";
 import { HomePage } from "./pages/HomePage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { CreateProjectPage } from "./pages/CreateProjectPage";
@@ -25,6 +26,7 @@ export default function App() {
                 <Route path="/signup" element={<SignupPage />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/impersonate/:code" element={<ImpersonatePage />} />
                 <Route path="/" element={<HomePage />} />
                 <Route path="/terms" element={<LegalPage kind="terms" />} />
                 <Route path="/privacy" element={<LegalPage kind="privacy" />} />

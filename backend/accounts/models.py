@@ -65,6 +65,8 @@ class SSHPublicKey(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        verbose_name = "SSH public key"
+        verbose_name_plural = "SSH public keys"
 
     def __str__(self):
         return f"{self.user_id}:{self.label}"

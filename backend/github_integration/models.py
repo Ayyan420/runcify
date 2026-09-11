@@ -19,6 +19,8 @@ class GitHubInstallationLink(models.Model):
 
     class Meta:
         unique_together = ("user", "installation_id")
+        verbose_name = "GitHub installation link"
+        verbose_name_plural = "GitHub installation links"
 
     def __str__(self):
         return f"{self.user_id}:{self.installation_id}"

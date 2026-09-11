@@ -1,0 +1,100 @@
+{% extends "admin/base.html" %}
+{% load i18n unfold %}
+
+{% block title %}{{ server.name }} monitor | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-6">
+
+    <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">
+        <a href="{% url 'admin:infrastructure_server_changelist' %}" class="text-primary-600 dark:text-primary-500">{% translate "Servers" %}</a>
+        &rsaquo; {{ server.name }}
+    </div>
+
+    {% component "unfold/components/card.html" with title=server.name %}
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-4 text-sm">
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Provider" %}</div>
+                <div class="font-medium">{{ server.get_provider_display }} / {{ server.region }}</div>
+            </div>
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Host" %}</div>
+                <div class="font-medium">{{ server.hostname_or_ip }}</div>
+            </div>
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Status" %}</div>
+                <div class="font-medium">{{ server.get_status_display }}</div>
+            </div>
+            <div>
+                <div class="text-font-subtle-light dark:text-font-subtle-dark">{% translate "Placement" %}</div>
+                <div class="font-medium">
+                    {% if server.is_dedicated %}Dedicated{% if server.dedicated_to_workspace %} &middot; {{ server.dedicated_to_workspace }}{% endif %}{% else %}Shared{% endif %}
+                </div>
+            </div>
+        </div>
+    {% endcomponent %}
+
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {% component "unfold/components/card.html" with icon="dns" %}
+            <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Capacity allocated" %}</div>
+            <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{{ capacity_pct }}%</div>
+            <div class="mt-1 text-xs text-font-subtle-light dark:text-font-subtle-dark">{{ allocated_ram_gb }} / {{ total_ram_gb }} GB allocated</div>
+        {% endcomponent %}
+
+        {% component "unfold/components/card.html" with icon="memory" %}
+            <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Free RAM" %}</div>
+            <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{{ free_ram_gb }} GB</div>
+        {% endcomponent %}
+
+        {% component "unfold/components/card.html" with icon="speed" %}
+            <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Live CPU (all environments)" %}</div>
+            <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{% if live_cpu_percent != None %}{{ live_cpu_percent }}%{% else %}&mdash;{% endif %}</div>
+        {% endcomponent %}
+
+        {% component "unfold/components/card.html" with icon="developer_board" %}
+            <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "Live RAM used (all environments)" %}</div>
+            <div class="mt-1 text-3xl font-semibold text-font-important-light dark:text-font-important-dark">{% if live_ram_used_gb != None %}{{ live_ram_used_gb }} GB{% else %}&mdash;{% endif %}</div>
+        {% endcomponent %}
+    </div>
+
+    {% if live_note %}
+        {% include "unfold/helpers/messages/warning.html" with message=live_note %}
+    {% endif %}
+
+    {% component "unfold/components/card.html" with title=_("Environments hosted on this server") %}
+        {% if environments %}
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr class="text-left text-font-subtle-light dark:text-font-subtle-dark">
+                            <th class="pb-2 pr-4">{% translate "Project" %}</th>
+                            <th class="pb-2 pr-4">{% translate "Kind" %}</th>
+                            <th class="pb-2 pr-4">{% translate "Status" %}</th>
+                            <th class="pb-2 pr-4">{% translate "Plan" %}</th>
+                            <th class="pb-2 pr-4">{% translate "Branch" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for environment in environments %}
+                            <tr class="border-t border-base-200 dark:border-base-800">
+                                <td class="py-2 pr-4">
+                                    <a href="{% url 'admin:projects_project_change' environment.project.pk %}" class="font-medium text-primary-600 dark:text-primary-500">
+                                        {{ environment.project.name }}
+                                    </a>
+                                </td>
+                                <td class="py-2 pr-4">{{ environment.get_kind_display }}</td>
+                                <td class="py-2 pr-4">{{ environment.get_status_display }}</td>
+                                <td class="py-2 pr-4">{{ environment.project.subscription.plan.name|default:"&mdash;" }}</td>
+                                <td class="py-2 pr-4">{{ environment.branch }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{% translate "No environments are currently scheduled on this server." %}</div>
+        {% endif %}
+    {% endcomponent %}
+
+</div>
+{% endblock %}

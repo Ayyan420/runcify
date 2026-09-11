@@ -1,6 +1,9 @@
 from django.contrib import admin
+from django.urls import path, reverse
+from django.utils.html import format_html
 
 from infrastructure.models import CloudProviderAccount, DeploymentRegion, IntegrationCredential, Server
+from infrastructure.views import ServerMonitorView
 
 
 @admin.register(Server)
@@ -8,6 +11,7 @@ class ServerAdmin(admin.ModelAdmin):
     list_display = [
         "name", "provider", "region", "status", "is_dedicated",
         "total_cpu", "total_ram_mb", "free_ram_display", "command_runner", "monthly_cost_cents",
+        "monitor_link",
     ]
     list_filter = ["provider", "status", "is_dedicated", "command_runner"]
     search_fields = ["name", "hostname_or_ip", "region"]
@@ -21,6 +25,20 @@ class ServerAdmin(admin.ModelAdmin):
     @admin.display(description="Free RAM (MB)")
     def free_ram_display(self, obj):
         return obj.free_ram_mb()
+
+    @admin.display(description="Monitor")
+    def monitor_link(self, obj):
+        url = reverse("admin:infrastructure_server_monitor", args=[obj.pk])
+        return format_html('<a class="button" href="{}">Monitor</a>', url)
+
+    def get_urls(self):
+        return [
+            path(
+                "<path:object_id>/monitor/",
+                self.admin_site.admin_view(ServerMonitorView.as_view(model_admin=self)),
+                name="infrastructure_server_monitor",
+            ),
+        ] + super().get_urls()
 
 
 @admin.register(CloudProviderAccount)

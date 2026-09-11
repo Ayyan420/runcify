@@ -14,6 +14,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.impersonation import consume_impersonation_code
 from accounts.models import SSHPublicKey, User
 from accounts.serializers import ChangePasswordSerializer, SSHPublicKeySerializer, SignupSerializer
 from audit.models import record
@@ -285,6 +286,44 @@ class EmailOTPVerifyView(APIView):
         else:
             record("user.email_otp_login", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
 
+        refresh = RefreshToken.for_user(user)
+        return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
+
+
+class ImpersonationExchangeView(APIView):
+    """
+    POST /auth/impersonate/exchange/ with {code} -- the second half of the
+    Ops Panel's "Login as this user" action (accounts/admin.py's
+    ImpersonateStartView mints the code and redirects the operator's
+    browser here via the frontend's /impersonate/:code route). Public
+    (AllowAny) by necessity -- the browser making this call is not
+    authenticated as anyone yet -- but the code itself is single-use,
+    60-second-lived, and only ever handed out to an already-verified
+    superuser by ImpersonateStartView, so possessing a valid code IS the
+    authorization.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        code = (request.data.get("code") or "").strip()
+        if not code:
+            return Response({"error": {"code": "code_required", "message": "Code is required."}}, status=400)
+
+        user_id = consume_impersonation_code(code)
+        if not user_id:
+            return Response(
+                {"error": {"code": "invalid_code", "message": "This impersonation link has expired or was already used."}},
+                status=400,
+            )
+
+        try:
+            user = User.objects.get(pk=user_id, is_active=True)
+        except (User.DoesNotExist, ValueError, DjangoValidationError):
+            return Response({"error": {"code": "invalid_code", "message": "This impersonation link is no longer valid."}}, status=400)
+
+        record("user.impersonation_exchanged", user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
         refresh = RefreshToken.for_user(user)
         return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
 

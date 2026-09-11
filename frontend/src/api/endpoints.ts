@@ -45,6 +45,16 @@ export const auth = {
     return data;
   },
 
+  impersonateExchange: async (code: string) => {
+    const data = await apiFetch<{ access: string; refresh: string }>(
+      "/auth/impersonate/exchange/",
+      { method: "POST", body: JSON.stringify({ code }) },
+      { auth: false }
+    );
+    setTokens(data.access, data.refresh);
+    return data;
+  },
+
   google: async (credential: string) => {
     const data = await apiFetch<{ access: string; refresh: string }>(
       "/auth/google/",
