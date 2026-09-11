@@ -281,7 +281,7 @@ export function HomePage() {
             {brand.logo_url ? <img src={brand.logo_url} alt="" /> : <Rocket size={22} />}
             {brand.product_name}
           </Link>
-          <nav style={{ display: "flex", gap: 22, alignItems: "center" }} className="public-nav-links">
+          <nav className="public-nav-links">
             <a href="#how-it-works" className="faint" style={{ fontWeight: 600 }}>How it works</a>
             <a href="#pricing" className="faint" style={{ fontWeight: 600 }}>Pricing</a>
             <a href="#faq" className="faint" style={{ fontWeight: 600 }}>FAQ</a>

@@ -1059,11 +1059,18 @@ tbody tr:hover { background: var(--surface-sunken); }
   display: flex;
   flex-direction: column;
   justify-content: center;
+  align-items: center;
   padding: 60px 68px;
   background: linear-gradient(160deg, var(--brand-dark), var(--brand) 120%);
   color: white;
   overflow: hidden;
 }
+/* .auth-visual centers its children as a group (not each one
+   independently) so the heading/list/console block reads as one
+   left-aligned column parked in the middle of the panel, instead of
+   pinned to the left edge with a dead gap on the right on wide screens
+   -- confirmed empty on anything wider than ~900px. */
+.auth-visual > * { width: 100%; max-width: 400px; }
 .auth-visual::before {
   content: "";
   position: absolute;
@@ -1176,6 +1183,7 @@ tbody tr:hover { background: var(--surface-sunken); }
 .public-brand:hover { text-decoration: none; }
 .public-brand img { width: 24px; height: 24px; border-radius: 6px; }
 .public-actions { display: flex; gap: 8px; align-items: center; }
+.public-nav-links { display: flex; gap: 22px; align-items: center; }
 .public-nav-burger {
   display: none;
   background: none;
