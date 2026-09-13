@@ -10,15 +10,17 @@ const FALLBACK_BRAND: Brand = {
   logo_url: "",
   favicon_url: "",
   primary_color: "#4F46E5",
-  support_email: "",
-  default_environment_domain: "",
+  support_email: "support@runcify.com",
+  default_environment_domain: "apps.runcify.com",
   google_oauth_enabled: false,
   google_oauth_client_id: "",
   currency_code: "USD",
   trial_days: 7,
-  seo_title: "",
-  seo_description: "",
-  seo_keywords: "",
+  seo_title: "Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker",
+  seo_description:
+    "Deploy Odoo, Node.js, Django, FastAPI, and Docker apps with git-push simplicity. Isolated production & staging environments, automated grandfather-father-son backups with one-click staging refresh, real-time metrics, and restricted SSH access.",
+  seo_keywords:
+    "odoo hosting, odoo sh alternative, nodejs paas, django cloud deployment, fastapi hosting, docker paas, git push deploy, automated staging refresh",
   seo_og_image_url: "",
   social_links: [],
   team_members: [],
@@ -37,6 +39,57 @@ function setMetaTag(attr: "name" | "property", key: string, content: string) {
   tag.setAttribute("content", content);
 }
 
+function updateStructuredData(brand: Brand) {
+  const scriptTag = document.getElementById("structured-data");
+  if (!scriptTag) return;
+  try {
+    const data = {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "SoftwareApplication",
+          "name": brand.product_name,
+          "applicationCategory": "DeveloperApplication",
+          "operatingSystem": "Linux, Cloud",
+          "description":
+            brand.seo_description ||
+            `High-performance developer Platform-as-a-Service for Odoo, Node.js, Django, FastAPI, and Docker deployments with isolated production/staging environments, git-push deploys, and automated backups.`,
+          "offers": {
+            "@type": "AggregateOffer",
+            "priceCurrency": brand.currency_code || "USD",
+            "lowPrice": "0",
+            "offerCount": "3",
+          },
+          "featureList": [
+            "Git-push zero downtime deployments",
+            "Multi-stack support for Odoo, Node.js, Django, FastAPI, Flask, Dockerfile",
+            "Isolated branch-based environments (Production, Staging, Dev Previews)",
+            "Automated Grandfather-Father-Son backups with protected restore",
+            "1-click Staging Refresh with outbound email/webhook neutralization",
+            "Real-time CPU, RAM, Disk, and Request telemetry",
+            "Restricted non-root audited SSH access",
+            "Automated TLS/SSL certificates and custom domains",
+          ],
+        },
+        {
+          "@type": "Organization",
+          "name": brand.product_name,
+          "url": typeof window !== "undefined" ? window.location.origin : "/",
+          "logo": brand.logo_url || (typeof window !== "undefined" ? `${window.location.origin}/favicon.svg` : "/favicon.svg"),
+          "contactPoint": {
+            "@type": "ContactPoint",
+            "contactType": "technical support",
+            "email": brand.support_email || "support@runcify.com",
+          },
+        },
+      ],
+    };
+    scriptTag.textContent = JSON.stringify(data, null, 2);
+  } catch {
+    // Ignore structured data update errors
+  }
+}
+
 const BrandingContext = createContext<Brand>(FALLBACK_BRAND);
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
@@ -45,7 +98,9 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     branding
       .get()
-      .then(setBrand)
+      .then((data) => {
+        setBrand(data);
+      })
       .catch(() => {
         // Keep the fallback -- docs/dev/11-branding-and-white-label.md:
         // "the app shouldn't fail to render just because this one call failed."
@@ -77,12 +132,26 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
       }
       link.href = brand.favicon_url;
     }
-    document.title = brand.seo_title || brand.product_name;
-    setMetaTag("name", "description", brand.seo_description);
-    setMetaTag("name", "keywords", brand.seo_keywords);
-    setMetaTag("property", "og:title", brand.seo_title || brand.product_name);
-    setMetaTag("property", "og:description", brand.seo_description);
-    if (brand.seo_og_image_url) setMetaTag("property", "og:image", brand.seo_og_image_url);
+
+    const dynamicTitle = brand.seo_title || `${brand.product_name} — Cloud Platform for Odoo, Node & Python`;
+    document.title = dynamicTitle;
+
+    setMetaTag("name", "title", dynamicTitle);
+    setMetaTag("name", "description", brand.seo_description || FALLBACK_BRAND.seo_description);
+    setMetaTag("name", "keywords", brand.seo_keywords || FALLBACK_BRAND.seo_keywords);
+    setMetaTag("property", "og:site_name", brand.product_name);
+    setMetaTag("property", "og:title", dynamicTitle);
+    setMetaTag("property", "og:description", brand.seo_description || FALLBACK_BRAND.seo_description);
+    if (brand.seo_og_image_url || brand.logo_url) {
+      setMetaTag("property", "og:image", brand.seo_og_image_url || brand.logo_url);
+    }
+    setMetaTag("name", "twitter:title", dynamicTitle);
+    setMetaTag("name", "twitter:description", brand.seo_description || FALLBACK_BRAND.seo_description);
+    if (brand.seo_og_image_url || brand.logo_url) {
+      setMetaTag("name", "twitter:image", brand.seo_og_image_url || brand.logo_url);
+    }
+
+    updateStructuredData(brand);
   }, [brand]);
 
   return <BrandingContext.Provider value={brand}>{children}</BrandingContext.Provider>;

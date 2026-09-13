@@ -1,5 +1,5 @@
-import { ArrowLeft, Archive, GitBranch, KeyRound, Rocket, Terminal } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { ArrowLeft, CheckCircle2, KeyRound, Rocket } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { auth } from "../api/endpoints";
 import { ApiError } from "../api/client";
@@ -18,6 +18,10 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -88,46 +92,72 @@ export function LoginPage() {
   return (
     <div className="auth-shell">
       <div className="auth-visual">
-        <div className="auth-visual-brand">
-          {brand.logo_url ? <img src={brand.logo_url} alt="" /> : <Rocket size={22} />}
-          {brand.product_name}
+        <div className="auth-visual-top">
+          <Link to="/" className="auth-back-link">
+            <ArrowLeft size={14} />
+            Back to home
+          </Link>
+          <Link to="/" className="auth-visual-brand">
+            {brand.logo_url ? <img src={brand.logo_url} alt="" /> : <Rocket size={20} />}
+            <span>{brand.product_name}</span>
+          </Link>
         </div>
-        <h2>Welcome back to your projects.</h2>
-        <p className="auth-visual-sub">
-          Production, staging, and development environments — logs, monitoring, backups, and a
-          restricted shell, all in one place.
-        </p>
-        <ul>
-          <li><GitBranch size={17} />Branch-based environments for every project</li>
-          <li><Archive size={17} />Automated backups with one-click staging refresh</li>
-          <li><Terminal size={17} />A restricted shell, no sudo required</li>
-        </ul>
-        <div className="public-console auth-visual-console" aria-label="Platform preview">
-          <div className="console-top">
-            <span />
-            <span />
-            <span />
+
+        <div className="auth-visual-content">
+          <div className="hero-kicker-pill" style={{ marginBottom: 18 }}>
+            <span className="kicker-pulse-dot" />
+            <span className="kicker-text">
+              <strong>{brand.product_name}</strong> • High-Performance Developer PaaS
+            </span>
           </div>
-          <div className="console-line success" style={{ animationDelay: "0.1s" }}>production main running</div>
-          <div className="console-line" style={{ animationDelay: "0.35s" }}>staging synced 12m ago</div>
-          <div className="console-line success" style={{ animationDelay: "0.6s" }}>backup completed overnight</div>
-          <div className="console-line" style={{ animationDelay: "0.85s" }}>shell session ready</div>
+          <h2>From push to production in minutes.</h2>
+          <p className="auth-visual-sub">
+            Connect your GitHub repo — {brand.product_name} auto-detects your stack, builds dependencies, runs migrations, and provisions production + staging with SSL. {brand.trial_days}-day free trial on every plan.
+          </p>
+          <ul className="auth-feature-list">
+            <li><CheckCircle2 size={16} /> Supports Odoo, Node.js, Django, FastAPI, Flask &amp; Docker</li>
+            <li><CheckCircle2 size={16} /> GitHub App — no SSH keys or personal tokens needed</li>
+            <li><CheckCircle2 size={16} /> Production + staging + SSL, live in one push</li>
+          </ul>
+          <div className="public-console auth-visual-console" aria-label="Platform preview">
+            <div className="console-top">
+              <span />
+              <span />
+              <span />
+            </div>
+            <div className="console-line">repository connected</div>
+            <div className="console-line success">production provisioned</div>
+            <div className="console-line">staging environment ready</div>
+            <div className="console-line success">ssl certificate issued</div>
+          </div>
+          <div className="auth-visual-stacks">
+            <span>Supported Runtimes:</span>
+            <div className="auth-stack-tags">
+              <span className="auth-tag">Odoo 17·18·19</span>
+              <span className="auth-tag">Node.js · Any npm App</span>
+              <span className="auth-tag">Python Django/FastAPI</span>
+              <span className="auth-tag">Flask</span>
+              <span className="auth-tag">Dockerfile</span>
+            </div>
+          </div>
         </div>
       </div>
       <div className="auth-form-side">
-      <div className="auth-card">
-        <Link to="/" className="auth-back-link">
-          <ArrowLeft size={14} />
-          Back to home
-        </Link>
-        <div className="auth-brand">
-          {brand.logo_url ? (
-            <img src={brand.logo_url} alt="" height={26} />
-          ) : (
-            <Rocket size={22} color="var(--brand)" />
-          )}
-          {brand.product_name}
-        </div>
+        <div className="auth-card">
+          <div className="auth-form-top-bar mobile-only">
+            <Link to="/" className="auth-brand flex-link">
+              {brand.logo_url ? (
+                <img src={brand.logo_url} alt="" height={26} />
+              ) : (
+                <Rocket size={22} color="var(--brand)" />
+              )}
+              <span style={{ fontWeight: 800 }}>{brand.product_name}</span>
+            </Link>
+            <Link to="/" className="auth-back-link">
+              <ArrowLeft size={14} />
+              Back to home
+            </Link>
+          </div>
 
         <div className="card card-pad">
           {mode === "forgot" ? (

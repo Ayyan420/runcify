@@ -4,10 +4,12 @@ export function Reveal({
   children,
   delay = 0,
   className = "",
+  id,
 }: {
   children: ReactNode;
   delay?: number;
   className?: string;
+  id?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -31,6 +33,7 @@ export function Reveal({
   return (
     <div
       ref={ref}
+      id={id}
       className={`reveal ${visible ? "in-view" : ""} ${className}`}
       style={{ transitionDelay: visible ? `${delay}ms` : "0ms" }}
     >
