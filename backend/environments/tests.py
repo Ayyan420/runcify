@@ -17,6 +17,97 @@ from projects.models import Project
 from workspaces.models import Workspace
 
 
+class GoogleDriveBackupStorageTests(TestCase):
+    """
+    environments/backup_storage.py's GoogleDriveBackupStorage: previously
+    selecting "google_drive" as the backup target raised a hardcoded
+    "not built yet" error (BackupStorageError) regardless of credentials --
+    now it's a real integration against a Google Cloud Console OAuth app's
+    refresh_token, mirroring S3BackupStorage's shape (save/read/
+    download_url/delete/save_platform).
+    """
+
+    def _storage(self):
+        from environments.backup_storage import GoogleDriveBackupStorage
+
+        return GoogleDriveBackupStorage(
+            {"client_id": "cid", "client_secret": "csecret", "refresh_token": "rtoken", "folder_id": "folder123"}
+        )
+
+    def test_missing_credentials_raises_a_clear_error(self):
+        from environments.backup_storage import BackupStorageError, GoogleDriveBackupStorage
+
+        with self.assertRaises(BackupStorageError):
+            GoogleDriveBackupStorage({})
+
+    @patch("environments.backup_storage.requests.post")
+    def test_save_uploads_via_multipart_and_returns_the_drive_file_id(self, mock_post):
+        mock_post.side_effect = [
+            Mock(status_code=200, json=lambda: {"access_token": "atoken"}),
+            Mock(status_code=200, json=lambda: {"id": "drive-file-1"}),
+        ]
+        env = Mock(project_id="proj-1", id="env-1")
+        storage = self._storage()
+
+        storage_key, size = storage.save(env, b"backup-bytes")
+
+        self.assertEqual(storage_key, "drive-file-1")
+        self.assertEqual(size, len(b"backup-bytes"))
+        upload_call = mock_post.call_args_list[1]
+        self.assertEqual(upload_call.kwargs["params"]["uploadType"], "multipart")
+        self.assertIn(b"backup-bytes", upload_call.kwargs["data"])
+
+    @patch("environments.backup_storage.requests.get")
+    @patch("environments.backup_storage.requests.post")
+    def test_read_downloads_via_alt_media(self, mock_post, mock_get):
+        mock_post.return_value = Mock(status_code=200, json=lambda: {"access_token": "atoken"})
+        mock_get.return_value = Mock(status_code=200, content=b"the-bytes")
+        storage = self._storage()
+
+        data = storage.read("drive-file-1")
+
+        self.assertEqual(data, b"the-bytes")
+        self.assertEqual(mock_get.call_args.kwargs["params"], {"alt": "media"})
+
+    @patch("environments.backup_storage.requests.get")
+    @patch("environments.backup_storage.requests.post")
+    def test_read_raises_on_missing_file(self, mock_post, mock_get):
+        from environments.backup_storage import BackupStorageError
+
+        mock_post.return_value = Mock(status_code=200, json=lambda: {"access_token": "atoken"})
+        mock_get.return_value = Mock(status_code=404, text="not found")
+        storage = self._storage()
+
+        with self.assertRaises(BackupStorageError):
+            storage.read("gone")
+
+    def test_download_url_is_none_no_presigned_concept(self):
+        self.assertIsNone(self._storage().download_url("drive-file-1"))
+
+    @patch("environments.backup_storage.requests.delete")
+    @patch("environments.backup_storage.requests.post")
+    def test_delete_calls_the_drive_api(self, mock_post, mock_delete):
+        mock_post.return_value = Mock(status_code=200, json=lambda: {"access_token": "atoken"})
+        mock_delete.return_value = Mock(status_code=200)
+        self._storage().delete("drive-file-1")
+
+        mock_delete.assert_called_once()
+        self.assertIn("drive-file-1", mock_delete.call_args.args[0])
+
+
+class BackupTargetSelectionTests(TestCase):
+    def test_google_drive_target_no_longer_hardcoded_unavailable(self):
+        from environments.backup_storage import BackupStorageError, get_backup_storage
+
+        platform = Mock(backup_target="google_drive")
+        # Real credentials aren't configured in this test -- the error
+        # must now be about missing credentials, not "isn't built yet".
+        with self.assertRaises(BackupStorageError) as ctx:
+            get_backup_storage(platform)
+        self.assertIn("missing credential", str(ctx.exception))
+        self.assertNotIn("isn't built yet", str(ctx.exception))
+
+
 class DatabaseBackupEnvelopeTests(TestCase):
     def test_none_database_backup_round_trips_without_external_tools(self):
         payload = dump_database("none", "")

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 
 from django.conf import settings
@@ -583,11 +584,15 @@ class BackupDownloadView(APIView):
             platform = PlatformConfig.objects.first()
             storage = get_backup_storage(platform)
             url = storage.download_url(backup.storage_key)
+            if url:
+                return Response({"download_url": url})
+            # Some backends (Google Drive) have no S3-style presigned-URL
+            # concept for a private file -- stream the bytes back directly
+            # instead of a redirect, same as the local-directory path above.
+            data = storage.read(backup.storage_key)
         except BackupStorageError as exc:
             return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
-        if not url:
-            return Response({"error": {"code": "backup_file_not_available", "message": "This backup's storage key no longer resolves to a file."}}, status=404)
-        return Response({"download_url": url})
+        return FileResponse(BytesIO(data), as_attachment=True, filename=f"{backup.id}.dump")
 
 
 def _execute_backup_restore(backup, target):

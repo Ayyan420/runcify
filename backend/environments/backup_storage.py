@@ -7,10 +7,17 @@ is the one seam for engine calls.
 """
 
 import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import requests
+
 from infrastructure.models import IntegrationCredential
+
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
+GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 
 
 class BackupStorageError(Exception):
@@ -126,6 +133,113 @@ class S3BackupStorage:
         return key, len(data)
 
 
+class GoogleDriveBackupStorage:
+    """
+    Backup files stored in a Google Drive folder via a real OAuth app
+    (Google Cloud Console "Web application" client) authorized once for
+    offline access -- credentials come from the operator's `google_drive`
+    IntegrationCredential rows (client_id, client_secret, refresh_token,
+    and optionally folder_id to scope uploads into one Drive folder
+    instead of "My Drive"'s root). Get a refresh_token by running
+    `manage.py google_drive_authorize` once and pasting its output here.
+
+    Drive has no S3-style presigned-URL concept for a private file, so
+    download_url() returns None and BackupDownloadView falls back to
+    streaming bytes through read() instead of redirecting the client.
+    """
+
+    def __init__(self, credentials: dict):
+        missing = [k for k in ("client_id", "client_secret", "refresh_token") if not credentials.get(k)]
+        if missing:
+            raise BackupStorageError(
+                f"Google Drive backup target is selected but missing credential(s): {', '.join(missing)}. "
+                "Run `manage.py google_drive_authorize` once and add the results under "
+                "Infrastructure > Integration credentials (service=Google Drive)."
+            )
+        self.client_id = credentials["client_id"]
+        self.client_secret = credentials["client_secret"]
+        self.refresh_token = credentials["refresh_token"]
+        self.folder_id = credentials.get("folder_id") or None
+
+    def _access_token(self) -> str:
+        res = requests.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "refresh_token": self.refresh_token,
+                "grant_type": "refresh_token",
+            },
+            timeout=15,
+        )
+        if res.status_code >= 400:
+            raise BackupStorageError(f"Google Drive token refresh failed: {res.text[:300]}")
+        token = res.json().get("access_token")
+        if not token:
+            raise BackupStorageError("Google Drive token refresh response had no access_token.")
+        return token
+
+    def _upload(self, name: str, data: bytes) -> str:
+        metadata = {"name": name}
+        if self.folder_id:
+            metadata["parents"] = [self.folder_id]
+        boundary = "runcify-backup-boundary"
+        body = (
+            f"--{boundary}\r\n"
+            f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{json.dumps(metadata)}\r\n"
+            f"--{boundary}\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n"
+        ).encode() + data + f"\r\n--{boundary}--".encode()
+        res = requests.post(
+            GOOGLE_DRIVE_UPLOAD_URL,
+            params={"uploadType": "multipart", "fields": "id"},
+            headers={
+                "Authorization": f"Bearer {self._access_token()}",
+                "Content-Type": f"multipart/related; boundary={boundary}",
+            },
+            data=body,
+            timeout=60,
+        )
+        if res.status_code >= 400:
+            raise BackupStorageError(f"Google Drive upload failed: {res.text[:300]}")
+        file_id = res.json().get("id")
+        if not file_id:
+            raise BackupStorageError("Google Drive upload response had no file id.")
+        return file_id
+
+    def save(self, environment, data: bytes) -> tuple[str, int]:
+        return self._upload(Path(_object_key(environment)).name, data), len(data)
+
+    def read(self, storage_key: str) -> bytes:
+        res = requests.get(
+            f"{GOOGLE_DRIVE_FILES_URL}/{storage_key}",
+            params={"alt": "media"},
+            headers={"Authorization": f"Bearer {self._access_token()}"},
+            timeout=60,
+        )
+        if res.status_code == 404:
+            raise BackupStorageError(f"Backup file '{storage_key}' no longer exists in Google Drive.")
+        if res.status_code >= 400:
+            raise BackupStorageError(f"Could not read backup '{storage_key}' from Google Drive: {res.text[:300]}")
+        return res.content
+
+    def download_url(self, storage_key: str) -> str | None:
+        return None
+
+    def delete(self, storage_key: str) -> None:
+        res = requests.delete(
+            f"{GOOGLE_DRIVE_FILES_URL}/{storage_key}",
+            headers={"Authorization": f"Bearer {self._access_token()}"},
+            timeout=15,
+        )
+        if res.status_code >= 400 and res.status_code != 404:
+            raise BackupStorageError(f"Could not delete backup '{storage_key}' from Google Drive: {res.text[:300]}")
+
+    def save_platform(self, data: bytes) -> tuple[str, int]:
+        return self._upload(Path(_platform_object_key()).name, data), len(data)
+
+
 def get_backup_storage(platform):
     """
     Returns the storage backend for `platform.backup_target`, or raises
@@ -138,10 +252,7 @@ def get_backup_storage(platform):
     if target == "s3":
         return S3BackupStorage(_credentials("s3"))
     if target == "google_drive":
-        raise BackupStorageError(
-            "Google Drive is selected as the backup target but that integration isn't built yet -- "
-            "switch to S3-compatible storage or a local directory in Platform configuration."
-        )
+        return GoogleDriveBackupStorage(_credentials("google_drive"))
     raise BackupStorageError(f"Unknown backup target '{target}'.")
 
 
