@@ -35,6 +35,30 @@ def _recompute_extra_staging(project):
         subscription.save(update_fields=["extra_staging_count"])
 
 
+def _find_installation(payload):
+    """
+    Real bug found by a live signature-valid webhook test this session:
+    every call site here used to do a bare
+    GitHubInstallation.objects.filter(repo_full_name=...).first(), with no
+    way to tell two Runcify projects apart if they'd ever pointed at the
+    same repo_full_name (this test data alone had 15+ projects sharing one
+    real test repo) -- and no exclusion of soft-deleted projects at all,
+    so a live push actually matched a *deleted* project's installation
+    row first and got silently ignored instead of reaching the real,
+    live project. A real GitHub App webhook payload always carries the
+    installation that actually delivered it (payload["installation"]["id"]),
+    which is the authoritative disambiguator -- repo_full_name alone
+    never was.
+    """
+    repo_full_name = payload.get("repository", {}).get("full_name")
+    installation_id = str((payload.get("installation") or {}).get("id") or "").strip()
+
+    qs = GitHubInstallation.objects.filter(repo_full_name=repo_full_name, project__deleted_at__isnull=True)
+    if installation_id:
+        qs = qs.filter(installation_id=installation_id)
+    return qs.select_related("project__workspace", "project__subscription__plan").first()
+
+
 def _verify_signature(request) -> bool:
     if not settings.GITHUB_APP_WEBHOOK_SECRET:
         return settings.DEBUG  # allow through only in local dev with no secret configured
@@ -63,14 +87,13 @@ class GitHubWebhookView(APIView):
             return Response({"ignored": event}, status=status.HTTP_200_OK)
 
         payload = request.data
-        repo_full_name = payload.get("repository", {}).get("full_name")
         ref = payload.get("ref", "")  # "refs/heads/<branch>"
         branch = ref.rsplit("/", 1)[-1]
         commit_sha = payload.get("after")
         if commit_sha == "0" * 40 or payload.get("deleted"):
-            return self._delete_branch_environment(repo_full_name, branch)
+            return self._delete_branch_environment(payload, branch)
 
-        installation = GitHubInstallation.objects.filter(repo_full_name=repo_full_name).first()
+        installation = _find_installation(payload)
         if not installation:
             return Response({"ignored": "no matching installation"}, status=200)
 
@@ -98,9 +121,8 @@ class GitHubWebhookView(APIView):
     def _handle_create(self, payload):
         if payload.get("ref_type") != "branch":
             return Response({"ignored": "non-branch create"}, status=200)
-        repo_full_name = payload.get("repository", {}).get("full_name")
         branch = payload.get("ref")
-        installation = GitHubInstallation.objects.filter(repo_full_name=repo_full_name).select_related("project__workspace", "project__subscription__plan").first()
+        installation = _find_installation(payload)
         if not installation:
             return Response({"ignored": "no matching installation"}, status=200)
         project = installation.project
@@ -139,10 +161,10 @@ class GitHubWebhookView(APIView):
     def _handle_delete(self, payload):
         if payload.get("ref_type") != "branch":
             return Response({"ignored": "non-branch delete"}, status=200)
-        return self._delete_branch_environment(payload.get("repository", {}).get("full_name"), payload.get("ref"))
+        return self._delete_branch_environment(payload, payload.get("ref"))
 
-    def _delete_branch_environment(self, repo_full_name, branch):
-        installation = GitHubInstallation.objects.filter(repo_full_name=repo_full_name).first()
+    def _delete_branch_environment(self, payload, branch):
+        installation = _find_installation(payload)
         if not installation:
             return Response({"ignored": "no matching installation"}, status=200)
         env = Environment.objects.filter(project=installation.project, branch=branch).first()

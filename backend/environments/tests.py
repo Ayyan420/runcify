@@ -1241,6 +1241,51 @@ class RestoreToProductionOTPTests(_ProjectFixtureTestCase):
         self.assertEqual(res.status_code, 403)
 
 
+class RestoreConcurrencyLockTests(_ProjectFixtureTestCase):
+    """
+    _execute_backup_restore() (shared by restore-to-staging and
+    restore-to-production) was the only real deploy path in the codebase
+    that never used environment_deploy_lock() -- every Celery-task-driven
+    deploy (run_deployment, run_odoo_deployment, the dedicated-server
+    migration tasks) already did. A live test sending two overlapping
+    restore requests for the same environment hit a genuine Coolify-side
+    conflict from both racing engine.deploy() at once; this is the
+    regression test for the fix.
+    """
+
+    def setUp(self):
+        super().setUp()
+        res = self.client.post(f"/api/environments/{self.production.id}/backups/", "{}", content_type="application/json")
+        assert res.status_code == 201, res.data
+        self.backup_id = res.data["id"]
+
+    def test_restore_to_staging_is_rejected_while_the_target_is_already_locked(self):
+        from deployment_engine.locks import environment_deploy_lock
+
+        with environment_deploy_lock(self.staging.id):
+            res = self.client.post(
+                f"/api/environments/backups/{self.backup_id}/restore-to-staging/",
+                {"target_environment_id": str(self.staging.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "environment_locked")
+        # The other in-progress operation's status must not be stomped on.
+        self.staging.refresh_from_db()
+        self.assertNotEqual(self.staging.status, "failed")
+
+    def test_restore_to_staging_succeeds_once_unlocked(self):
+        res = self.client.post(
+            f"/api/environments/backups/{self.backup_id}/restore-to-staging/",
+            {"target_environment_id": str(self.staging.id)},
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.json()["restored"])
+
+
 class BranchMergeStrategyTests(_ProjectFixtureTestCase):
     def test_rebase_strategy_is_accepted_but_requires_real_github(self):
         # This fixture's installation_id is "manual-test" (no real GitHub

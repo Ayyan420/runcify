@@ -14,6 +14,7 @@ from branding.email_delivery import send_platform_email
 from branding.models import BrandConfig, PlatformConfig
 from core.otp import generate_otp, verify_otp
 from deployment_engine.adapter import get_engine
+from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment, Domain, Environment
@@ -603,36 +604,46 @@ def _execute_backup_restore(backup, target):
     engine.restore_data()), not a stub. Raises BackupStorageError,
     NotImplementedError, or RuntimeError on failure -- callers translate
     those into a Response and reset target.status themselves.
+
+    Wrapped in the same environment_deploy_lock() every Celery-task-driven
+    deploy path already uses (run_deployment, run_odoo_deployment, the
+    dedicated-server migration tasks) -- this one, called synchronously
+    from the request itself, was the only real deploy path in the codebase
+    that skipped it. A live test that sent two overlapping restore
+    requests for the same environment hit a genuine Coolify-side conflict
+    from both racing engine.deploy() at once; this makes the second one
+    fail fast and cleanly (EnvironmentLocked) instead.
     """
-    target.status = "provisioning"
-    target.save(update_fields=["status"])
-    engine = get_engine()
-    latest_deployment = backup.environment.deployments.filter(status="succeeded").order_by("-created_at").first()
-    if latest_deployment:
-        commit_sha = latest_deployment.git_commit_sha
-    else:
-        # No successful deployment on record for the source environment
-        # (a backup taken before any deploy ever succeeded, or a fixture
-        # gap) -- same all-zero-placeholder bug already fixed for the
-        # Redeploy button and first-deploy-at-project-creation: a real
-        # deployment engine does a real git fetch of the given sha and
-        # 128s ("not our ref") on "0"*40. Resolve the real branch HEAD
-        # instead, same as those two call sites.
-        commit_sha = "0" * 40
-        gh = getattr(target.project, "github_installation", None)
-        if gh and not gh.installation_id.startswith("manual-"):
-            try:
-                commit_sha = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=target.branch)["sha"]
-            except GitHubIntegrationError:
-                pass
-    handle = engine.deploy(target, commit_sha)
-    if backup.storage_key:
-        platform = PlatformConfig.objects.first()
-        storage = get_backup_storage(platform)
-        engine.restore_data(target, storage.read(backup.storage_key))
-    target.status = "running"
-    target.container_ref = handle.container_ref
-    target.save(update_fields=["status", "container_ref"])
+    with environment_deploy_lock(target.id):
+        target.status = "provisioning"
+        target.save(update_fields=["status"])
+        engine = get_engine()
+        latest_deployment = backup.environment.deployments.filter(status="succeeded").order_by("-created_at").first()
+        if latest_deployment:
+            commit_sha = latest_deployment.git_commit_sha
+        else:
+            # No successful deployment on record for the source environment
+            # (a backup taken before any deploy ever succeeded, or a fixture
+            # gap) -- same all-zero-placeholder bug already fixed for the
+            # Redeploy button and first-deploy-at-project-creation: a real
+            # deployment engine does a real git fetch of the given sha and
+            # 128s ("not our ref") on "0"*40. Resolve the real branch HEAD
+            # instead, same as those two call sites.
+            commit_sha = "0" * 40
+            gh = getattr(target.project, "github_installation", None)
+            if gh and not gh.installation_id.startswith("manual-"):
+                try:
+                    commit_sha = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=target.branch)["sha"]
+                except GitHubIntegrationError:
+                    pass
+        handle = engine.deploy(target, commit_sha)
+        if backup.storage_key:
+            platform = PlatformConfig.objects.first()
+            storage = get_backup_storage(platform)
+            engine.restore_data(target, storage.read(backup.storage_key))
+        target.status = "running"
+        target.container_ref = handle.container_ref
+        target.save(update_fields=["status", "container_ref"])
 
 
 class BackupRestoreToStagingView(APIView):
@@ -658,6 +669,14 @@ class BackupRestoreToStagingView(APIView):
             return _subscription_locked_response()
         try:
             _execute_backup_restore(backup, target)
+        except EnvironmentLocked:
+            # Another deploy/restore is already in progress on this exact
+            # environment -- its own in-progress status is real and must
+            # not be stomped on here, unlike the other except clauses below.
+            return Response(
+                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
+                status=409,
+            )
         except BackupStorageError as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
@@ -756,6 +775,14 @@ class BackupRestoreToProductionConfirmView(APIView):
 
         try:
             _execute_backup_restore(backup, target)
+        except EnvironmentLocked:
+            # Another deploy/restore is already in progress on this exact
+            # environment -- its own in-progress status is real and must
+            # not be stomped on here, unlike the other except clauses below.
+            return Response(
+                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
+                status=409,
+            )
         except BackupStorageError as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
