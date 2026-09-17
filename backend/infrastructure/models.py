@@ -106,6 +106,33 @@ class Server(TimestampedModel):
     def free_ram_mb(self) -> int:
         return self.total_ram_mb - self.allocated_ram_mb()
 
+    def allocated_storage_gb(self) -> int:
+        """
+        Sum of storage already committed to running/provisioning
+        Environments on this server -- same shape as allocated_ram_mb().
+        Plan.storage_gb has no separate production/staging split (unlike
+        RAM), so every environment counts the same plan.storage_gb;
+        Subscription.extra_storage_gb (a real, billed add-on) only
+        applies once per project, on top of its production environment,
+        matching how extra_ram_gb is also production-only.
+        """
+        from environments.models import Environment
+
+        envs = Environment.objects.filter(server=self).exclude(status__in=["stopped", "deleting"])
+        total = 0
+        for env in envs:
+            subscription = getattr(env.project, "subscription", None)
+            plan = getattr(subscription, "plan", None)
+            if not plan:
+                continue
+            total += plan.storage_gb
+            if env.kind == "production":
+                total += getattr(subscription, "extra_storage_gb", 0)
+        return total
+
+    def free_disk_gb(self) -> int:
+        return self.total_disk_gb - self.allocated_storage_gb()
+
 
 class CloudProviderAccount(TimestampedModel):
     """

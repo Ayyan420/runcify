@@ -223,6 +223,132 @@ class ChangePlanTests(_ProjectFixtureTestCase):
         self.assertTrue(mock_run_deployment.delay.called)
 
 
+class LiveBilledChangePlanCapacityTests(_ProjectFixtureTestCase):
+    """
+    SubscriptionChangePlanView used to swap plans and redeploy with zero
+    capacity checking of any kind -- unlike SubscriptionAddOnView (which
+    already checked RAM, added here for storage too), a live-billed
+    customer could upgrade to a plan needing more RAM/storage than the
+    shared server they're already on actually has free, or downgrade to
+    a plan with less storage than they're already using, with nothing
+    stopping either case.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_planswitch"
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+    def _patch_provider(self):
+        return patch("billing.views.get_provider")
+
+    def test_upgrade_blocked_when_server_lacks_free_ram(self):
+        server = self.project.environments.get(kind="production").server
+        server.total_ram_mb = self.small_plan.production_ram_mb + self.small_plan.staging_ram_mb
+        server.save(update_fields=["total_ram_mb"])
+
+        with self._patch_provider() as mock_get_provider:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "insufficient_capacity")
+        mock_get_provider.return_value.change_subscription_plan.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.small_plan.id)
+
+    def test_upgrade_blocked_when_server_lacks_free_disk(self):
+        server = self.project.environments.get(kind="production").server
+        server.total_disk_gb = self.small_plan.storage_gb + self.small_plan.storage_gb
+        server.save(update_fields=["total_disk_gb"])
+
+        with self._patch_provider() as mock_get_provider:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "insufficient_capacity")
+        mock_get_provider.return_value.change_subscription_plan.assert_not_called()
+
+    def test_upgrade_with_enough_capacity_succeeds(self):
+        with self._patch_provider() as mock_get_provider, patch("environments.tasks.run_deployment"):
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.big_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.json()["changed"])
+        mock_get_provider.return_value.change_subscription_plan.assert_called_once()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.big_plan.id)
+
+    def test_downgrade_blocked_when_current_usage_exceeds_new_plans_storage(self):
+        # self.subscription is currently on big_plan-equivalent usage --
+        # switch it there first, then attempt to downgrade back down.
+        self.subscription.plan = self.big_plan
+        self.subscription.save(update_fields=["plan"])
+        production = self.project.environments.get(kind="production")
+
+        with self._patch_provider() as mock_get_provider, \
+             patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.get_metrics.return_value = Mock(disk_used_gb=self.small_plan.storage_gb + 5)
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.small_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "downgrade_below_usage")
+        mock_get_provider.return_value.change_subscription_plan.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.big_plan.id)
+
+    def test_downgrade_within_usage_succeeds(self):
+        self.subscription.plan = self.big_plan
+        self.subscription.save(update_fields=["plan"])
+
+        with self._patch_provider() as mock_get_provider, \
+             patch("deployment_engine.adapter.get_engine") as mock_get_engine, \
+             patch("environments.tasks.run_deployment"):
+            mock_get_engine.return_value.get_metrics.return_value = Mock(disk_used_gb=2)
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.small_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.small_plan.id)
+
+    def test_downgrade_blocked_when_usage_cannot_be_verified(self):
+        self.subscription.plan = self.big_plan
+        self.subscription.save(update_fields=["plan"])
+
+        with self._patch_provider() as mock_get_provider, \
+             patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.get_metrics.side_effect = RuntimeError("Prometheus unreachable")
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.small_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(res.json()["error"]["code"], "usage_unavailable")
+        mock_get_provider.return_value.change_subscription_plan.assert_not_called()
+
+
 class AddOnUpdateTests(_ProjectFixtureTestCase):
     """
     Before SubscriptionAddOnView existed, extra_ram_gb/extra_storage_gb
@@ -341,6 +467,76 @@ class AddOnUpdateTests(_ProjectFixtureTestCase):
         mock_get_provider.assert_not_called()
         self.subscription.refresh_from_db()
         self.assertEqual(self.subscription.extra_ram_gb, 0)
+
+    def test_insufficient_storage_capacity_blocks_before_any_charge(self):
+        # Fill the test server's disk up so there's no room left for the increase.
+        server = self.project.environments.get(kind="production").server
+        server.total_disk_gb = self.small_plan.storage_gb + self.small_plan.storage_gb  # production + staging, no slack
+        server.save(update_fields=["total_disk_gb"])
+
+        with patch("billing.views.get_provider") as mock_get_provider:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 0, "extra_storage_gb": 5},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "insufficient_capacity")
+        mock_get_provider.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_storage_gb, 0)
+
+    def test_storage_downgrade_below_current_usage_is_blocked(self):
+        self.subscription.extra_storage_gb = 20
+        self.subscription.save(update_fields=["extra_storage_gb"])
+        production = self.project.environments.get(kind="production")
+
+        with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.get_metrics.return_value = Mock(disk_used_gb=25)
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 0, "extra_storage_gb": 5},  # 10 (plan) + 5 = 15GB, but 25GB already used
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "downgrade_below_usage")
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_storage_gb, 20)  # unchanged
+
+    def test_storage_downgrade_within_current_usage_succeeds(self):
+        self.subscription.extra_storage_gb = 20
+        self.subscription.save(update_fields=["extra_storage_gb"])
+
+        with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.get_metrics.return_value = Mock(disk_used_gb=3)
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 0, "extra_storage_gb": 5},  # 10 + 5 = 15GB, only 3GB used
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_storage_gb, 5)
+
+    def test_storage_downgrade_blocked_when_usage_cannot_be_verified(self):
+        self.subscription.extra_storage_gb = 20
+        self.subscription.save(update_fields=["extra_storage_gb"])
+
+        with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.get_metrics.side_effect = RuntimeError("Prometheus unreachable")
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/add-ons/",
+                {"extra_ram_gb": 0, "extra_storage_gb": 5},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(res.json()["error"]["code"], "usage_unavailable")
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.extra_storage_gb, 20)  # unchanged
 
     def test_cannot_add_addons_before_completing_checkout(self):
         self.subscription.status = "trialing"

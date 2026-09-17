@@ -18,6 +18,33 @@ def _billing_role(user, project):
     return member.role if member else None
 
 
+def _production_environment(project):
+    return project.environments.filter(kind="production").select_related("server").first()
+
+
+class StorageUsageUnavailable(Exception):
+    pass
+
+
+def _current_disk_usage_gb(environment) -> float:
+    """
+    Real current disk usage for `environment`'s production container, via
+    the same cAdvisor/Prometheus metric (container_fs_usage_bytes) the
+    Monitor tab already shows -- used to stop a storage downgrade from
+    shrinking a project's effective quota below what it's actually using
+    right now, which would otherwise silently start failing writes the
+    moment the (still unenforced -- see docs/dev/10-operations-runbook.md)
+    real disk quota work lands. Fails closed: if usage can't be verified,
+    the caller must not allow the downgrade through blind.
+    """
+    from deployment_engine.adapter import get_engine
+
+    try:
+        return get_engine().get_metrics(environment).disk_used_gb
+    except (NotImplementedError, RuntimeError) as exc:
+        raise StorageUsageUnavailable(str(exc)) from exc
+
+
 class PlanListView(generics.ListAPIView):
     """
     docs/user/03-deploying-a-project.md: "Choose your plan" needs a real
@@ -130,7 +157,74 @@ class SubscriptionChangePlanView(APIView):
         ]
 
         if is_live_billed:
-            old_plan_name = subscription.plan.name
+            old_plan = subscription.plan
+            old_plan_name = old_plan.name
+            production = _production_environment(subscription.project)
+
+            # Extra RAM/storage add-ons carry over unchanged across a plan
+            # switch (nothing here resets them) -- so the resource total
+            # that actually matters is the new plan's base spec plus
+            # whatever add-on is already active, not the plan's bare number.
+            old_ram_mb = old_plan.production_ram_mb + subscription.extra_ram_gb * 1024
+            new_ram_mb = new_plan.production_ram_mb + subscription.extra_ram_gb * 1024
+            ram_increase_mb = max(0, new_ram_mb - old_ram_mb)
+
+            old_storage_gb = old_plan.storage_gb + subscription.extra_storage_gb
+            new_storage_gb = new_plan.storage_gb + subscription.extra_storage_gb
+
+            if ram_increase_mb and (not production or not production.server):
+                return Response(
+                    {"error": {"code": "no_server", "message": "This project has no production server to add RAM to yet."}}, status=409
+                )
+            if ram_increase_mb and production.server.free_ram_mb() < ram_increase_mb:
+                return Response(
+                    {
+                        "error": {
+                            "code": "insufficient_capacity",
+                            "message": f"The server this project runs on doesn't have {ram_increase_mb / 1024:.1f}GB of free RAM available right now. An operator needs to add capacity first.",
+                        }
+                    },
+                    status=409,
+                )
+
+            storage_increase_gb = max(0, new_storage_gb - old_storage_gb)
+            if storage_increase_gb and (not production or not production.server):
+                return Response(
+                    {"error": {"code": "no_server", "message": "This project has no production server to add storage to yet."}}, status=409
+                )
+            if storage_increase_gb and production.server.free_disk_gb() < storage_increase_gb:
+                return Response(
+                    {
+                        "error": {
+                            "code": "insufficient_capacity",
+                            "message": f"The server this project runs on doesn't have {storage_increase_gb}GB of free disk available right now. An operator needs to add capacity first.",
+                        }
+                    },
+                    status=409,
+                )
+
+            if new_storage_gb < old_storage_gb and production:
+                try:
+                    used_gb = _current_disk_usage_gb(production)
+                except StorageUsageUnavailable:
+                    return Response(
+                        {"error": {"code": "usage_unavailable", "message": "Could not verify current disk usage right now -- try again shortly."}},
+                        status=503,
+                    )
+                if used_gb > new_storage_gb:
+                    return Response(
+                        {
+                            "error": {
+                                "code": "downgrade_below_usage",
+                                "message": (
+                                    f"'{new_plan.name}' only includes {new_storage_gb}GB of storage, but this project is already "
+                                    f"using {used_gb:.1f}GB. Free up space first, or choose a plan with more storage."
+                                ),
+                            }
+                        },
+                        status=409,
+                    )
+
             try:
                 provider = get_provider(subscription.payment_provider or "stripe")
                 subscription.billing_period = billing_period
@@ -264,9 +358,11 @@ class SubscriptionAddOnView(APIView):
         old_ram, old_storage = subscription.extra_ram_gb, subscription.extra_storage_gb
         ram_increase = max(0, new_ram - old_ram)
         storage_increase = max(0, new_storage - old_storage)
+        storage_decrease = max(0, old_storage - new_storage)
+
+        production = _production_environment(subscription.project)
 
         if ram_increase:
-            production = subscription.project.environments.filter(kind="production").select_related("server").first()
             if not production or not production.server:
                 return Response(
                     {"error": {"code": "no_server", "message": "This project has no production server to add RAM to yet."}}, status=409
@@ -281,6 +377,45 @@ class SubscriptionAddOnView(APIView):
                         "error": {
                             "code": "insufficient_capacity",
                             "message": f"The server this project runs on doesn't have {ram_increase}GB of free RAM available right now. An operator needs to add capacity first.",
+                        }
+                    },
+                    status=409,
+                )
+
+        if storage_increase:
+            if not production or not production.server:
+                return Response(
+                    {"error": {"code": "no_server", "message": "This project has no production server to add storage to yet."}}, status=409
+                )
+            if production.server.free_disk_gb() < storage_increase:
+                return Response(
+                    {
+                        "error": {
+                            "code": "insufficient_capacity",
+                            "message": f"The server this project runs on doesn't have {storage_increase}GB of free disk available right now. An operator needs to add capacity first.",
+                        }
+                    },
+                    status=409,
+                )
+
+        if storage_decrease and production:
+            new_total_storage = plan.storage_gb + new_storage
+            try:
+                used_gb = _current_disk_usage_gb(production)
+            except StorageUsageUnavailable:
+                return Response(
+                    {"error": {"code": "usage_unavailable", "message": "Could not verify current disk usage right now -- try again shortly."}},
+                    status=503,
+                )
+            if used_gb > new_total_storage:
+                return Response(
+                    {
+                        "error": {
+                            "code": "downgrade_below_usage",
+                            "message": (
+                                f"This project is already using {used_gb:.1f}GB, which is more than the "
+                                f"{new_total_storage}GB this change would leave it with. Free up space first, or reduce storage less."
+                            ),
                         }
                     },
                     status=409,
