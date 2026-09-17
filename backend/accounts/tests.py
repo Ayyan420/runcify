@@ -5,6 +5,7 @@ from django.test import TestCase
 
 from accounts.models import User
 from audit.models import AuditEvent
+from accounts.mfa import login_as_verified_staff
 from core.otp import generate_otp
 
 
@@ -95,20 +96,20 @@ class ImpersonationTests(TestCase):
         return path.rstrip("/").split("/")[-1]
 
     def test_non_superuser_cannot_start_impersonation(self):
-        self.client.force_login(self.staff)
+        login_as_verified_staff(self.client, self.staff)
         res = self.client.get(f"/admin/accounts/user/{self.customer.pk}/impersonate/")
         self.assertEqual(res.status_code, 302)
         self.assertIn("/admin/accounts/user/", res.url)
         self.assertFalse(AuditEvent.objects.filter(action="user.impersonation_started").exists())
 
     def test_cannot_impersonate_staff_or_superuser(self):
-        self.client.force_login(self.superuser)
+        login_as_verified_staff(self.client, self.superuser)
         res = self.client.get(f"/admin/accounts/user/{self.staff.pk}/impersonate/")
         self.assertEqual(res.status_code, 302)
         self.assertFalse(AuditEvent.objects.filter(action="user.impersonation_started").exists())
 
     def test_superuser_can_impersonate_and_exchange_for_real_jwt(self):
-        self.client.force_login(self.superuser)
+        login_as_verified_staff(self.client, self.superuser)
         start = self.client.get(f"/admin/accounts/user/{self.customer.pk}/impersonate/")
         code = self._extract_code(start)
         self.assertTrue(
@@ -127,7 +128,7 @@ class ImpersonationTests(TestCase):
         )
 
     def test_exchange_code_is_single_use(self):
-        self.client.force_login(self.superuser)
+        login_as_verified_staff(self.client, self.superuser)
         start = self.client.get(f"/admin/accounts/user/{self.customer.pk}/impersonate/")
         code = self._extract_code(start)
 
@@ -143,3 +144,80 @@ class ImpersonationTests(TestCase):
         )
         self.assertEqual(res.status_code, 400)
         self.assertEqual(res.json()["error"]["code"], "invalid_code")
+
+
+class StaffMFATests(TestCase):
+    """
+    accounts/mfa.py: the entire Ops Panel used to be reachable with just a
+    staff password. StaffMFAMiddleware now requires an emailed 6-digit
+    code, once per session, before any /admin/ page other than login/
+    logout/mfa itself is reachable.
+    """
+
+    def setUp(self):
+        self.staff = User.objects.create_user(email="staffmfa@runcify.local", password="staffpass123", is_staff=True)
+
+    def tearDown(self):
+        cache.clear()
+
+    def _code(self):
+        return cache.get(f"otp:staff_admin_mfa:{self.staff.id}:code")
+
+    def test_unverified_staff_session_is_redirected_to_mfa(self):
+        self.client.force_login(self.staff)
+        res = self.client.get("/admin/")
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res.url.startswith("/admin/mfa/"))
+        self.assertIsNotNone(self._code(), "logging in should have emailed a code")
+
+    def test_login_and_logout_paths_stay_reachable_without_verifying(self):
+        res = self.client.get("/admin/login/")
+        self.assertEqual(res.status_code, 200)
+
+        self.client.force_login(self.staff)
+        res = self.client.get("/admin/logout/")
+        self.assertNotEqual(res.status_code, 302, "logout must not itself be gated behind MFA")
+
+    def test_wrong_code_does_not_verify_the_session(self):
+        self.client.force_login(self.staff)
+        self.client.get("/admin/")  # triggers the code send
+        res = self.client.post("/admin/mfa/", {"code": "000000"})
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, "invalid or has expired")
+
+        res = self.client.get("/admin/")
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res.url.startswith("/admin/mfa/"))
+
+    def test_correct_code_verifies_the_session_and_unlocks_admin(self):
+        self.client.force_login(self.staff)
+        self.client.get("/admin/")
+        code = self._code()
+        self.assertIsNotNone(code)
+
+        res = self.client.post("/admin/mfa/?next=/admin/", {"code": code})
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(res.url, "/admin/")
+
+        res = self.client.get("/admin/")
+        self.assertEqual(res.status_code, 200)
+
+    def test_resend_issues_a_new_code(self):
+        self.client.force_login(self.staff)
+        self.client.get("/admin/")
+        first_code = self._code()
+
+        res = self.client.post("/admin/mfa/", {"resend": "1"})
+        self.assertEqual(res.status_code, 200)
+        second_code = self._code()
+        self.assertIsNotNone(second_code)
+        self.assertNotEqual(first_code, second_code)
+
+    def test_non_staff_user_is_never_gated(self):
+        customer = User.objects.create_user(email="customer-mfa@example.com", password="custpass123")
+        self.client.force_login(customer)
+        res = self.client.get("/admin/")
+        # Django admin's own is_staff check redirects to login, not our
+        # MFA page -- StaffMFAMiddleware should never even fire here.
+        self.assertEqual(res.status_code, 302)
+        self.assertNotIn("/admin/mfa/", res.url)

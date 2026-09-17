@@ -4,6 +4,8 @@ from django.shortcuts import redirect, render
 from django.urls import path
 from unfold.widgets import UnfoldAdminSelectWidget, UnfoldAdminTextareaWidget, UnfoldAdminTextInputWidget
 
+from audit.models import record
+from billing.models import Plan
 from notifications.models import Notification
 from notifications.utils import notify_project
 from projects.models import Project
@@ -14,6 +16,10 @@ class BroadcastNotificationForm(forms.Form):
     # many rows) -- Unfold's own widgets are used explicitly so this page
     # renders with the same input styling as the rest of the Ops Panel
     # instead of unstyled browser-default form controls.
+    plan = forms.ModelChoiceField(
+        queryset=Plan.objects.all(), required=False, empty_label="All plans (every active project)",
+        widget=UnfoldAdminSelectWidget,
+    )
     severity = forms.ChoiceField(choices=Notification.SEVERITY_CHOICES, initial="info", widget=UnfoldAdminSelectWidget)
     title = forms.CharField(max_length=200, widget=UnfoldAdminTextInputWidget)
     message = forms.CharField(required=False, widget=UnfoldAdminTextareaWidget)
@@ -52,6 +58,8 @@ class NotificationAdmin(admin.ModelAdmin):
         if not change:
             obj.kind = "operator_message"
         super().save_model(request, obj, form, change)
+        if not change:
+            record("notification.sent", obj, actor=request.user, project_id=str(obj.project_id), title=obj.title)
 
     def has_add_permission(self, request):
         return True
@@ -61,10 +69,11 @@ class NotificationAdmin(admin.ModelAdmin):
 
     # Sending one message at a time (the add form above) covers a single
     # project. This adds the other real operator need the user asked for:
-    # "send to a specific project or all projects" -- a broadcast that
-    # fans the same operator_message out to every active project at once
-    # (e.g. platform-wide maintenance), without an operator having to
-    # click through every project by hand.
+    # "send to a specific project, everyone on a plan, or all projects" --
+    # a broadcast that fans the same operator_message out to a chosen set
+    # of active projects at once (e.g. platform-wide maintenance, or a
+    # notice only relevant to one plan tier), without an operator having
+    # to click through every project by hand.
     def get_urls(self):
         return [
             path("broadcast/", self.admin_site.admin_view(self.broadcast_view), name="notifications_notification_broadcast"),
@@ -76,10 +85,12 @@ class NotificationAdmin(admin.ModelAdmin):
         return super().changelist_view(request, extra_context=extra_context)
 
     def broadcast_view(self, request):
-        projects = Project.objects.alive()
+        all_projects = Project.objects.alive()
         if request.method == "POST":
             form = BroadcastNotificationForm(request.POST)
             if form.is_valid():
+                plan = form.cleaned_data["plan"]
+                projects = all_projects.filter(subscription__plan=plan) if plan else all_projects
                 count = 0
                 for project in projects:
                     notify_project(
@@ -89,8 +100,14 @@ class NotificationAdmin(admin.ModelAdmin):
                         form.cleaned_data["message"],
                         severity=form.cleaned_data["severity"],
                     )
+                    record(
+                        "notification.broadcast_sent", project, actor=request.user,
+                        title=form.cleaned_data["title"], severity=form.cleaned_data["severity"],
+                        plan_id=str(plan.id) if plan else None,
+                    )
                     count += 1
-                self.message_user(request, f"Sent to {count} project{'s' if count != 1 else ''}.", messages.SUCCESS)
+                scope = f"plan \"{plan.name}\"" if plan else "every active project"
+                self.message_user(request, f"Sent to {count} project{'s' if count != 1 else ''} ({scope}).", messages.SUCCESS)
                 return redirect("admin:notifications_notification_changelist")
         else:
             form = BroadcastNotificationForm()
@@ -98,7 +115,7 @@ class NotificationAdmin(admin.ModelAdmin):
             **self.admin_site.each_context(request),
             "title": "Broadcast a message to every project",
             "form": form,
-            "project_count": projects.count(),
+            "project_count": all_projects.count(),
             "opts": self.model._meta,
         }
         return render(request, "admin/notifications/notification/broadcast.html", context)

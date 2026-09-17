@@ -107,6 +107,17 @@ class ProjectRuntimeConfig(TimestampedModel):
     odoo_filestore_path = models.CharField(max_length=255, default="/var/lib/odoo/filestore")
     odoo_update_policy = models.CharField(max_length=30, choices=ODOO_UPDATE_POLICY_CHOICES, default="changed_modules")
     odoo_modules = models.JSONField(default=list, blank=True)
+    # deployment_engine/coolify_engine.py's CoolifyEngine.neutralize(): for
+    # a non-Odoo (postgres/mysql/mariadb) project, Runcify has no generic
+    # way to know which columns of an arbitrary customer schema hold real
+    # PII/secrets, so it neutralizes nothing there by default (see
+    # adapter.py's DeploymentEngine.neutralize docstring). This is an
+    # explicit customer opt-in: raw SQL (e.g. UPDATE users SET email =
+    # ... , phone = NULL;) run against staging/development's database
+    # immediately after a real production snapshot is restored into it,
+    # never against production. Blank means "nothing configured" -- no
+    # scrubbing happens, same as before this field existed.
+    staging_scrub_sql = models.TextField(blank=True)
 
     def __str__(self):
         return f"{self.project} runtime"

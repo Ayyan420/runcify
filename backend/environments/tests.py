@@ -7,6 +7,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from billing.models import Plan
+from deployment_engine.adapter import DeploymentHandle, DeploymentStillBuilding, EnvironmentStatus, ShellResult
 from deployment_engine.database_backups import dump_database, restore_database
 from deployment_engine.loki import LokiClient
 from deployment_engine.prometheus import PrometheusClient
@@ -208,6 +209,254 @@ class OdooDockerfileCommitTests(TestCase):
         self.assertEqual(mock_ensure.call_args.kwargs["path"], "addons")  # root_directory, not build_context's "."
 
 
+class OdooDeploymentStillBuildingResumeTests(OdooDockerfileCommitTests):
+    """
+    Same DeploymentStillBuilding handling as environments/tasks.py's
+    run_deployment (see DeploymentStillBuildingResumeTests below), but for
+    the Odoo pipeline -- which auto-rolls-back to the last known-good
+    deployment on *any* reported failure. Misreporting a merely-slow build
+    as failed here doesn't just mislabel a status, it triggers a real
+    rollback deploy against a build that may have still been about to
+    succeed (the exact live-Odoo scenario this session hit).
+    """
+
+    def test_still_building_marks_deploying_not_failed_and_does_not_roll_back(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.ensure_dockerfile") as mock_ensure, \
+             patch("environments.odoo_tasks.get_engine") as mock_get_engine, \
+             patch("environments.odoo_tasks.resume_odoo_deployment_wait") as mock_resume, \
+             patch("environments.odoo_tasks._attempt_rollback") as mock_rollback:
+            mock_ensure.return_value = None  # short-circuit: pretend it already exists
+            mock_get_engine.return_value.deploy.side_effect = DeploymentStillBuilding("still building", resume_token="dep-uuid-1")
+            run_odoo_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "deploying")
+        self.assertEqual(deployment.image_ref, "dep-uuid-1")
+        mock_resume.apply_async.assert_called_once_with(args=[deployment.id], countdown=30)
+        mock_rollback.assert_not_called()
+
+
+class _OdooProjectFixtureTestCase(TestCase):
+    """
+    Real project (one production environment) on an Odoo-stack plan, with
+    a manual GitHub installation so run_odoo_deployment's Dockerfile-
+    commit step (github_integration.client.ensure_dockerfile, exercised
+    separately by OdooDockerfileCommitTests) is skipped and no network
+    calls are needed -- these tests are about the rest of the pipeline
+    (backup, module update, health check, rollback), not that step.
+    """
+
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("owner@example.com", "password12345")
+        self.workspace = Workspace.objects.create(name="Owner Workspace", owner=self.owner)
+        self.plan = Plan.objects.create(
+            name="Odoo Plan", stack="odoo",
+            production_cpu=2, production_ram_mb=4096, production_workers=0,
+            staging_cpu=1, staging_ram_mb=2048, storage_gb=20,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=5000, price_annual_cents=50000,
+        )
+        Server.objects.create(
+            name="local-test-server", provider="other", region="local", hostname_or_ip="127.0.0.1",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="test-server",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        res = self.client.post(
+            "/api/projects/",
+            {
+                "name": "Odoo App", "stack": "odoo", "stack_version": "18", "database": "postgres",
+                "plan_id": str(self.plan.id), "billing_period": "monthly", "start_trial": True,
+                "installation_id": "manual-test", "repo_full_name": "acme/odoo-addons", "default_branch": "main",
+                "staging_branches": [], "repo_source": "imported",
+                "runtime_config": {"app_port": 8069, "health_check_path": "/web/login"},
+            },
+            format="json",
+        )
+        assert res.status_code == 201, res.data
+        self.project = Project.objects.get(id=res.data["id"])
+        self.production = self.project.environments.get(kind="production")
+
+
+class OdooDeploymentPipelineTests(_OdooProjectFixtureTestCase):
+    """
+    Baseline coverage for docs/dev/06-odoo-pipeline.md's real sequence
+    (backup -> build/deploy -> maintenance window -> targeted module
+    update -> health check -> success, or automatic rollback) -- live-
+    tested many times this session but, before this, asserted by exactly
+    zero tests (OdooDockerfileCommitTests only covers the Dockerfile-
+    commit step).
+    """
+
+    def test_first_deploy_skips_pre_migration_backup_and_succeeds(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine:
+            engine = mock_get_engine.return_value
+            engine.deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="app-1")
+            engine.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            run_odoo_deployment(deployment.id)
+
+        engine.dump_data.assert_not_called()  # no real Odoo data yet worth protecting
+        engine.set_maintenance_mode.assert_any_call(self.production, True)
+        engine.set_maintenance_mode.assert_any_call(self.production, False)
+        deployment.refresh_from_db()
+        self.production.refresh_from_db()
+        self.assertEqual(deployment.status, "succeeded")
+        self.assertEqual(self.production.status, "running")
+        self.assertFalse(self.production.maintenance_mode)
+
+    def test_second_deploy_takes_a_pre_migration_backup(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual", status="succeeded")
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine, \
+             patch("environments.odoo_tasks.get_backup_storage") as mock_get_storage:
+            engine = mock_get_engine.return_value
+            engine.dump_data.return_value = b"dump-bytes"
+            engine.deploy.return_value = DeploymentHandle(image_ref="img-2", container_ref="app-1")
+            engine.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            mock_get_storage.return_value.save.return_value = ("key-1", 100)
+            run_odoo_deployment(deployment.id)
+
+        engine.dump_data.assert_called_once_with(self.production)
+        self.assertTrue(BackupRecord.objects.filter(environment=self.production, kind="pre_migration").exists())
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "succeeded")
+
+    def test_module_update_failure_fails_and_rolls_back_to_last_success(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        previous = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual", status="succeeded")
+        deployment = Deployment.objects.create(
+            environment=self.production, git_commit_sha="b" * 40, triggered_by="manual", odoo_modules=["sale"],
+        )
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine, \
+             patch("environments.odoo_tasks.get_backup_storage") as mock_get_storage:
+            engine = mock_get_engine.return_value
+            engine.dump_data.return_value = b"dump-bytes"
+            mock_get_storage.return_value.save.return_value = ("key-1", 100)
+            engine.deploy.return_value = DeploymentHandle(image_ref="img-2", container_ref="app-1")
+            engine.update_modules.return_value = ShellResult(output="ModuleNotFoundError", exit_code=1)
+            run_odoo_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "failed")
+        self.production.refresh_from_db()
+        self.assertFalse(self.production.maintenance_mode)  # always left, even on failure
+        rollback = Deployment.objects.filter(environment=self.production, triggered_by="rollback").first()
+        self.assertIsNotNone(rollback)
+        self.assertEqual(rollback.git_commit_sha, previous.git_commit_sha)
+        self.assertEqual(rollback.status, "rolled_back")
+
+    def test_health_check_failure_fails_and_rolls_back(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        previous = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual", status="succeeded")
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine, \
+             patch("environments.odoo_tasks.get_backup_storage") as mock_get_storage, \
+             patch("environments.odoo_tasks.time.sleep"):
+            engine = mock_get_engine.return_value
+            engine.dump_data.return_value = b"dump-bytes"
+            mock_get_storage.return_value.save.return_value = ("key-1", 100)
+            # First deploy() call is the failing deploy; the rollback's own
+            # engine.deploy() call (inside _attempt_rollback) succeeds.
+            engine.deploy.return_value = DeploymentHandle(image_ref="img-2", container_ref="app-1")
+            engine.inspect.return_value = EnvironmentStatus(running=True, healthy=False, container_ref="app-1", detail="unhealthy")
+            run_odoo_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "failed")
+        rollback = Deployment.objects.filter(environment=self.production, triggered_by="rollback").first()
+        self.assertIsNotNone(rollback)
+        self.assertEqual(rollback.git_commit_sha, previous.git_commit_sha)
+
+    def test_first_deploy_failure_has_no_rollback_target(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual")
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.deploy.side_effect = RuntimeError("build exploded")
+            run_odoo_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "failed")
+        self.assertFalse(Deployment.objects.filter(environment=self.production, triggered_by="rollback").exists())
+
+
+class DeploymentStillBuildingResumeTests(_ProjectFixtureTestCase):
+    """
+    deployment_engine/coolify_engine.py's _wait_for_deployment used to
+    raise a plain CoolifyAPIError when its own ~900s wait window elapsed
+    with the build still in progress -- run_deployment treated that
+    identically to a real build failure, reporting a possibly-still-
+    succeeding slow build (large image pull, cold build cache) as
+    "failed" (hit for real once against a live build this session).
+    DeploymentStillBuilding now carries a resume_token so the same build
+    can be checked again instead of being reported failed outright.
+    """
+
+    def test_still_building_marks_deploying_not_failed_and_schedules_resume(self):
+        from environments.tasks import run_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="manual")
+        with patch("environments.tasks.get_engine") as mock_get_engine, \
+             patch("environments.tasks.resume_deployment_wait") as mock_resume:
+            mock_get_engine.return_value.deploy.side_effect = DeploymentStillBuilding("still building", resume_token="dep-uuid-1")
+            run_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "deploying")
+        self.assertEqual(deployment.image_ref, "dep-uuid-1")
+        mock_resume.apply_async.assert_called_once_with(args=[deployment.id], countdown=30)
+
+    def test_resume_succeeds_once_build_finishes(self):
+        from environments.tasks import resume_deployment_wait
+
+        deployment = Deployment.objects.create(
+            environment=self.production, git_commit_sha="a" * 40, triggered_by="manual",
+            status="deploying", image_ref="dep-uuid-1",
+        )
+        with patch("environments.tasks.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.wait_for_deploy.return_value = DeploymentHandle(image_ref="dep-uuid-1", container_ref="app-1")
+            mock_get_engine.return_value.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            resume_deployment_wait(deployment.id)
+
+        deployment.refresh_from_db()
+        self.production.refresh_from_db()
+        self.assertEqual(deployment.status, "succeeded")
+        self.assertEqual(self.production.status, "running")
+        self.assertEqual(self.production.container_ref, "app-1")
+
+    def test_resume_gives_up_and_fails_after_max_extensions(self):
+        from environments.tasks import resume_deployment_wait
+
+        deployment = Deployment.objects.create(
+            environment=self.production, git_commit_sha="a" * 40, triggered_by="manual",
+            status="deploying", image_ref="dep-uuid-1",
+        )
+        with patch("environments.tasks.get_engine") as mock_get_engine, \
+             patch("environments.tasks.resume_deployment_wait.apply_async") as mock_apply_async:
+            mock_get_engine.return_value.wait_for_deploy.side_effect = DeploymentStillBuilding("still building", resume_token="dep-uuid-1")
+            resume_deployment_wait(deployment.id, attempt=3)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "failed")
+        mock_apply_async.assert_not_called()
+
+
 class ExtraRamAppliesToRealContainerLimitTests(_ProjectFixtureTestCase):
     """
     billing.Subscription.extra_ram_gb is a real, billed add-on (billing/
@@ -242,6 +491,151 @@ class ExtraRamAppliesToRealContainerLimitTests(_ProjectFixtureTestCase):
         from deployment_engine.coolify_engine import _memory_limit
 
         self.assertEqual(_memory_limit(self.production), f"{self.plan.production_ram_mb}m")
+
+
+class ExtraStagingImmediateChargeTests(_ProjectFixtureTestCase):
+    """
+    environments/views.py's ProjectStagingEnvironmentCreateView: extra
+    staging environments (beyond Plan.included_staging_count) used to only
+    ever get billed by billing/tasks.py's nightly overage job -- letting a
+    customer add one, use it, and delete it again before ever actually
+    being charged (the same abuse loophole billing/views.py's
+    SubscriptionAddOnView already closed for extra RAM/storage). Extra
+    staging now gets a real, immediate charge too, gated by a real
+    per-plan ceiling (Plan.max_extra_staging_count), the same shape as the
+    RAM/storage add-ons. self.staging (from _ProjectFixtureTestCase) is
+    already the plan's one included staging environment, so every branch
+    added here is itself "extra".
+    """
+
+    def setUp(self):
+        super().setUp()
+        from billing.models import PricingRule
+
+        PricingRule.objects.create(resource_type="staging_environment", stack="", unit_price_monthly_cents=500, unit_price_annual_cents=5000)
+        self.plan.max_extra_staging_count = 2
+        self.plan.save(update_fields=["max_extra_staging_count"])
+        self.subscription = self.project.subscription
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_staging"
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+    def test_extra_staging_is_charged_immediately_when_live_billed(self):
+        with patch("billing.providers.registry.get_provider") as mock_get_provider:
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/staging/",
+                {"branch": "staging-2"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        mock_get_provider.return_value.charge_addon_now.assert_called_once()
+        self.assertEqual(mock_get_provider.return_value.charge_addon_now.call_args.kwargs["amount_cents"], 500)
+        self.subscription.refresh_from_db()
+        self.assertIsNotNone(self.subscription.extra_usage_billed_through)
+
+    def test_a_failed_charge_blocks_the_environment_from_being_created(self):
+        with patch("billing.providers.registry.get_provider") as mock_get_provider:
+            mock_get_provider.return_value.charge_addon_now.side_effect = RuntimeError("card declined")
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/staging/",
+                {"branch": "staging-2"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 402)
+        self.assertEqual(res.json()["error"]["code"], "payment_failed")
+        self.assertFalse(Environment.objects.filter(project=self.project, branch="staging-2").exists())
+
+    def test_extra_staging_is_free_during_trial(self):
+        self.subscription.status = "trialing"
+        self.subscription.provider_subscription_id = ""
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+        with patch("billing.providers.registry.get_provider") as mock_get_provider:
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/staging/",
+                {"branch": "staging-2"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        mock_get_provider.assert_not_called()
+
+    def test_exceeding_the_plan_ceiling_is_blocked(self):
+        # plan.max_extra_staging_count == 2 (from setUp) -- staging-2 and
+        # staging-3 fit (self.staging is already the 1 included one),
+        # staging-4 doesn't.
+        with patch("billing.providers.registry.get_provider"):
+            for branch in ["staging-2", "staging-3"]:
+                res = self.client.post(
+                    f"/api/projects/{self.project.id}/environments/staging/",
+                    {"branch": branch},
+                    format="json",
+                )
+                assert res.status_code == 201, res.data
+
+            res = self.client.post(
+                f"/api/projects/{self.project.id}/environments/staging/",
+                {"branch": "staging-4"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "staging_quota_exceeded")
+
+
+class StagingScrubSqlTests(_ProjectFixtureTestCase):
+    """
+    deployment_engine/coolify_engine.py's CoolifyEngine.neutralize(): for
+    every non-Odoo stack, Runcify has no generic way to scrub an arbitrary
+    customer schema automatically, so a staging refresh copied a real
+    production snapshot into staging/development with zero scrubbing.
+    ProjectRuntimeConfig.staging_scrub_sql is an explicit customer opt-in:
+    raw SQL run against staging's own database right after restore, never
+    against production.
+    """
+
+    def test_configured_scrub_sql_runs_against_the_staging_database(self):
+        from deployment_engine.coolify_engine import CoolifyEngine
+
+        self.project.runtime_config.staging_scrub_sql = "UPDATE users SET email = 'redacted@example.com';"
+        self.project.runtime_config.save(update_fields=["staging_scrub_sql"])
+        self.staging.db_url = "postgres://user:pass@db:5432/staging_db"
+        self.staging.save(update_fields=["db_url"])
+
+        with patch("deployment_engine.coolify_engine.run_sql") as mock_run_sql:
+            result = CoolifyEngine().neutralize(self.staging)
+
+        mock_run_sql.assert_called_once_with(
+            "postgres", "postgres://user:pass@db:5432/staging_db", "UPDATE users SET email = 'redacted@example.com';",
+        )
+        self.assertEqual(result.exit_code, 0)
+
+    def test_no_scrub_sql_configured_does_nothing(self):
+        from deployment_engine.coolify_engine import CoolifyEngine
+
+        with patch("deployment_engine.coolify_engine.run_sql") as mock_run_sql:
+            result = CoolifyEngine().neutralize(self.staging)
+
+        mock_run_sql.assert_not_called()
+        self.assertIsNone(result)
+
+    def test_fake_engine_simulates_scrub_when_configured(self):
+        from deployment_engine.fake_engine import FakeEngine
+
+        self.project.runtime_config.staging_scrub_sql = "UPDATE users SET email = NULL;"
+        self.project.runtime_config.save(update_fields=["staging_scrub_sql"])
+
+        result = FakeEngine().neutralize(self.staging)
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("staging_scrub_sql", result.output)
+
+    def test_fake_engine_does_nothing_when_not_configured(self):
+        from deployment_engine.fake_engine import FakeEngine
+
+        self.assertIsNone(FakeEngine().neutralize(self.staging))
 
 
 class SubscriptionLockTests(_ProjectFixtureTestCase):

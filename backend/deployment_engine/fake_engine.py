@@ -166,6 +166,12 @@ class FakeEngine:
         )
         return DeploymentHandle(image_ref=image_ref, container_ref=container_ref)
 
+    def wait_for_deploy(self, environment, resume_token: str) -> DeploymentHandle:
+        # FakeEngine's deploy() is synchronous and never raises
+        # DeploymentStillBuilding, so this is never reached in practice --
+        # kept only to satisfy the DeploymentEngine interface.
+        return DeploymentHandle(image_ref=resume_token, container_ref=f"fake-container-{environment.id}")
+
     def stop(self, environment) -> None:
         _set_state(environment, running=False)
 
@@ -348,7 +354,11 @@ class FakeEngine:
         _set_state(environment, maintenance_mode=enabled)
 
     def neutralize(self, environment) -> ShellResult | None:
-        if environment.project.stack != "odoo":
+        if environment.project.stack == "odoo":
+            _set_state(environment, neutralized=True)
+            return ShellResult(output="simulated: database.is_neutralized set", exit_code=0)
+        scrub_sql = getattr(getattr(environment.project, "runtime_config", None), "staging_scrub_sql", "") or ""
+        if not scrub_sql.strip():
             return None
-        _set_state(environment, neutralized=True)
-        return ShellResult(output="simulated: database.is_neutralized set", exit_code=0)
+        _set_state(environment, staging_scrub_sql_applied=True)
+        return ShellResult(output="simulated: staging_scrub_sql applied", exit_code=0)

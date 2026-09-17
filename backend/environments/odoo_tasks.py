@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from audit.models import record
 from branding.models import PlatformConfig
-from deployment_engine.adapter import get_engine
+from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment
@@ -44,6 +44,95 @@ COPY . /mnt/extra-addons
 
 _ODOO_ENTRYPOINT_PATH = Path(__file__).resolve().parent / "odoo_entrypoint.sh"
 
+# How many extra 900s-ish wait windows (deployment_engine/coolify_engine.py's
+# _wait_for_deployment) a build gets before a still-unresolved status is
+# actually treated as failed. A large image pull or cold nixpacks cache can
+# legitimately outrun one window; it must not be reported (and rolled back)
+# as failed just because the *first* window elapsed.
+_MAX_DEPLOY_WAIT_EXTENSIONS = 3
+
+
+def _fail_odoo_deployment(engine, environment, deployment, reason, **metadata):
+    deployment.status = "failed"
+    deployment.finished_at = timezone.now()
+    deployment.save(update_fields=["status", "finished_at"])
+    record("deployment.failed", deployment, reason=reason, **metadata)
+    try:
+        engine.set_maintenance_mode(environment, False)
+    except Exception:
+        pass
+    environment.maintenance_mode = False
+    environment.save(update_fields=["maintenance_mode"])
+    _attempt_rollback(engine, environment, deployment)
+
+
+def _finish_odoo_deploy(engine, environment, deployment, handle):
+    """
+    Steps 3-4 of docs/dev/06-odoo-pipeline.md (maintenance window, targeted
+    module update, health check, success) -- shared by the normal deploy
+    path and by resume_odoo_deployment_wait's path after a
+    DeploymentStillBuilding resume, so a slow build that eventually
+    finishes goes through the exact same finish sequence either way.
+    """
+    deployment.status = "deploying"
+    deployment.image_ref = handle.image_ref
+    deployment.save(update_fields=["status", "image_ref"])
+
+    engine.set_maintenance_mode(environment, True)
+    environment.maintenance_mode = True
+    environment.save(update_fields=["maintenance_mode"])
+    try:
+        if deployment.odoo_modules:
+            deployment.status = "testing"
+            deployment.save(update_fields=["status"])
+            result = engine.update_modules(environment, deployment.odoo_modules)
+            if result.exit_code != 0:
+                return _fail_odoo_deployment(engine, environment, deployment, "module_update_failed", output=result.output)
+
+        engine_status = engine.inspect(environment)
+        for _ in range(5):
+            if engine_status.healthy:
+                break
+            time.sleep(3)
+            engine_status = engine.inspect(environment)
+    finally:
+        engine.set_maintenance_mode(environment, False)
+        environment.maintenance_mode = False
+        environment.save(update_fields=["maintenance_mode"])
+
+    if not engine_status.healthy:
+        return _fail_odoo_deployment(engine, environment, deployment, "health_check_failed", detail=engine_status.detail)
+
+    environment.status = "running"
+    environment.container_ref = handle.container_ref
+    environment.save(update_fields=["status", "container_ref"])
+    deployment.status = "succeeded"
+    deployment.finished_at = timezone.now()
+    deployment.save(update_fields=["status", "finished_at"])
+    record("deployment.succeeded", deployment, odoo_modules=deployment.odoo_modules)
+
+
+@shared_task(bind=True, max_retries=0)
+def resume_odoo_deployment_wait(self, deployment_id, attempt=1):
+    """Continues waiting on a build already in progress after a DeploymentStillBuilding -- never re-triggers engine.deploy()."""
+    deployment = Deployment.objects.select_related("environment__project").get(id=deployment_id)
+    environment = deployment.environment
+    engine = get_engine()
+    try:
+        with environment_deploy_lock(environment.id):
+            try:
+                handle = engine.wait_for_deploy(environment, deployment.image_ref)
+            except DeploymentStillBuilding as exc:
+                if attempt >= _MAX_DEPLOY_WAIT_EXTENSIONS:
+                    return _fail_odoo_deployment(engine, environment, deployment, "build_timed_out", error=str(exc))
+                resume_odoo_deployment_wait.apply_async(args=[deployment_id, attempt + 1], countdown=30)
+                return
+            except Exception as exc:
+                return _fail_odoo_deployment(engine, environment, deployment, "build_failed", error=str(exc))
+            _finish_odoo_deploy(engine, environment, deployment, handle)
+    except EnvironmentLocked:
+        resume_odoo_deployment_wait.apply_async(args=[deployment_id, attempt], countdown=15)
+
 
 @shared_task(bind=True, max_retries=0)
 def run_odoo_deployment(self, deployment_id):
@@ -52,17 +141,7 @@ def run_odoo_deployment(self, deployment_id):
     engine = get_engine()
 
     def _fail(reason, **metadata):
-        deployment.status = "failed"
-        deployment.finished_at = timezone.now()
-        deployment.save(update_fields=["status", "finished_at"])
-        record("deployment.failed", deployment, reason=reason, **metadata)
-        try:
-            engine.set_maintenance_mode(environment, False)
-        except Exception:
-            pass
-        environment.maintenance_mode = False
-        environment.save(update_fields=["maintenance_mode"])
-        _attempt_rollback(engine, environment, deployment)
+        _fail_odoo_deployment(engine, environment, deployment, reason, **metadata)
 
     try:
         with environment_deploy_lock(environment.id):
@@ -149,52 +228,21 @@ def run_odoo_deployment(self, deployment_id):
 
             try:
                 handle = engine.deploy(environment, commit_sha)
+            except DeploymentStillBuilding as exc:
+                # Not a failure -- see resume_odoo_deployment_wait. Nothing
+                # else in the pipeline (maintenance mode, module update) has
+                # started yet, so there's no state to unwind here.
+                deployment.status = "deploying"
+                deployment.image_ref = exc.resume_token
+                deployment.save(update_fields=["status", "image_ref"])
+                resume_odoo_deployment_wait.apply_async(args=[deployment_id], countdown=30)
+                return
             except Exception as exc:
                 return _fail("build_failed", error=str(exc))
-            deployment.status = "deploying"
-            deployment.image_ref = handle.image_ref
-            deployment.save(update_fields=["status", "image_ref"])
 
-            # 3. Maintenance window + targeted module update. Empty
-            #    odoo_modules means "no addon changes to apply" -- the
-            #    deploy still happens (new image, restart), it just skips
-            #    `-u`, which is the whole point of not defaulting to `-u all`.
-            engine.set_maintenance_mode(environment, True)
-            environment.maintenance_mode = True
-            environment.save(update_fields=["maintenance_mode"])
-            try:
-                if deployment.odoo_modules:
-                    deployment.status = "testing"
-                    deployment.save(update_fields=["status"])
-                    result = engine.update_modules(environment, deployment.odoo_modules)
-                    if result.exit_code != 0:
-                        return _fail("module_update_failed", output=result.output)
-
-                # 4. Health check, then leave maintenance mode either way.
-                # Same race as environments/tasks.py's run_deployment: a
-                # container that just started hasn't necessarily converged
-                # on its own Docker healthcheck yet.
-                engine_status = engine.inspect(environment)
-                for _ in range(5):
-                    if engine_status.healthy:
-                        break
-                    time.sleep(3)
-                    engine_status = engine.inspect(environment)
-            finally:
-                engine.set_maintenance_mode(environment, False)
-                environment.maintenance_mode = False
-                environment.save(update_fields=["maintenance_mode"])
-
-            if not engine_status.healthy:
-                return _fail("health_check_failed", detail=engine_status.detail)
-
-            environment.status = "running"
-            environment.container_ref = handle.container_ref
-            environment.save(update_fields=["status", "container_ref"])
-            deployment.status = "succeeded"
-            deployment.finished_at = timezone.now()
-            deployment.save(update_fields=["status", "finished_at"])
-            record("deployment.succeeded", deployment, odoo_modules=deployment.odoo_modules)
+            # 3-4. Maintenance window, targeted module update, health check,
+            # success -- shared with resume_odoo_deployment_wait.
+            _finish_odoo_deploy(engine, environment, deployment, handle)
 
     except EnvironmentLocked:
         deployment.status = "queued"

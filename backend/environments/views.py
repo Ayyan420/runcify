@@ -1074,12 +1074,20 @@ class ProjectStagingEnvironmentCreateView(APIView):
 
         current_staging_count = Environment.objects.filter(project=project, kind="staging").count()
         extra_after = current_staging_count + 1 - subscription.plan.included_staging_count
-        # Same "at most 3 paid extra" ceiling ProjectCreateSerializer
-        # enforces at first deploy -- a per-project safety cap on runaway
-        # metered cost, not a hard product limit.
-        if extra_after > 3:
+        # Plan.max_extra_staging_count -- same per-plan ceiling concept as
+        # billing/views.py's SubscriptionAddOnView (max_extra_ram_gb/
+        # max_extra_storage_gb). 0 means this plan doesn't offer paid extra
+        # staging at all.
+        plan = subscription.plan
+        if extra_after > plan.max_extra_staging_count:
             return Response(
-                {"error": {"code": "staging_quota_exceeded", "message": "You can have at most 3 paid extra staging environments per project. Remove one before adding another."}},
+                {"error": {"code": "staging_quota_exceeded", "message": (
+                    f"'{plan.name}' offers at most {plan.max_extra_staging_count} paid extra staging environment"
+                    f"{'s' if plan.max_extra_staging_count != 1 else ''} beyond the {plan.included_staging_count} included. "
+                    "Upgrade your plan for more, or remove one first."
+                    if plan.max_extra_staging_count else
+                    f"'{plan.name}' doesn't offer extra staging environments beyond the {plan.included_staging_count} included. Upgrade your plan to add more."
+                )}},
                 status=409,
             )
 
@@ -1114,6 +1122,35 @@ class ProjectStagingEnvironmentCreateView(APIView):
         except NoCapacityAvailable as exc:
             return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
 
+        # Real, immediate charge for this one extra environment -- same
+        # reasoning as billing/views.py's SubscriptionAddOnView. Before
+        # this, extra staging was only ever billed by billing/tasks.py's
+        # nightly overage job, which let a customer add one, use it, and
+        # delete it again before ever actually being charged. Only charges
+        # a subscription that's actually live-billed (has a real Stripe
+        # subscription) -- adding staging during a trial stays free, same
+        # as it always was; that period's usage still gets swept up
+        # honestly once the trial converts and the nightly job runs.
+        charged_cents = 0
+        if extra_after > 0 and subscription.provider_subscription_id and subscription.status in ["active", "past_due", "grace", "suspended"]:
+            from billing.providers.registry import get_provider
+            from billing.tasks import _rule_price
+
+            charged_cents = _rule_price("staging_environment", plan.stack)
+            if charged_cents > 0:
+                try:
+                    provider = get_provider(subscription.payment_provider or "stripe")
+                    provider.charge_addon_now(
+                        subscription, description=f"Extra staging environment: {branch}", amount_cents=charged_cents,
+                    )
+                except Exception as exc:
+                    return Response({"error": {"code": "payment_failed", "message": str(exc)}}, status=402)
+                # Prevents billing/tasks.py's nightly job from also billing
+                # this same period for the extra staging this immediate
+                # charge already covered.
+                subscription.extra_usage_billed_through = subscription.current_period_end or datetime.now(timezone.utc)
+                subscription.save(update_fields=["extra_usage_billed_through"])
+
         env = Environment.objects.create(project=project, kind="staging", branch=branch, server=server)
 
         brand_domain = "apps.example.com"
@@ -1136,7 +1173,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
 
         _recompute_extra_staging(project)
 
-        record("environment.created", env, actor=request.user, kind="staging", branch=branch)
+        record("environment.created", env, actor=request.user, kind="staging", branch=branch, charged_cents=charged_cents)
         return Response(EnvironmentSerializer(env).data, status=status.HTTP_201_CREATED)
 
 
@@ -1193,9 +1230,11 @@ class EnvironmentRefreshFromProductionView(APIView):
     what genuinely happened: Odoo's own real `odoo neutralize` command for
     the Odoo stack (confirmed: sets ir_config_parameter's
     "database.is_neutralized", which Odoo's own payment/mail/iap modules
-    check), and an explicit, honest "not applicable" for every other
-    stack, which Runcify has no generic way to neutralize inside an
-    arbitrary customer database schema.
+    check); a project's own configured ProjectRuntimeConfig.
+    staging_scrub_sql for any other stack, if set (Runcify still has no
+    generic way to know an arbitrary customer schema's own PII columns,
+    so this is an explicit customer opt-in, not automatic); or an honest
+    "not applicable" when neither applies.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -1225,10 +1264,21 @@ class EnvironmentRefreshFromProductionView(APIView):
         except (NotImplementedError, RuntimeError) as exc:
             return _unavailable("backup_engine_unavailable", exc)
 
+        scrub_sql = getattr(getattr(staging.project, "runtime_config", None), "staging_scrub_sql", "") or ""
         if staging.project.stack == "odoo":
             neutralized = ["database.is_neutralized flag set (Odoo's real `odoo neutralize` command)", "non-essential scheduled actions (ir.cron) deactivated"]
+            neutralization_note = "Odoo's own database-level neutralization ran for real."
+        elif scrub_sql.strip():
+            neutralized = ["staging_scrub_sql applied (your own configured SQL)"]
+            neutralization_note = "Your project's configured staging_scrub_sql ran against this environment's database."
         else:
             neutralized = []
+            neutralization_note = (
+                "No generic database-level neutralization exists for this stack -- your app can check the "
+                "RUNCIFY_ENVIRONMENT_KIND environment variable (set to 'staging' here) to disable real "
+                "integrations itself, or set ProjectRuntimeConfig.staging_scrub_sql to have Runcify run your "
+                "own SQL here on every refresh."
+            )
         record(
             "environment.refreshed_from_production",
             staging,
@@ -1240,13 +1290,7 @@ class EnvironmentRefreshFromProductionView(APIView):
             {
                 "refreshed": True,
                 "source_backup_id": str(pre_refresh_backup.id) if pre_refresh_backup else None,
-                "neutralization_note": (
-                    "Odoo's own database-level neutralization ran for real."
-                    if staging.project.stack == "odoo"
-                    else "No generic database-level neutralization exists for this stack -- your app can check the "
-                    "RUNCIFY_ENVIRONMENT_KIND environment variable (set to 'staging' here) to disable real "
-                    "integrations itself."
-                ),
+                "neutralization_note": neutralization_note,
                 "neutralized": neutralized,
             }
         )

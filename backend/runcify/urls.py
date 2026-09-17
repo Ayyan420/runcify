@@ -5,6 +5,7 @@ from django.shortcuts import redirect
 from django.urls import include, path
 from django.conf import settings
 
+from accounts.mfa import staff_mfa_view
 from billing.webhooks import PaymentWebhookView
 from github_integration.webhooks import GitHubWebhookView
 
@@ -16,6 +17,9 @@ def root_view(request):
 
 urlpatterns = [
     path("", root_view, name="site-root"),
+    # Must be listed before admin.site.urls -- StaffMFAMiddleware redirects
+    # every other /admin/ path here until this session verifies its emailed code.
+    path("admin/mfa/", staff_mfa_view, name="staff_mfa"),
     path("admin/", admin.site.urls),  # docs/dev/01-architecture-overview.md: MVP Ops Panel
     path("api/healthz/", lambda request: JsonResponse({"status": "ok"})),
     path("api/auth/", include("accounts.urls")),

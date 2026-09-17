@@ -17,11 +17,96 @@ from django.utils import timezone
 from audit.models import record
 from branding.alerts import alert_operator
 from branding.models import PlatformConfig
-from deployment_engine.adapter import get_engine
+from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment, Environment
 from notifications.utils import notify_project
+
+# How many extra wait windows (deployment_engine/coolify_engine.py's
+# _wait_for_deployment, ~900s each) a build gets before a still-unresolved
+# status is actually treated as failed. A large image pull or cold
+# nixpacks/build cache can legitimately outrun one window.
+_MAX_DEPLOY_WAIT_EXTENSIONS = 3
+
+
+def _fail_deployment(deployment, environment, reason, **metadata):
+    # docs/dev/05-deployment-engine-adapter.md: a failed deploy must never
+    # replace a healthy running environment -- we simply don't touch
+    # environment.status here.
+    deployment.status = "failed"
+    deployment.finished_at = timezone.now()
+    if "error" in metadata:
+        deployment.log_ref = str(metadata["error"])
+        deployment.save(update_fields=["status", "finished_at", "log_ref"])
+    else:
+        deployment.save(update_fields=["status", "finished_at"])
+    record("deployment.failed", deployment, metadata={"reason": reason, **metadata})
+    notify_project(
+        environment.project, "deployment_failed",
+        f"Deployment failed on {environment.kind} ({environment.branch})",
+        (metadata.get("error") or metadata.get("detail") or reason)[:2000], severity="critical",
+    )
+
+
+def _finish_deploy(deployment, environment, engine, handle):
+    """
+    Health check + success, shared by the normal deploy path and by
+    resume_deployment_wait's path after a DeploymentStillBuilding resume,
+    so a slow build that eventually finishes goes through the exact same
+    finish sequence either way.
+    """
+    deployment.status = "deploying"
+    deployment.image_ref = handle.image_ref
+    deployment.save(update_fields=["status", "image_ref"])
+
+    # A Coolify deployment reporting "finished" (waited for inside
+    # engine.deploy()) means the new container has *started* -- not that
+    # its own Docker healthcheck has converged yet
+    # (health_check_start_period/interval/retries is a separate, slightly
+    # slower clock). A single immediate inspect() here raced that and
+    # failed perfectly good deploys outright. Only surfaced by real
+    # Django/Odoo deploys that happened to get inspected right in that
+    # gap; FakeEngine's status is synchronous and never has this race.
+    status = engine.inspect(environment)
+    for _ in range(5):
+        if status.healthy:
+            break
+        time.sleep(3)
+        status = engine.inspect(environment)
+    if not status.healthy:
+        return _fail_deployment(deployment, environment, "health_check_failed", detail=status.detail)
+
+    environment.status = "running"
+    environment.container_ref = handle.container_ref
+    environment.save(update_fields=["status", "container_ref"])
+
+    deployment.status = "succeeded"
+    deployment.finished_at = timezone.now()
+    deployment.save(update_fields=["status", "finished_at"])
+    record("deployment.succeeded", deployment)
+
+
+@shared_task(bind=True, max_retries=0)
+def resume_deployment_wait(self, deployment_id, attempt=1):
+    """Continues waiting on a build already in progress after a DeploymentStillBuilding -- never re-triggers engine.deploy()."""
+    deployment = Deployment.objects.select_related("environment__project").get(id=deployment_id)
+    environment = deployment.environment
+    engine = get_engine()
+    try:
+        with environment_deploy_lock(environment.id):
+            try:
+                handle = engine.wait_for_deploy(environment, deployment.image_ref)
+            except DeploymentStillBuilding as exc:
+                if attempt >= _MAX_DEPLOY_WAIT_EXTENSIONS:
+                    return _fail_deployment(deployment, environment, "build_timed_out", error=str(exc))
+                resume_deployment_wait.apply_async(args=[deployment_id, attempt + 1], countdown=30)
+                return
+            except Exception as exc:
+                return _fail_deployment(deployment, environment, "build_failed", error=str(exc))
+            _finish_deploy(deployment, environment, engine, handle)
+    except EnvironmentLocked:
+        resume_deployment_wait.apply_async(args=[deployment_id, attempt], countdown=15)
 
 
 @shared_task(bind=True, max_retries=0)
@@ -38,56 +123,17 @@ def run_deployment(self, deployment_id):
             engine = get_engine()
             try:
                 handle = engine.deploy(environment, deployment.git_commit_sha)
+            except DeploymentStillBuilding as exc:
+                # Not a failure -- see resume_deployment_wait.
+                deployment.status = "deploying"
+                deployment.image_ref = exc.resume_token
+                deployment.save(update_fields=["status", "image_ref"])
+                resume_deployment_wait.apply_async(args=[deployment_id], countdown=30)
+                return
             except Exception as exc:
-                # docs/dev/05-deployment-engine-adapter.md: a failed deploy
-                # must never replace a healthy running environment -- we
-                # simply don't touch environment.status here.
-                deployment.status = "failed"
-                deployment.finished_at = timezone.now()
-                deployment.log_ref = str(exc)
-                deployment.save(update_fields=["status", "finished_at", "log_ref"])
-                record("deployment.failed", deployment, metadata={"error": str(exc)})
-                notify_project(
-                    environment.project, "deployment_failed",
-                    f"Deployment failed on {environment.kind} ({environment.branch})",
-                    str(exc)[:2000], severity="critical",
-                )
-                return
+                return _fail_deployment(deployment, environment, "build_failed", error=str(exc))
 
-            deployment.status = "deploying"
-            deployment.image_ref = handle.image_ref
-            deployment.save(update_fields=["status", "image_ref"])
-
-            # A Coolify deployment reporting "finished" (waited for inside
-            # engine.deploy()) means the new container has *started* --
-            # not that its own Docker healthcheck has converged yet
-            # (health_check_start_period/interval/retries is a separate,
-            # slightly slower clock). A single immediate inspect() here
-            # raced that and failed perfectly good deploys outright. Only
-            # surfaced by real Django/Odoo deploys that happened to get
-            # inspected right in that gap; FakeEngine's status is
-            # synchronous and never has this race.
-            status = engine.inspect(environment)
-            for _ in range(5):
-                if status.healthy:
-                    break
-                time.sleep(3)
-                status = engine.inspect(environment)
-            if not status.healthy:
-                deployment.status = "failed"
-                deployment.finished_at = timezone.now()
-                deployment.save(update_fields=["status", "finished_at"])
-                record("deployment.failed", deployment, metadata={"reason": "health check failed", "detail": status.detail})
-                return
-
-            environment.status = "running"
-            environment.container_ref = handle.container_ref
-            environment.save(update_fields=["status", "container_ref"])
-
-            deployment.status = "succeeded"
-            deployment.finished_at = timezone.now()
-            deployment.save(update_fields=["status", "finished_at"])
-            record("deployment.succeeded", deployment)
+            _finish_deploy(deployment, environment, engine, handle)
 
     except EnvironmentLocked:
         # Another deploy is in flight -- re-queue behind it rather than

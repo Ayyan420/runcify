@@ -75,6 +75,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # accounts/mfa.py: gates every /admin/ request behind an emailed code,
+    # once per session -- must come after AuthenticationMiddleware (needs
+    # request.user) and before anything that assumes a fully-trusted staff session.
+    "accounts.mfa.StaffMFAMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

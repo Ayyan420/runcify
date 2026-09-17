@@ -3,13 +3,20 @@
 {% block content %}
 <div class="px-4 sm:px-6 lg:px-8 py-6 max-w-2xl">
   <p class="text-sm text-base-500 dark:text-base-400 mb-6">
-    This sends the same message to every active project's dashboard
-    ({{ project_count }} project{{ project_count|pluralize }} right now) --
-    e.g. planned platform maintenance. Kind is always "Message from
+    This sends the same message to every active project's dashboard, or
+    just the projects on one plan
+    ({{ project_count }} project{{ project_count|pluralize }} active in
+    total right now) -- e.g. planned platform maintenance, or a notice
+    only relevant to one plan tier. Kind is always "Message from
     operator", same as sending to one project.
   </p>
   <form method="post" class="flex flex-col gap-4">
     {% csrf_token %}
+
+    <div class="flex flex-col gap-2">
+      <label class="text-sm font-semibold text-base-600 dark:text-base-300" for="id_plan">Plan</label>
+      {{ form.plan }}
+    </div>
 
     <div class="flex flex-col gap-2">
       <label class="text-sm font-semibold text-base-600 dark:text-base-300" for="id_severity">Severity</label>
@@ -31,7 +38,7 @@
 
     <div class="flex items-center gap-3 mt-2">
       <button type="submit" class="bg-primary-600 border border-primary-600 font-medium px-3 py-2 rounded-default text-white text-sm hover:bg-primary-700 hover:border-primary-700">
-        Send to {{ project_count }} project{{ project_count|pluralize }}
+        Send broadcast
       </button>
       <a href="../" class="text-sm text-base-500 dark:text-base-400 hover:text-base-700 dark:hover:text-base-200">Cancel</a>
     </div>

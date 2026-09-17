@@ -30,6 +30,22 @@ class DeploymentHandle:
     container_ref: str
 
 
+class DeploymentStillBuilding(RuntimeError):
+    """
+    Raised by an engine's deploy() when its own wait/timeout window elapsed
+    before the build reported a terminal status -- a slow build (large
+    image pull, cold cache) is not the same as a failed one, and must not
+    be reported to the customer as "failed". `resume_token` is whatever the
+    engine needs to check on this same build again later (e.g. Coolify's
+    deployment_uuid) via wait_for_deploy(), instead of re-triggering a
+    brand new deploy.
+    """
+
+    def __init__(self, message: str, resume_token: str):
+        super().__init__(message)
+        self.resume_token = resume_token
+
+
 @dataclass
 class EnvironmentMetrics:
     """
@@ -95,6 +111,15 @@ class ShellTarget:
 class DeploymentEngine(Protocol):
     def deploy(self, environment, commit_sha: str) -> DeploymentHandle: ...
 
+    def wait_for_deploy(self, environment, resume_token: str) -> DeploymentHandle:
+        """
+        Resume waiting on a build already in progress, identified by a
+        prior DeploymentStillBuilding's resume_token. Must not trigger a
+        new deploy. May itself raise DeploymentStillBuilding again if the
+        build is still not done.
+        """
+        ...
+
     def stop(self, environment) -> None: ...
 
     def inspect(self, environment) -> EnvironmentStatus: ...
@@ -158,18 +183,20 @@ class DeploymentEngine(Protocol):
         docs/dev/20-staging-refresh.md's "neutralize" step -- called after
         restore_data() puts a real production snapshot into a non-production
         environment, so nothing copied in from production can fire for real.
-        Only meaningful for the Odoo stack, which has an actual mechanism
-        for this (Odoo's own built-in `odoo neutralize` CLI command --
-        confirmed real: it sets ir_config_parameter's
+        Odoo has an actual built-in mechanism for this (`odoo neutralize`
+        -- confirmed real: it sets ir_config_parameter's
         "database.is_neutralized" flag, which Odoo's own payment/mail/iap
         modules check before doing anything real, and deactivates
-        non-essential ir.cron jobs). Other stacks have no equivalent --
-        Runcify has no generic way to know what an arbitrary app's own
-        database schema considers "a real secret" or "a live integration",
-        so it does not pretend to neutralize anything for them; those
+        non-essential ir.cron jobs). Other stacks have no such built-in
+        mechanism -- Runcify has no generic way to know what an arbitrary
+        app's own database schema considers "a real secret" or "a live
+        integration", so nothing is scrubbed there by default; those
         stacks get RUNCIFY_ENVIRONMENT_KIND (see coolify_engine.py's
         _builtin_env) so the app itself can self-neutralize if it chooses
-        to check it. Returns None where neutralization isn't applicable.
+        to check it, plus an explicit opt-in (ProjectRuntimeConfig.
+        staging_scrub_sql) for raw SQL the customer wants run against
+        their own staging/development database on every refresh. Returns
+        None where nothing is configured/applicable.
         """
         return None
 

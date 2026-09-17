@@ -30,7 +30,7 @@ class PlanSerializer(serializers.ModelSerializer):
             "staging_cpu", "staging_ram_mb",
             "storage_gb", "included_staging_count",
             "backup_retention_daily", "backup_retention_weekly", "scheduled_backups_per_day",
-            "requires_dedicated_server", "max_extra_ram_gb", "max_extra_storage_gb",
+            "requires_dedicated_server", "max_extra_ram_gb", "max_extra_storage_gb", "max_extra_staging_count",
             "price_monthly_cents", "price_annual_cents", "currency_code",
             "extra_staging_monthly_cents", "extra_staging_annual_cents",
             "extra_storage_gb_monthly_cents", "extra_ram_gb_monthly_cents",

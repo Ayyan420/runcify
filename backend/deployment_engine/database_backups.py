@@ -147,6 +147,27 @@ def dump_database(database: str, db_url: str) -> bytes:
     raise DatabaseBackupError(f"Unsupported database backup type: {database}")
 
 
+def run_sql(database: str, db_url: str, sql: str) -> None:
+    """
+    Runs arbitrary customer-supplied SQL against `db_url` -- currently
+    used only for ProjectRuntimeConfig.staging_scrub_sql (coolify_engine.
+    CoolifyEngine.neutralize's non-Odoo path), immediately after
+    restore_data() puts a real production snapshot into a staging/
+    development environment. Never call this against a production
+    environment's db_url.
+    """
+    if database not in ("postgres", "mysql", "mariadb"):
+        raise DatabaseBackupError(f"staging_scrub_sql isn't supported for database type {database!r}.")
+    if not db_url:
+        raise DatabaseBackupError("This environment has no internal database URL to run scrub SQL against.")
+    payload = sql.encode("utf-8")
+    if database == "postgres":
+        _run_postgres_tool("psql", [db_url], db_url, input_data=payload)
+        return
+    db_url = _resolve_local_docker_host(db_url)
+    _run(["mysql", *_mysql_args(db_url)], input_data=payload)
+
+
 def restore_database(database: str, db_url: str, data: bytes) -> None:
     backup_database, fmt, payload = _unwrap(data)
     if backup_database != database:

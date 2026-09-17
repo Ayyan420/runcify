@@ -23,6 +23,7 @@ from decouple import config
 
 from deployment_engine.adapter import (
     DeploymentHandle,
+    DeploymentStillBuilding,
     EnvironmentMetrics,
     EnvironmentStatus,
     LogLine,
@@ -31,7 +32,7 @@ from deployment_engine.adapter import (
     ShellTarget,
     SlowRoute,
 )
-from deployment_engine.database_backups import dump_database, restore_database
+from deployment_engine.database_backups import dump_database, restore_database, run_sql
 from deployment_engine.loki import LokiClient, LokiUnavailable
 from deployment_engine.prometheus import PrometheusClient
 
@@ -653,7 +654,20 @@ class CoolifyEngine:
             if status in ("failed", "cancelled-by-user"):
                 raise CoolifyAPIError(f"Coolify deployment {deployment_uuid} did not succeed (status={status}).")
             time.sleep(poll_interval_seconds)
-        raise CoolifyAPIError(f"Coolify deployment {deployment_uuid} did not finish within {timeout_seconds}s.")
+        # Not a failure -- Coolify never reported a terminal status inside
+        # this window, which a large image pull or cold nixpacks cache can
+        # legitimately exceed. Let the caller check back later against the
+        # same deployment_uuid instead of reporting a possibly-still-good
+        # build as failed.
+        raise DeploymentStillBuilding(
+            f"Coolify deployment {deployment_uuid} did not finish within {timeout_seconds}s.",
+            resume_token=deployment_uuid,
+        )
+
+    def wait_for_deploy(self, environment, resume_token: str) -> DeploymentHandle:
+        """Resume waiting on a build already queued/running in Coolify -- does not trigger a new deploy."""
+        self._wait_for_deployment(resume_token)
+        return DeploymentHandle(image_ref=resume_token, container_ref=environment.container_ref)
 
     def stop(self, environment) -> None:
         if environment.container_ref:
@@ -892,19 +906,37 @@ class CoolifyEngine:
         """
         docs/dev/20-staging-refresh.md: called after restore_data() puts a
         real production snapshot into a staging/development environment.
-        Uses Odoo's own real `odoo neutralize` CLI command -- confirmed
-        against a real deploy: it sets ir_config_parameter's
+
+        Odoo gets a real, built-in mechanism for this -- confirmed against
+        a real deploy: `odoo neutralize` sets ir_config_parameter's
         "database.is_neutralized" flag (which Odoo's own payment/mail/iap
         modules check before doing anything real) and deactivates
         non-essential ir.cron jobs. Not the fake no-op the API used to
         claim happened -- see environments/views.py's
         EnvironmentRefreshFromProductionView, which previously just logged
         a hardcoded list of strings without neutralizing anything at all.
+
+        Every other stack has no such built-in mechanism -- Runcify has no
+        generic way to know which columns of an arbitrary customer schema
+        hold real PII/secrets, so by default this scrubs nothing there,
+        same as always. What it now does instead: if the project has
+        ProjectRuntimeConfig.staging_scrub_sql configured, that customer-
+        supplied SQL runs directly against `environment`'s (staging/
+        development, never production) database right here -- an explicit
+        opt-in for a customer who wants the platform to also redact/null
+        out specific columns, on top of (or instead of) their own app
+        self-neutralizing via RUNCIFY_ENVIRONMENT_KIND (_builtin_env
+        above). Still returns None with nothing configured.
         """
-        if environment.project.stack != "odoo":
+        if environment.project.stack == "odoo":
+            command = f'odoo neutralize {self._ODOO_CONNECTION_FLAGS}'
+            return self._execute_application_command(environment, command)
+
+        scrub_sql = getattr(self._runtime(environment), "staging_scrub_sql", "") or ""
+        if not scrub_sql.strip():
             return None
-        command = f'odoo neutralize {self._ODOO_CONNECTION_FLAGS}'
-        return self._execute_application_command(environment, command)
+        run_sql(environment.project.database, environment.db_url, scrub_sql)
+        return ShellResult(output="staging_scrub_sql applied", exit_code=0)
 
     def set_maintenance_mode(self, environment, enabled: bool) -> None:
         environment.maintenance_mode = enabled

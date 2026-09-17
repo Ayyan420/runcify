@@ -28,10 +28,10 @@ class PlanAdmin(admin.ModelAdmin):
         ("Staging resources", {"fields": ["staging_cpu", "staging_ram_mb", "included_staging_count"]}),
         ("Storage and backups", {"fields": ["storage_gb", "backup_retention_daily", "backup_retention_weekly", "scheduled_backups_per_day"]}),
         (
-            "Extra RAM / storage add-ons",
+            "Extra RAM / storage / staging add-ons",
             {
-                "description": "How far a customer can dial extra RAM/storage up on this plan. 0 means this plan doesn't offer that add-on at all -- the customer has to upgrade plans instead.",
-                "fields": ["max_extra_ram_gb", "max_extra_storage_gb"],
+                "description": "How far a customer can dial extra RAM/storage/staging up on this plan. 0 means this plan doesn't offer that add-on at all -- the customer has to upgrade plans instead.",
+                "fields": ["max_extra_ram_gb", "max_extra_storage_gb", "max_extra_staging_count"],
             },
         ),
         ("Computed price", {"fields": ["price_monthly_cents", "price_annual_cents"]}),

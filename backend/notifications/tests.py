@@ -1,7 +1,10 @@
 from django.contrib.auth import get_user_model
+
+from accounts.mfa import login_as_verified_staff
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from audit.models import AuditEvent
 from billing.models import Plan
 from infrastructure.models import Server
 from notifications.models import Notification
@@ -209,7 +212,7 @@ class OperatorMessageAdminTests(_ProjectFixtureTestCase):
         from django.test import Client
 
         client = Client()
-        client.force_login(self.staff)
+        login_as_verified_staff(client, self.staff)
         res = client.post(
             "/admin/notifications/notification/add/",
             {
@@ -224,6 +227,12 @@ class OperatorMessageAdminTests(_ProjectFixtureTestCase):
         notification = Notification.objects.get(project=self.project, title="Scheduled maintenance tonight")
         self.assertEqual(notification.kind, "operator_message")
         self.assertEqual(notification.severity, "warning")
+
+        # Operator notification actions previously left no audit trail --
+        # a staff member could message any customer's dashboard with
+        # nothing recording who did it or when.
+        event = AuditEvent.objects.get(action="notification.sent", target_id=notification.id)
+        self.assertEqual(event.actor_user_id, self.staff.id)
 
     def test_operator_can_broadcast_to_every_active_project(self):
         other_workspace = Workspace.objects.create(name="Other Workspace", owner=self.other_user)
@@ -252,7 +261,7 @@ class OperatorMessageAdminTests(_ProjectFixtureTestCase):
         from django.test import Client
 
         client = Client()
-        client.force_login(self.staff)
+        login_as_verified_staff(client, self.staff)
         res = client.post(
             "/admin/notifications/notification/broadcast/",
             {"severity": "critical", "title": "Platform maintenance", "message": "Down 2-4am UTC."},
@@ -263,12 +272,58 @@ class OperatorMessageAdminTests(_ProjectFixtureTestCase):
             notification = Notification.objects.get(project=project, title="Platform maintenance")
             self.assertEqual(notification.kind, "operator_message")
             self.assertEqual(notification.severity, "critical")
+            event = AuditEvent.objects.get(action="notification.broadcast_sent", target_id=project.id)
+            self.assertEqual(event.actor_user_id, self.staff.id)
+
+    def test_operator_can_broadcast_to_only_one_plan(self):
+        """
+        A broadcast used to always fan out to every active project --
+        there was no way to notify "everyone on plan X" without also
+        hitting every other plan's projects. Selecting a plan on the
+        broadcast form must scope it to just that plan's projects.
+        """
+        other_workspace = Workspace.objects.create(name="Other Workspace 2", owner=self.other_user)
+        second_plan = Plan.objects.create(
+            name="Starter 3", stack="any",
+            production_cpu=1, production_ram_mb=1024, production_workers=0,
+            staging_cpu=1, staging_ram_mb=1024, storage_gb=10,
+            included_staging_count=1, backup_retention_daily=7, backup_retention_weekly=4,
+            scheduled_backups_per_day=1, price_monthly_cents=1000, price_annual_cents=10000,
+        )
+        other_client = APIClient()
+        other_client.force_authenticate(self.other_user)
+        res = other_client.post(
+            "/api/projects/",
+            {
+                "name": "Plan-Filtered App", "stack": "node", "stack_version": "node-22", "database": "postgres",
+                "plan_id": str(second_plan.id), "billing_period": "monthly", "start_trial": True,
+                "installation_id": "manual-test-3", "repo_full_name": "example/plan-filtered-app", "default_branch": "main",
+                "staging_branches": ["staging"], "repo_source": "imported",
+                "runtime_config": {"start_command": "npm run start", "app_port": 3000, "health_check_path": "/"},
+            },
+            format="json",
+        )
+        assert res.status_code == 201, res.data
+        other_project = Project.objects.get(name="Plan-Filtered App")
+
+        from django.test import Client
+
+        client = Client()
+        login_as_verified_staff(client, self.staff)
+        res = client.post(
+            "/admin/notifications/notification/broadcast/",
+            {"plan": str(self.plan.id), "severity": "info", "title": "Starter-only notice", "message": "Only for Starter."},
+        )
+        self.assertEqual(res.status_code, 302, res.content)
+
+        self.assertTrue(Notification.objects.filter(project=self.project, title="Starter-only notice").exists())
+        self.assertFalse(Notification.objects.filter(project=other_project, title="Starter-only notice").exists())
 
     def test_kind_cannot_be_spoofed_as_an_automated_kind(self):
         from django.test import Client
 
         client = Client()
-        client.force_login(self.staff)
+        login_as_verified_staff(client, self.staff)
         client.post(
             "/admin/notifications/notification/add/",
             {
