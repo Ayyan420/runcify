@@ -103,6 +103,16 @@ class Deployment(TimestampedModel):
         ("succeeded", "Succeeded"),
         ("failed", "Failed"),
         ("rolled_back", "Rolled back"),
+        # environments/tasks.py's _is_superseded(): a deployment that was
+        # still queued (waiting behind environment_deploy_lock, never
+        # actually reached engine.deploy()) when a newer push/redeploy for
+        # the same environment arrived. Rapid successive pushes used to
+        # each queue a real, full build strictly behind the last -- N
+        # pushes meant N real builds ran in order even though only the
+        # final one's result ever mattered. Only ever applied before any
+        # real engine work started; a build already in progress always
+        # finishes rather than being interrupted mid-flight.
+        ("cancelled", "Cancelled (superseded by a newer push)"),
     ]
     TRIGGERED_BY_CHOICES = [
         ("push", "Push"), ("manual", "Manual"), ("rollback", "Automatic rollback"),

@@ -30,6 +30,32 @@ from notifications.utils import notify_project
 _MAX_DEPLOY_WAIT_EXTENSIONS = 3
 
 
+def _is_superseded(deployment) -> bool:
+    """
+    True when a newer Deployment already exists for this same environment
+    -- meaning this one, if it hasn't reached engine.deploy() yet, is
+    chasing a commit the branch has already moved past. Rapid successive
+    pushes each create their own real Deployment + Celery task; without
+    this, environment_deploy_lock made them queue strictly behind each
+    other (never run concurrently -- correct), but nothing stopped every
+    single one from still running its own real, full build in turn, even
+    though only the last one's result would ever matter. Checked before
+    trying the lock at all, and again immediately after acquiring it, so
+    at most one build is ever "wasted" (whichever was already actually
+    building when a flurry of pushes arrived) rather than N-1 of them.
+    """
+    return Deployment.objects.filter(
+        environment_id=deployment.environment_id, created_at__gt=deployment.created_at
+    ).exclude(id=deployment.id).exists()
+
+
+def _cancel_superseded(deployment) -> None:
+    deployment.status = "cancelled"
+    deployment.finished_at = timezone.now()
+    deployment.save(update_fields=["status", "finished_at"])
+    record("deployment.cancelled", deployment, reason="superseded_by_newer_push")
+
+
 def _fail_deployment(deployment, environment, reason, **metadata):
     # docs/dev/05-deployment-engine-adapter.md: a failed deploy must never
     # replace a healthy running environment -- we simply don't touch
@@ -114,8 +140,14 @@ def run_deployment(self, deployment_id):
     deployment = Deployment.objects.select_related("environment__project").get(id=deployment_id)
     environment = deployment.environment
 
+    if _is_superseded(deployment):
+        return _cancel_superseded(deployment)
+
     try:
         with environment_deploy_lock(environment.id):
+            if _is_superseded(deployment):
+                return _cancel_superseded(deployment)
+
             deployment.status = "building"
             deployment.started_at = timezone.now()
             deployment.save(update_fields=["status", "started_at"])

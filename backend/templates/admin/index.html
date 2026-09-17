@@ -89,6 +89,8 @@
                             {% component "unfold/helpers/label.html" with variant="success" text=deployment.get_status_display %}{% endcomponent %}
                         {% elif deployment.status == "failed" or deployment.status == "rolled_back" %}
                             {% component "unfold/helpers/label.html" with variant="danger" text=deployment.get_status_display %}{% endcomponent %}
+                        {% elif deployment.status == "cancelled" %}
+                            {% component "unfold/helpers/label.html" with variant="info" text=deployment.get_status_display %}{% endcomponent %}
                         {% else %}
                             {% component "unfold/helpers/label.html" with variant="warning" text=deployment.get_status_display %}{% endcomponent %}
                         {% endif %}

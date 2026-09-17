@@ -217,7 +217,8 @@ export type DeploymentStatus =
   | "deploying"
   | "succeeded"
   | "failed"
-  | "rolled_back";
+  | "rolled_back"
+  | "cancelled";
 
 export interface Deployment {
   id: string;

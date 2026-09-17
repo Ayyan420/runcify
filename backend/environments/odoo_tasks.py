@@ -20,6 +20,7 @@ from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment
+from environments.tasks import _cancel_superseded, _is_superseded
 from github_integration.client import GitHubIntegrationError, ensure_dockerfile
 
 # Self-contained Dockerfile committed straight into the customer's own
@@ -143,8 +144,14 @@ def run_odoo_deployment(self, deployment_id):
     def _fail(reason, **metadata):
         _fail_odoo_deployment(engine, environment, deployment, reason, **metadata)
 
+    if _is_superseded(deployment):
+        return _cancel_superseded(deployment)
+
     try:
         with environment_deploy_lock(environment.id):
+            if _is_superseded(deployment):
+                return _cancel_superseded(deployment)
+
             deployment.status = "building"
             deployment.started_at = timezone.now()
             deployment.save(update_fields=["status", "started_at"])

@@ -827,6 +827,101 @@ class DeploymentStillBuildingResumeTests(_ProjectFixtureTestCase):
         mock_apply_async.assert_not_called()
 
 
+class SupersededDeploymentCancellationTests(_ProjectFixtureTestCase):
+    """
+    environments/tasks.py's _is_superseded(): rapid successive pushes
+    each queued their own real, full build strictly behind the last
+    (environment_deploy_lock correctly prevented them running
+    concurrently) -- but nothing stopped every single one from still
+    running in turn, even though only the final push's result would ever
+    matter. A queued-but-not-yet-building deployment is now cancelled
+    outright the moment a newer one for the same environment exists;
+    a build already past that point always finishes uninterrupted.
+    """
+
+    def test_older_queued_deployment_is_cancelled_when_a_newer_one_exists(self):
+        from environments.tasks import run_deployment
+
+        older = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+        Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="push")
+
+        with patch("environments.tasks.get_engine") as mock_get_engine:
+            run_deployment(older.id)
+
+        older.refresh_from_db()
+        self.assertEqual(older.status, "cancelled")
+        mock_get_engine.return_value.deploy.assert_not_called()
+
+    def test_the_newest_deployment_still_builds_normally(self):
+        from environments.tasks import run_deployment
+
+        Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+        newest = Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="push")
+
+        with patch("environments.tasks.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="app-1")
+            mock_get_engine.return_value.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            run_deployment(newest.id)
+
+        newest.refresh_from_db()
+        self.assertEqual(newest.status, "succeeded")
+        mock_get_engine.return_value.deploy.assert_called_once_with(self.production, "b" * 40)
+
+    def test_a_deployment_with_no_newer_sibling_is_unaffected(self):
+        from environments.tasks import run_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+
+        with patch("environments.tasks.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="app-1")
+            mock_get_engine.return_value.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            run_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "succeeded")
+
+    def test_a_newer_deployment_on_a_different_environment_does_not_cancel_this_one(self):
+        from environments.tasks import run_deployment
+
+        deployment = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+        Deployment.objects.create(environment=self.staging, git_commit_sha="b" * 40, triggered_by="push")
+
+        with patch("environments.tasks.get_engine") as mock_get_engine:
+            mock_get_engine.return_value.deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="app-1")
+            mock_get_engine.return_value.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="app-1")
+            run_deployment(deployment.id)
+
+        deployment.refresh_from_db()
+        self.assertEqual(deployment.status, "succeeded")
+
+    def test_cancellation_is_recorded_in_the_audit_trail(self):
+        from audit.models import AuditEvent
+        from environments.tasks import run_deployment
+
+        older = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+        Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="push")
+
+        with patch("environments.tasks.get_engine"):
+            run_deployment(older.id)
+
+        self.assertTrue(AuditEvent.objects.filter(action="deployment.cancelled", target_id=older.id).exists())
+
+
+class OdooSupersededDeploymentCancellationTests(_OdooProjectFixtureTestCase):
+    def test_older_queued_odoo_deployment_is_cancelled_when_a_newer_one_exists(self):
+        from environments.odoo_tasks import run_odoo_deployment
+
+        older = Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, triggered_by="push")
+        Deployment.objects.create(environment=self.production, git_commit_sha="b" * 40, triggered_by="push")
+
+        with patch("environments.odoo_tasks.get_engine") as mock_get_engine:
+            run_odoo_deployment(older.id)
+
+        older.refresh_from_db()
+        self.assertEqual(older.status, "cancelled")
+        mock_get_engine.return_value.deploy.assert_not_called()
+
+
 class ExtraRamAppliesToRealContainerLimitTests(_ProjectFixtureTestCase):
     """
     billing.Subscription.extra_ram_gb is a real, billed add-on (billing/
