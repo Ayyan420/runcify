@@ -9,7 +9,7 @@ from audit.models import record
 from billing.models import Invoice, Plan, Subscription
 from billing.providers.registry import get_provider
 from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
-from infrastructure.models import min_free_disk_percent
+from infrastructure.models import Server, min_free_disk_percent
 
 
 def _billing_role(user, project):
@@ -226,6 +226,34 @@ class SubscriptionChangePlanView(APIView):
                         status=409,
                     )
 
+            # A plan newly requiring a dedicated server used to change
+            # nothing about where this project's environments actually
+            # ran -- deployment_engine/placement.py only ever consulted
+            # dedicated-server assignment at first deploy, never on a
+            # later upgrade. A customer could pay dedicated-tier pricing
+            # forever while quietly still running on shared hosting.
+            dedicated_server = None
+            needs_dedicated_migration = False
+            if new_plan.requires_dedicated_server:
+                dedicated_server = Server.objects.filter(
+                    is_dedicated=True, dedicated_to_workspace=subscription.project.workspace, status="active"
+                ).first()
+                if not dedicated_server:
+                    return Response(
+                        {
+                            "error": {
+                                "code": "no_dedicated_server",
+                                "message": (
+                                    f"'{new_plan.name}' requires a dedicated server, but none is assigned to this "
+                                    "workspace yet. An operator must provision one and register it before this "
+                                    "upgrade can complete."
+                                ),
+                            }
+                        },
+                        status=409,
+                    )
+                needs_dedicated_migration = not production or production.server_id != dedicated_server.id
+
             try:
                 provider = get_provider(subscription.payment_provider or "stripe")
                 subscription.billing_period = billing_period
@@ -241,13 +269,26 @@ class SubscriptionChangePlanView(APIView):
                 "subscription.plan_changed", subscription, actor=request.user,
                 from_plan=old_plan_name, to_plan=new_plan.name,
             )
-            # Without this, the new plan's real CPU/RAM never actually
-            # reaches the running container until whatever unrelated
-            # deploy the customer happens to trigger next -- see
-            # billing/tasks.py's redeploy_project_environments().
-            from billing.tasks import redeploy_project_environments
 
-            redeploy_project_environments(subscription)
+            if needs_dedicated_migration:
+                # Real infrastructure move (backup -> teardown -> redeploy
+                # on the dedicated server -> restore -> health check), not
+                # just a resource-limit redeploy -- see
+                # environments/dedicated_migration_tasks.py. Every
+                # environment moves, not just production, since a
+                # dedicated server is pinned to the whole workspace.
+                from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+                for env in subscription.project.environments.exclude(status="deleting"):
+                    migrate_environment_to_dedicated_server.delay(env.id, dedicated_server.id)
+            else:
+                # Without this, the new plan's real CPU/RAM never actually
+                # reaches the running container until whatever unrelated
+                # deploy the customer happens to trigger next -- see
+                # billing/tasks.py's redeploy_project_environments().
+                from billing.tasks import redeploy_project_environments
+
+                redeploy_project_environments(subscription)
             return Response({"changed": True, "checkout_required": False, "plan_id": str(new_plan.id), "plan_name": new_plan.name})
 
         subscription.pending_plan = new_plan

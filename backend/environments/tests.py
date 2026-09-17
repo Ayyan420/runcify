@@ -310,6 +310,214 @@ class _ProjectFixtureTestCase(TestCase):
         self.staging = self.project.environments.get(kind="staging")
 
 
+class DedicatedServerMigrationTests(_ProjectFixtureTestCase):
+    """
+    environments/dedicated_migration_tasks.py: a plan upgrade requiring a
+    dedicated server used to change nothing about where the project's
+    environments actually ran -- placement only ever ran at first deploy.
+    Mirrors odoo_tasks.py's proven backup -> risky op -> health check ->
+    rollback shape: engine is fully mocked so every branch (success, each
+    failure point, the DeploymentStillBuilding resume) is exercised
+    directly without needing real infrastructure.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.dedicated_server = Server.objects.create(
+            name="dedicated-1", provider="other", region="local", hostname_or_ip="127.0.0.4",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="dedicated-1",
+            is_dedicated=True, dedicated_to_workspace=self.workspace,
+        )
+        self.original_server_id = self.production.server_id
+
+    def _mock_engine(self, **overrides):
+        engine = Mock()
+        engine.dump_data.return_value = b"real-dump-bytes"
+        engine.deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="container-new")
+        engine.inspect.return_value = EnvironmentStatus(running=True, healthy=True, container_ref="container-new")
+        for key, value in overrides.items():
+            setattr(engine, key, value)
+        return engine
+
+    def test_never_deployed_environment_just_repoints_server(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        # This project's fixture deploy used the fake engine at setup time
+        # and never created a real Deployment(status="succeeded") row here
+        # since we're about to mock the engine fresh -- simulate "never
+        # deployed" explicitly regardless of fixture history.
+        Deployment.objects.filter(environment=self.production).delete()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.dedicated_server.id)
+        # Nothing was ever deployed, so nothing about the environment's own
+        # status changes here -- only which server its *next* deploy lands on.
+        engine.dump_data.assert_not_called()
+        engine.deploy.assert_not_called()
+        self.assertFalse(BackupRecord.objects.filter(environment=self.production).exists())
+
+    def _seed_successful_deployment(self):
+        Deployment.objects.create(environment=self.production, git_commit_sha="a" * 40, status="succeeded", triggered_by="manual")
+
+    def test_successful_migration_moves_data_and_marks_running(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+        from notifications.models import Notification
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.dedicated_server.id)
+        self.assertEqual(self.production.status, "running")
+        self.assertEqual(self.production.container_ref, "container-new")
+
+        engine.dump_data.assert_called_once()
+        engine.delete.assert_called_once()
+        engine.deploy.assert_called_once_with(self.production, "a" * 40)
+        engine.restore_data.assert_called_once_with(self.production, b"real-dump-bytes")
+
+        self.assertTrue(BackupRecord.objects.filter(environment=self.production, kind="pre_migration").exists())
+        migration_deployment = Deployment.objects.filter(environment=self.production, triggered_by="migration").first()
+        self.assertIsNotNone(migration_deployment)
+        self.assertEqual(migration_deployment.status, "succeeded")
+        self.assertTrue(Notification.objects.filter(project=self.project, kind="environment_migrated").exists())
+
+    def test_backup_failure_leaves_environment_untouched_on_original_server(self):
+        from environments.backup_storage import BackupStorageError
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            engine.dump_data.side_effect = BackupStorageError("disk full")
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.original_server_id)
+        self.assertEqual(self.production.status, "running")
+        engine.delete.assert_not_called()
+
+    def test_teardown_failure_leaves_environment_untouched_on_original_server(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            engine.delete.side_effect = RuntimeError("Coolify API 500")
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.original_server_id)
+        self.assertEqual(self.production.status, "running")
+        engine.deploy.assert_not_called()
+
+    def test_new_server_deploy_failure_rolls_back_to_original_server(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            # First call: the new-server deploy, which fails. Second call:
+            # _rollback_to_original_server's own deploy attempt, which succeeds.
+            engine.deploy.side_effect = [RuntimeError("build failed"), DeploymentHandle(image_ref="img-old", container_ref="container-old")]
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        # Rolled back -- ends up back on the original server, running again.
+        self.assertEqual(self.production.server_id, self.original_server_id)
+        self.assertEqual(self.production.status, "running")
+        engine.restore_data.assert_not_called()
+        self.assertTrue(
+            [r for r in Deployment.objects.filter(environment=self.production, triggered_by="migration")][0].status
+            == "failed"
+        )
+
+    def test_restore_failure_rolls_back_to_original_server(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            engine.restore_data.side_effect = RuntimeError("restore failed")
+            mock_get_engine.return_value = engine
+            migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.original_server_id)
+        self.assertEqual(self.production.status, "running")
+
+    def test_health_check_failure_rolls_back_to_original_server(self):
+        from environments.dedicated_migration_tasks import migrate_environment_to_dedicated_server
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine(inspect=Mock(return_value=EnvironmentStatus(running=False, healthy=False, container_ref="", detail="never came up")))
+            mock_get_engine.return_value = engine
+            with patch("environments.dedicated_migration_tasks.time.sleep"):
+                migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.server_id, self.original_server_id)
+        self.assertEqual(self.production.status, "running")
+
+    def test_still_building_resumes_without_re_deploying(self):
+        from environments.dedicated_migration_tasks import (
+            migrate_environment_to_dedicated_server,
+            resume_dedicated_migration_deploy_wait,
+        )
+
+        self._seed_successful_deployment()
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            engine.deploy.side_effect = DeploymentStillBuilding("still building", resume_token="dep-uuid-1")
+            mock_get_engine.return_value = engine
+            with patch(
+                "environments.dedicated_migration_tasks.resume_dedicated_migration_deploy_wait.apply_async"
+            ) as mock_apply_async:
+                migrate_environment_to_dedicated_server(self.production.id, self.dedicated_server.id)
+
+        self.production.refresh_from_db()
+        # Already moved to the new server and mid-build -- not rolled back,
+        # since a slow build isn't a failure.
+        self.assertEqual(self.production.server_id, self.dedicated_server.id)
+        self.assertEqual(self.production.status, "migrating")
+        mock_apply_async.assert_called_once()
+
+        migration_deployment = Deployment.objects.get(environment=self.production, triggered_by="migration")
+
+        with patch("environments.dedicated_migration_tasks.get_engine") as mock_get_engine:
+            engine = self._mock_engine()
+            engine.wait_for_deploy.return_value = DeploymentHandle(image_ref="img-1", container_ref="container-new")
+            mock_get_engine.return_value = engine
+            resume_dedicated_migration_deploy_wait(
+                self.production.id, migration_deployment.id, self.original_server_id, "dep-uuid-1"
+            )
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.status, "running")
+        self.assertEqual(self.production.server_id, self.dedicated_server.id)
+        engine.deploy.assert_not_called()
+        engine.wait_for_deploy.assert_called_once_with(self.production, "dep-uuid-1")
+
+
 class OdooDockerfileCommitTests(TestCase):
     """
     environments/odoo_tasks.py's run_odoo_deployment: the auto-committed

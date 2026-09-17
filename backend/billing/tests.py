@@ -349,6 +349,93 @@ class LiveBilledChangePlanCapacityTests(_ProjectFixtureTestCase):
         mock_get_provider.return_value.change_subscription_plan.assert_not_called()
 
 
+class DedicatedServerUpgradeTests(_ProjectFixtureTestCase):
+    """
+    SubscriptionChangePlanView used to change nothing about where a
+    project's environments actually ran when a plan upgrade newly required
+    a dedicated server -- deployment_engine/placement.py only ever
+    consulted dedicated-server assignment at first deploy. Now it either
+    blocks (no dedicated server registered yet) or hands off to
+    environments/dedicated_migration_tasks.py per environment.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.dedicated_plan = Plan.objects.create(
+            name="Enterprise Dedicated", stack="any", requires_dedicated_server=True,
+            production_cpu=4, production_ram_mb=8192, production_workers=2,
+            staging_cpu=2, staging_ram_mb=2048, storage_gb=50,
+            included_staging_count=3, backup_retention_daily=14, backup_retention_weekly=8,
+            scheduled_backups_per_day=2, price_monthly_cents=20000, price_annual_cents=200000,
+        )
+        self.subscription.status = "active"
+        self.subscription.provider_subscription_id = "sub_live_dedicated"
+        self.subscription.save(update_fields=["status", "provider_subscription_id"])
+
+    def test_blocked_when_no_dedicated_server_is_registered(self):
+        with patch("billing.views.get_provider") as mock_get_provider:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.dedicated_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["error"]["code"], "no_dedicated_server")
+        mock_get_provider.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.small_plan.id)
+
+    def test_upgrade_with_a_registered_dedicated_server_triggers_migration_per_environment(self):
+        dedicated_server = Server.objects.create(
+            name="dedicated-1", provider="other", region="local", hostname_or_ip="127.0.0.9",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="dedicated-1",
+            is_dedicated=True, dedicated_to_workspace=self.workspace,
+        )
+        env_count = self.project.environments.exclude(status="deleting").count()
+
+        with patch("billing.views.get_provider") as mock_get_provider, \
+             patch("environments.dedicated_migration_tasks.migrate_environment_to_dedicated_server.delay") as mock_migrate, \
+             patch("billing.tasks.redeploy_project_environments") as mock_redeploy:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.dedicated_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        mock_get_provider.return_value.change_subscription_plan.assert_called_once()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.plan_id, self.dedicated_plan.id)
+
+        self.assertEqual(mock_migrate.call_count, env_count)
+        called_server_ids = {call.args[1] for call in mock_migrate.call_args_list}
+        self.assertEqual(called_server_ids, {dedicated_server.id})
+        # The normal resource-limit redeploy path must NOT also run --
+        # migration is a real infrastructure move, not just a redeploy in place.
+        mock_redeploy.assert_not_called()
+
+    def test_already_on_the_dedicated_server_does_not_re_trigger_migration(self):
+        dedicated_server = Server.objects.create(
+            name="dedicated-1", provider="other", region="local", hostname_or_ip="127.0.0.9",
+            total_cpu=8, total_ram_mb=16384, total_disk_gb=200, deployment_engine_ref="dedicated-1",
+            is_dedicated=True, dedicated_to_workspace=self.workspace,
+        )
+        self.project.environments.update(server=dedicated_server)
+
+        with patch("billing.views.get_provider") as mock_get_provider, \
+             patch("environments.dedicated_migration_tasks.migrate_environment_to_dedicated_server.delay") as mock_migrate, \
+             patch("environments.tasks.run_deployment") as mock_run_deployment:
+            res = self.client.patch(
+                f"/api/billing/subscriptions/{self.subscription.id}/change-plan/",
+                {"plan_id": str(self.dedicated_plan.id)},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, 200, res.data)
+        mock_migrate.assert_not_called()
+
+
 class AddOnUpdateTests(_ProjectFixtureTestCase):
     """
     Before SubscriptionAddOnView existed, extra_ram_gb/extra_storage_gb

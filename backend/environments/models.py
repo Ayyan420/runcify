@@ -33,6 +33,14 @@ class Environment(TimestampedModel):
         ("stopped", "Stopped"),
         ("failed", "Failed"),
         ("deleting", "Deleting"),
+        # environments/dedicated_migration_tasks.py: set for the real
+        # backup -> teardown -> redeploy-on-new-server -> restore -> health
+        # check window while an environment moves from shared hosting onto
+        # a dedicated server a plan upgrade now requires. Reverts to
+        # "running" on success, or on any failure (the environment stays
+        # on its original server the whole time it's briefly reset back to
+        # "running" too -- see _rollback_to_original_server).
+        ("migrating", "Migrating to dedicated server"),
     ]
 
     project = models.ForeignKey(
@@ -96,7 +104,10 @@ class Deployment(TimestampedModel):
         ("failed", "Failed"),
         ("rolled_back", "Rolled back"),
     ]
-    TRIGGERED_BY_CHOICES = [("push", "Push"), ("manual", "Manual"), ("rollback", "Automatic rollback")]
+    TRIGGERED_BY_CHOICES = [
+        ("push", "Push"), ("manual", "Manual"), ("rollback", "Automatic rollback"),
+        ("migration", "Dedicated-server migration"),
+    ]
 
     environment = models.ForeignKey(
         Environment, on_delete=models.CASCADE, related_name="deployments"

@@ -32,6 +32,11 @@ class Notification(TimestampedModel):
         # shared server running low (branding.alerts.alert_operator),
         # which a customer has no way to act on.
         ("storage_quota_warning", "Storage nearing quota"),
+        # environments/dedicated_migration_tasks.py: a real, automated
+        # system event (an environment finished moving onto a dedicated
+        # server) -- kept distinct from "operator_message" below, which is
+        # reserved for a human hand-typing a note, never an automated one.
+        ("environment_migrated", "Moved to dedicated hosting"),
         # Sent by an operator from Django Admin (notifications/admin.py),
         # not by an automated trigger -- e.g. "we're doing maintenance
         # tonight" or "please update your payment method". Always this

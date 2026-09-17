@@ -12,6 +12,8 @@ app.autodiscover_tasks()
 # autodiscover call -- otherwise the worker process never registers
 # run_odoo_deployment even though the web process can still import it fine.
 app.autodiscover_tasks(related_name="odoo_tasks")
+# Same reasoning for environments/dedicated_migration_tasks.py.
+app.autodiscover_tasks(related_name="dedicated_migration_tasks")
 
 # docs/dev/07-billing-state-machine.md: "nightly reconciliation job" --
 # expires trials, escalates past_due -> suspended, purges deleted grace
