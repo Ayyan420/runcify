@@ -135,18 +135,32 @@ class S3BackupStorage:
 
 class GoogleDriveBackupStorage:
     """
-    Backup files stored in a Google Drive folder via a real OAuth app
+    Backup files stored in real Google Drive folders via a real OAuth app
     (Google Cloud Console "Web application" client) authorized once for
     offline access -- credentials come from the operator's `google_drive`
     IntegrationCredential rows (client_id, client_secret, refresh_token,
-    and optionally folder_id to scope uploads into one Drive folder
-    instead of "My Drive"'s root). Get a refresh_token by running
+    and optionally folder_id to scope everything under one parent Drive
+    folder instead of "My Drive"'s root). Get a refresh_token by running
     `manage.py google_drive_authorize` once and pasting its output here.
+
+    Layout under that parent folder: one subfolder per project (named
+    "{project name}-{short id}" so two customers naming a project the same
+    thing never collide), with every backup for that project's
+    environments landing directly in it -- whatever dump_data() produced
+    for that stack (a plain DB dump, or for Odoo the DB+filestore envelope
+    described in coolify_engine.py's _dump_odoo_data), named
+    "{environment kind}-{branch}-{timestamp}.dump" so they're
+    distinguishable at a glance without opening each one. Runcify's own
+    platform backups (branding/platform_backup.py, not scoped to any
+    customer project) get their own top-level "platform-backups" folder
+    instead.
 
     Drive has no S3-style presigned-URL concept for a private file, so
     download_url() returns None and BackupDownloadView falls back to
     streaming bytes through read() instead of redirecting the client.
     """
+
+    FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
     def __init__(self, credentials: dict):
         missing = [k for k in ("client_id", "client_secret", "refresh_token") if not credentials.get(k)]
@@ -159,9 +173,20 @@ class GoogleDriveBackupStorage:
         self.client_id = credentials["client_id"]
         self.client_secret = credentials["client_secret"]
         self.refresh_token = credentials["refresh_token"]
-        self.folder_id = credentials.get("folder_id") or None
+        self.root_folder_id = credentials.get("folder_id") or None
+        # Per-instance only -- avoids a find-or-create Drive round trip for
+        # every backup of the same project within one process's lifetime.
+        # A fresh instance is made per request/task, so this never goes stale.
+        self._folder_cache: dict[str, str] = {}
+        self._access_token_cache: str | None = None
 
     def _access_token(self) -> str:
+        # One refresh token exchange per instance, not one per Drive API
+        # call -- a single save() can otherwise need this 3x (folder
+        # lookup, folder create, file upload), needlessly burning Google's
+        # token-refresh rate limit.
+        if self._access_token_cache:
+            return self._access_token_cache
         res = requests.post(
             GOOGLE_TOKEN_URL,
             data={
@@ -177,12 +202,48 @@ class GoogleDriveBackupStorage:
         token = res.json().get("access_token")
         if not token:
             raise BackupStorageError("Google Drive token refresh response had no access_token.")
+        self._access_token_cache = token
         return token
 
-    def _upload(self, name: str, data: bytes) -> str:
+    def _find_or_create_folder(self, name: str, parent_id: str | None) -> str:
+        cache_key = f"{parent_id}/{name}"
+        if cache_key in self._folder_cache:
+            return self._folder_cache[cache_key]
+
+        headers = {"Authorization": f"Bearer {self._access_token()}"}
+        escaped_name = name.replace("'", "\\'")
+        query = f"mimeType = '{self.FOLDER_MIME_TYPE}' and name = '{escaped_name}' and trashed = false"
+        query += f" and '{parent_id}' in parents" if parent_id else " and 'root' in parents"
+        res = requests.get(
+            GOOGLE_DRIVE_FILES_URL, params={"q": query, "fields": "files(id)"}, headers=headers, timeout=15
+        )
+        if res.status_code >= 400:
+            raise BackupStorageError(f"Google Drive folder lookup failed: {res.text[:300]}")
+        existing = res.json().get("files") or []
+        if existing:
+            folder_id = existing[0]["id"]
+        else:
+            metadata = {"name": name, "mimeType": self.FOLDER_MIME_TYPE}
+            if parent_id:
+                metadata["parents"] = [parent_id]
+            res = requests.post(GOOGLE_DRIVE_FILES_URL, json=metadata, headers=headers, timeout=15)
+            if res.status_code >= 400:
+                raise BackupStorageError(f"Google Drive folder creation failed: {res.text[:300]}")
+            folder_id = res.json().get("id")
+            if not folder_id:
+                raise BackupStorageError("Google Drive folder creation response had no id.")
+
+        self._folder_cache[cache_key] = folder_id
+        return folder_id
+
+    def _project_folder_id(self, project) -> str:
+        folder_name = f"{project.name}-{str(project.id)[:8]}"
+        return self._find_or_create_folder(folder_name, self.root_folder_id)
+
+    def _upload(self, name: str, data: bytes, parent_id: str | None) -> str:
         metadata = {"name": name}
-        if self.folder_id:
-            metadata["parents"] = [self.folder_id]
+        if parent_id:
+            metadata["parents"] = [parent_id]
         boundary = "runcify-backup-boundary"
         body = (
             f"--{boundary}\r\n"
@@ -209,7 +270,12 @@ class GoogleDriveBackupStorage:
         return file_id
 
     def save(self, environment, data: bytes) -> tuple[str, int]:
-        return self._upload(Path(_object_key(environment)).name, data), len(data)
+        project = environment.project
+        project_folder_id = self._project_folder_id(project)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        branch = getattr(environment, "branch", "") or environment.kind
+        name = f"{environment.kind}-{branch}-{stamp}.dump"
+        return self._upload(name, data, project_folder_id), len(data)
 
     def read(self, storage_key: str) -> bytes:
         res = requests.get(
@@ -237,7 +303,8 @@ class GoogleDriveBackupStorage:
             raise BackupStorageError(f"Could not delete backup '{storage_key}' from Google Drive: {res.text[:300]}")
 
     def save_platform(self, data: bytes) -> tuple[str, int]:
-        return self._upload(Path(_platform_object_key()).name, data), len(data)
+        folder_id = self._find_or_create_folder("platform-backups", self.root_folder_id)
+        return self._upload(Path(_platform_object_key()).name, data, folder_id), len(data)
 
 
 def get_backup_storage(platform):

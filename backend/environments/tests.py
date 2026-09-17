@@ -40,22 +40,77 @@ class GoogleDriveBackupStorageTests(TestCase):
         with self.assertRaises(BackupStorageError):
             GoogleDriveBackupStorage({})
 
+    @patch("environments.backup_storage.requests.get")
     @patch("environments.backup_storage.requests.post")
-    def test_save_uploads_via_multipart_and_returns_the_drive_file_id(self, mock_post):
+    def test_save_creates_a_project_folder_and_uploads_into_it(self, mock_post, mock_get):
+        # access_token, then folder-create (no existing folder found), then the file upload itself.
         mock_post.side_effect = [
             Mock(status_code=200, json=lambda: {"access_token": "atoken"}),
+            Mock(status_code=200, json=lambda: {"id": "project-folder-1"}),
             Mock(status_code=200, json=lambda: {"id": "drive-file-1"}),
         ]
-        env = Mock(project_id="proj-1", id="env-1")
+        mock_get.return_value = Mock(status_code=200, json=lambda: {"files": []})
+        project = Mock(id="11111111-2222-3333-4444-555555555555")
+        project.name = "Acme App"
+        env = Mock(project=project, kind="production", branch="main")
         storage = self._storage()
 
         storage_key, size = storage.save(env, b"backup-bytes")
 
         self.assertEqual(storage_key, "drive-file-1")
         self.assertEqual(size, len(b"backup-bytes"))
-        upload_call = mock_post.call_args_list[1]
+
+        folder_lookup = mock_get.call_args
+        self.assertIn("Acme App-11111111", folder_lookup.kwargs["params"]["q"])
+        self.assertIn("folder123", folder_lookup.kwargs["params"]["q"])
+
+        folder_create = mock_post.call_args_list[1]
+        self.assertEqual(folder_create.kwargs["json"]["parents"], ["folder123"])
+
+        upload_call = mock_post.call_args_list[2]
         self.assertEqual(upload_call.kwargs["params"]["uploadType"], "multipart")
         self.assertIn(b"backup-bytes", upload_call.kwargs["data"])
+        self.assertIn(b"production-main-", upload_call.kwargs["data"])
+
+    @patch("environments.backup_storage.requests.get")
+    @patch("environments.backup_storage.requests.post")
+    def test_save_reuses_an_existing_project_folder_instead_of_creating_a_duplicate(self, mock_post, mock_get):
+        mock_post.side_effect = [
+            Mock(status_code=200, json=lambda: {"access_token": "atoken"}),
+            Mock(status_code=200, json=lambda: {"id": "drive-file-1"}),
+        ]
+        mock_get.return_value = Mock(status_code=200, json=lambda: {"files": [{"id": "existing-folder"}]})
+        project = Mock(id="11111111-2222-3333-4444-555555555555")
+        project.name = "Acme App"
+        env = Mock(project=project, kind="production", branch="main")
+        storage = self._storage()
+
+        storage.save(env, b"backup-bytes")
+
+        # Only 2 POSTs: token refresh + the upload itself -- no folder-create call.
+        self.assertEqual(mock_post.call_count, 2)
+        upload_call = mock_post.call_args_list[1]
+        self.assertEqual(upload_call.kwargs["params"]["uploadType"], "multipart")
+
+    @patch("environments.backup_storage.requests.get")
+    @patch("environments.backup_storage.requests.post")
+    def test_two_backups_for_the_same_project_reuse_the_cached_folder_lookup(self, mock_post, mock_get):
+        mock_post.side_effect = [
+            Mock(status_code=200, json=lambda: {"access_token": "atoken"}),
+            Mock(status_code=200, json=lambda: {"id": "drive-file-1"}),
+            Mock(status_code=200, json=lambda: {"id": "drive-file-2"}),
+        ]
+        mock_get.return_value = Mock(status_code=200, json=lambda: {"files": [{"id": "existing-folder"}]})
+        project = Mock(id="11111111-2222-3333-4444-555555555555")
+        project.name = "Acme App"
+        env = Mock(project=project, kind="production", branch="main")
+        storage = self._storage()
+
+        storage.save(env, b"first")
+        storage.save(env, b"second")
+
+        # Folder lookup (GET) happens once, not once per backup.
+        self.assertEqual(mock_get.call_count, 1)
 
     @patch("environments.backup_storage.requests.get")
     @patch("environments.backup_storage.requests.post")
@@ -93,6 +148,22 @@ class GoogleDriveBackupStorageTests(TestCase):
 
         mock_delete.assert_called_once()
         self.assertIn("drive-file-1", mock_delete.call_args.args[0])
+
+    @patch("environments.backup_storage.requests.get")
+    @patch("environments.backup_storage.requests.post")
+    def test_save_platform_uses_a_dedicated_folder_not_a_project_folder(self, mock_post, mock_get):
+        mock_post.side_effect = [
+            Mock(status_code=200, json=lambda: {"access_token": "atoken"}),
+            Mock(status_code=200, json=lambda: {"id": "platform-folder"}),
+            Mock(status_code=200, json=lambda: {"id": "drive-file-1"}),
+        ]
+        mock_get.return_value = Mock(status_code=200, json=lambda: {"files": []})
+        storage = self._storage()
+
+        storage.save_platform(b"platform-db")
+
+        folder_lookup = mock_get.call_args
+        self.assertIn("platform-backups", folder_lookup.kwargs["params"]["q"])
 
 
 class BackupTargetSelectionTests(TestCase):
