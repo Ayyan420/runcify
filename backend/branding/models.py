@@ -279,6 +279,24 @@ class PlatformConfig(TimestampedModel):
     self_backup_retention_count = models.PositiveSmallIntegerField(
         default=14, help_text="Keep this many most-recent platform-database backups; older ones are deleted."
     )
+    # infrastructure/models.py's Server.available_disk_gb() and
+    # infrastructure/tasks.py's check_storage_capacity: a shared server
+    # used to have no reserved headroom at all -- capacity checks only
+    # ever asked "does this fit right now," happily approving a new
+    # project, staging environment, storage add-on, or plan upgrade that
+    # would leave a server at 100% full. This is the single operator-wide
+    # knob for how much of every shared server's disk must always stay
+    # free; also the threshold a project's own storage_gb + extra_storage_gb
+    # quota is compared against to warn that project's owner before they
+    # actually run out. 0 disables both the reservation and the warning.
+    min_free_disk_percent = models.PositiveSmallIntegerField(
+        default=15,
+        help_text=(
+            "Always keep at least this % of a shared server's disk free -- blocks new projects, staging/dev "
+            "environments, storage add-ons, and plan upgrades that would leave less than this free. Also used "
+            "to warn a project's owner once their own usage crosses this close to their plan's storage quota."
+        ),
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):

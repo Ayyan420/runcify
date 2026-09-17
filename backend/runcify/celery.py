@@ -36,4 +36,12 @@ app.conf.beat_schedule = {
         "task": "branding.tasks.run_platform_backup",
         "schedule": crontab(hour=3, minute=0),
     },
+    # infrastructure/tasks.py: warns a project owner nearing their own
+    # storage quota, and alerts the operator once a shared server drops to
+    # PlatformConfig.min_free_disk_percent free -- same hourly cadence as
+    # backups, since disk usage doesn't change fast enough to need finer.
+    "infrastructure-storage-capacity-check": {
+        "task": "infrastructure.tasks.check_storage_capacity",
+        "schedule": crontab(minute=30),
+    },
 }

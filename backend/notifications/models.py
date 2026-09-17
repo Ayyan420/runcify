@@ -25,6 +25,13 @@ class Notification(TimestampedModel):
         ("trial_ending", "Trial ending soon"),
         ("subscription_past_due", "Payment past due"),
         ("subscription_expired", "Subscription expired"),
+        # infrastructure/tasks.py's check_storage_capacity: this project's
+        # own real disk usage (plan.storage_gb + extra_storage_gb) has
+        # crossed within PlatformConfig.min_free_disk_percent of its
+        # quota -- distinct from the operator-only alert about a whole
+        # shared server running low (branding.alerts.alert_operator),
+        # which a customer has no way to act on.
+        ("storage_quota_warning", "Storage nearing quota"),
         # Sent by an operator from Django Admin (notifications/admin.py),
         # not by an automated trigger -- e.g. "we're doing maintenance
         # tonight" or "please update your payment method". Always this

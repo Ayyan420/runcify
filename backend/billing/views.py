@@ -9,6 +9,7 @@ from audit.models import record
 from billing.models import Invoice, Plan, Subscription
 from billing.providers.registry import get_provider
 from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
+from infrastructure.models import min_free_disk_percent
 
 
 def _billing_role(user, project):
@@ -192,7 +193,7 @@ class SubscriptionChangePlanView(APIView):
                 return Response(
                     {"error": {"code": "no_server", "message": "This project has no production server to add storage to yet."}}, status=409
                 )
-            if storage_increase_gb and production.server.free_disk_gb() < storage_increase_gb:
+            if storage_increase_gb and production.server.available_disk_gb(min_free_disk_percent()) < storage_increase_gb:
                 return Response(
                     {
                         "error": {
@@ -387,7 +388,7 @@ class SubscriptionAddOnView(APIView):
                 return Response(
                     {"error": {"code": "no_server", "message": "This project has no production server to add storage to yet."}}, status=409
                 )
-            if production.server.free_disk_gb() < storage_increase:
+            if production.server.available_disk_gb(min_free_disk_percent()) < storage_increase:
                 return Response(
                     {
                         "error": {

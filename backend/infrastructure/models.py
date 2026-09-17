@@ -83,6 +83,12 @@ class Server(TimestampedModel):
         blank=True,
         help_text="Path on the backend worker host to the private key for SSH + Docker command execution.",
     )
+    # infrastructure/tasks.py's check_storage_capacity: set the first time
+    # this server is found below PlatformConfig.min_free_disk_percent, so
+    # the operator gets one real email, not a fresh one every hour it
+    # stays low. Cleared once the server is back above the threshold, so
+    # a later drop alerts again.
+    last_capacity_alert_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["name"]
@@ -132,6 +138,32 @@ class Server(TimestampedModel):
 
     def free_disk_gb(self) -> int:
         return self.total_disk_gb - self.allocated_storage_gb()
+
+    def available_disk_gb(self, reserve_percent: int = 0) -> float:
+        """
+        free_disk_gb() minus a reserved slice of the server's total disk --
+        the real number capacity checks should compare a requested
+        increase against, so a shared server is never let all the way to
+        100% full. reserve_percent normally comes from
+        PlatformConfig.min_free_disk_percent (see min_free_disk_percent()
+        below), not hardcoded, so an operator can tune it without a
+        deploy.
+        """
+        reserved_gb = self.total_disk_gb * reserve_percent / 100
+        return self.free_disk_gb() - reserved_gb
+
+
+def min_free_disk_percent() -> int:
+    """
+    PlatformConfig.min_free_disk_percent, defaulting to 15 if no
+    PlatformConfig row exists yet (fresh install) -- the single
+    operator-wide knob every shared-server capacity check and the
+    project-quota warning task read, instead of a hardcoded number.
+    """
+    from branding.models import PlatformConfig
+
+    platform = PlatformConfig.objects.first()
+    return platform.min_free_disk_percent if platform else 15
 
 
 class CloudProviderAccount(TimestampedModel):

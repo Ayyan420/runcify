@@ -105,6 +105,19 @@ class PlatformConfigAdmin(admin.ModelAdmin):
             },
         ),
         ("Development environments", {"fields": ["development_database_mode"]}),
+        (
+            "Shared-server capacity",
+            {
+                "fields": ["min_free_disk_percent"],
+                "description": (
+                    "How much of every shared server's disk must always stay free. Blocks new projects, "
+                    "staging/dev environments, storage add-ons, and plan upgrades once a server would drop "
+                    "below this -- and warns a project's owner once their own usage gets this close to their "
+                    "plan's storage quota. Checked hourly (infrastructure.tasks.check_storage_capacity) and "
+                    "at the moment of any capacity-consuming action."
+                ),
+            },
+        ),
     ]
 
     def has_add_permission(self, request):

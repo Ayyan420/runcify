@@ -5,7 +5,7 @@ creation (projects/serializers.py), before the first deploy is triggered --
 never chosen by the customer.
 """
 
-from infrastructure.models import Server
+from infrastructure.models import Server, min_free_disk_percent
 
 
 class NoCapacityAvailable(Exception):
@@ -17,8 +17,16 @@ def select_server_for_environment(workspace, plan, kind: str, region: str | None
     kind is "production" or "staging" -- staging typically needs less RAM,
     so it's picked separately even though both usually land on the same
     shared server for MVP.
+
+    Disk was never checked here at all before -- only RAM -- so a new
+    project or staging/dev environment could land on a server with no
+    real room for plan.storage_gb, and nothing stopped placement from
+    pushing a shared server to 100% full. Both a real disk requirement and
+    PlatformConfig.min_free_disk_percent's reserve are enforced the same
+    way the RAM requirement always was.
     """
     required_ram_mb = plan.production_ram_mb if kind == "production" else plan.staging_ram_mb
+    required_disk_gb = plan.storage_gb
 
     if plan.requires_dedicated_server:
         server = Server.objects.filter(
@@ -39,11 +47,13 @@ def select_server_for_environment(workspace, plan, kind: str, region: str | None
     candidates = Server.objects.filter(is_dedicated=False, status="active")
     if region:
         candidates = candidates.filter(region=region)
+    reserve_percent = min_free_disk_percent()
     best_server = None
     best_free_ram = -1
     for server in candidates:
         free_ram = server.free_ram_mb()
-        if free_ram >= required_ram_mb and free_ram > best_free_ram:
+        available_disk = server.available_disk_gb(reserve_percent)
+        if free_ram >= required_ram_mb and available_disk >= required_disk_gb and free_ram > best_free_ram:
             best_server = server
             best_free_ram = free_ram
 

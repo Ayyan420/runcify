@@ -22,7 +22,7 @@ def dashboard_callback(request, context):
     from billing.models import Invoice, Subscription
     from branding.models import PlatformConfig
     from environments.models import Deployment
-    from infrastructure.models import Server
+    from infrastructure.models import Server, min_free_disk_percent
     from projects.models import Project
 
     now = timezone.now()
@@ -47,6 +47,21 @@ def dashboard_callback(request, context):
     total_ram_mb = sum(s.total_ram_mb for s in servers) or 1
     allocated_ram_mb = sum(s.allocated_ram_mb() for s in servers)
     capacity_pct = round(min(allocated_ram_mb / total_ram_mb, 1) * 100)
+
+    # infrastructure/tasks.py's check_storage_capacity emails once per dip
+    # (Server.last_capacity_alert_at) -- this reads the same live numbers
+    # on every page load instead, so the dashboard always reflects
+    # capacity right now, not just at the last hourly sweep.
+    reserve_percent = min_free_disk_percent()
+    shared_servers = [s for s in servers if not s.is_dedicated]
+    low_disk_servers = []
+    for server in shared_servers:
+        free_gb = server.free_disk_gb()
+        free_pct = round(max(free_gb, 0) / server.total_disk_gb * 100, 1) if server.total_disk_gb else 0
+        if free_gb <= server.total_disk_gb * reserve_percent / 100:
+            low_disk_servers.append(
+                {"name": server.name, "free_gb": round(free_gb, 1), "total_gb": server.total_disk_gb, "free_pct": free_pct}
+            )
 
     revenue_months = []
     revenue_totals = []
@@ -100,6 +115,8 @@ def dashboard_callback(request, context):
                 }
             ),
             "recent_deployments": recent_deployments,
+            "low_disk_servers": low_disk_servers,
+            "min_free_disk_percent": reserve_percent,
         }
     )
     return context
