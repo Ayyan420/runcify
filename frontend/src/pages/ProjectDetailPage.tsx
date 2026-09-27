@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
+  CheckCircle2,
   Clock,
   Cpu,
   Database,
@@ -23,9 +24,11 @@ import {
   Rocket,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Terminal,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -41,6 +44,7 @@ import type {
   Environment,
   EnvironmentMetrics,
   EnvironmentSecret,
+  InspectImportResponse,
   LogLine as LogLineType,
   MetricPoint,
   Plan,
@@ -724,24 +728,50 @@ function BackupsTab({
   isProduction,
   canManageBackups,
   stagingEnvironments,
+  productionEnvironments = [],
+  allEnvironments = [],
   onRestored,
 }: {
   environmentId: string;
   isProduction: boolean;
   canManageBackups: boolean;
   stagingEnvironments: Environment[];
+  productionEnvironments?: Environment[];
+  allEnvironments?: Environment[];
   onRestored: () => void;
 }) {
   const toast = useToast();
   const [backups, setBackups] = useState<Backup[] | null>(null);
   const [creating, setCreating] = useState(false);
-  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
+
+  // Staging Restore Confirmation Modal State
+  const [stagingRestoreTarget, setStagingRestoreTarget] = useState<{ backup: Backup; target: Environment } | null>(null);
+  const [stagingRestoreBusy, setStagingRestoreBusy] = useState(false);
+
+  // Production Restore OTP Modal State
   const [prodRestoreBackup, setProdRestoreBackup] = useState<Backup | null>(null);
   const [prodRestoreStep, setProdRestoreStep] = useState<"request" | "confirm">("request");
   const [prodRestoreCode, setProdRestoreCode] = useState("");
   const [prodRestoreSentTo, setProdRestoreSentTo] = useState("");
   const [prodRestoreBusy, setProdRestoreBusy] = useState(false);
+  const [prodRestoreConfirmed, setProdRestoreConfirmed] = useState(false);
   const [prodRestoreError, setProdRestoreError] = useState<string | null>(null);
+
+  // Database Import Modal State
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importTargetEnvId, setImportTargetEnvId] = useState<string>(environmentId);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectResult, setInspectResult] = useState<InspectImportResponse | null>(null);
+  const [importStep, setImportStep] = useState<"upload" | "otp">("upload");
+  const [importOtpCode, setImportOtpCode] = useState("");
+  const [importOtpSentTo, setImportOtpSentTo] = useState("");
+  const [importOtpBusy, setImportOtpBusy] = useState(false);
+  const [importConfirmed, setImportConfirmed] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => {
     environmentsApi.backups(environmentId).then((res) => setBackups(res.results));
@@ -773,21 +803,27 @@ function BackupsTab({
     }
   };
 
-  const onRestore = async (backup: Backup) => {
+  const onOpenStagingRestore = (backup: Backup) => {
     const target = stagingEnvironments[0];
     if (!target) {
       toast("Create a staging environment before restoring a backup.", "error");
       return;
     }
-    setRestoringBackupId(backup.id);
+    setStagingRestoreTarget({ backup, target });
+  };
+
+  const onConfirmStagingRestore = async () => {
+    if (!stagingRestoreTarget) return;
+    setStagingRestoreBusy(true);
     try {
-      await environmentsApi.restoreBackupToStaging(backup.id, target.id);
-      toast(`Backup restore started for ${target.branch}`, "success");
+      await environmentsApi.restoreBackupToStaging(stagingRestoreTarget.backup.id, stagingRestoreTarget.target.id);
+      toast(`Backup restore started for ${stagingRestoreTarget.target.branch}`, "success");
+      setStagingRestoreTarget(null);
       onRestored();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Could not restore backup.", "error");
     } finally {
-      setRestoringBackupId(null);
+      setStagingRestoreBusy(false);
     }
   };
 
@@ -795,6 +831,7 @@ function BackupsTab({
     setProdRestoreBackup(backup);
     setProdRestoreStep("request");
     setProdRestoreCode("");
+    setProdRestoreConfirmed(false);
     setProdRestoreError(null);
   };
 
@@ -815,6 +852,10 @@ function BackupsTab({
 
   const onConfirmProductionRestore = async () => {
     if (!prodRestoreBackup) return;
+    if (!prodRestoreConfirmed) {
+      setProdRestoreError("Please check the confirmation checkbox to proceed.");
+      return;
+    }
     setProdRestoreBusy(true);
     setProdRestoreError(null);
     try {
@@ -829,18 +870,106 @@ function BackupsTab({
     }
   };
 
+  // --- Database Import Handlers ---
+  const handleOpenImportModal = () => {
+    setShowImportModal(true);
+    setImportTargetEnvId(environmentId);
+    setImportFile(null);
+    setInspectResult(null);
+    setImportError(null);
+    setImportStep("upload");
+    setImportOtpCode("");
+    setImportConfirmed(false);
+  };
+
+  const handleFileSelect = async (file: File) => {
+    setImportFile(file);
+    setInspecting(true);
+    setImportError(null);
+    setInspectResult(null);
+    setImportStep("upload");
+    setImportOtpCode("");
+    setImportConfirmed(false);
+    try {
+      const res = await environmentsApi.inspectDatabaseImport(environmentId, file, importTargetEnvId);
+      setInspectResult(res);
+    } catch (err) {
+      setImportError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to analyze the database file. Supported formats: Odoo backup ZIP, PostgreSQL dump (.dump), or Plain SQL (.sql)."
+      );
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  const targetEnv = allEnvironments.find((e) => e.id === importTargetEnvId) || (isProduction ? productionEnvironments[0] : stagingEnvironments[0]);
+  const targetIsProduction = targetEnv?.kind === "production";
+
+  const handleRequestImportOtp = async () => {
+    if (!inspectResult) return;
+    setImportOtpBusy(true);
+    setImportError(null);
+    try {
+      const res = await environmentsApi.requestImportToProduction(environmentId, inspectResult.import_token, importTargetEnvId);
+      setImportOtpSentTo(res.sent_to);
+      setImportStep("otp");
+      toast("Confirmation code sent to workspace owner email", "success");
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : "Could not send confirmation code. Please try again.");
+    } finally {
+      setImportOtpBusy(false);
+    }
+  };
+
+  const handleExecuteImport = async () => {
+    if (!inspectResult) return;
+    if (targetIsProduction && (!importConfirmed || importOtpCode.length !== 6)) {
+      setImportError("Please enter the 6-digit confirmation code and confirm the checkbox.");
+      return;
+    }
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      await environmentsApi.executeDatabaseImport(
+        environmentId,
+        inspectResult.import_token,
+        importTargetEnvId,
+        targetIsProduction ? importOtpCode.trim() : undefined
+      );
+      toast(`Database imported into ${targetEnv?.branch || "target"} successfully!`, "success");
+      setShowImportModal(false);
+      load();
+      onRestored();
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : "Database import failed. Please verify the target database state.");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 12 }}>
         <button className="btn btn-secondary btn-sm" onClick={onCreate} disabled={creating}>
           <Archive size={13} />
           {creating ? "Starting…" : "Create backup"}
         </button>
+        <button className="btn btn-primary btn-sm" onClick={handleOpenImportModal}>
+          <Upload size={13} />
+          Import database
+        </button>
       </div>
+
       {!backups ? (
         <Skeleton height={120} />
       ) : backups.length === 0 ? (
-        <EmptyState icon={Archive} title="No backups yet" description="Trigger a manual backup, or wait for the next scheduled one." />
+        <EmptyState
+          icon={Archive}
+          title="No backups yet"
+          description="Trigger a manual backup, wait for the next scheduled one, or import an external database."
+        />
       ) : (
         <div className="card">
           <table>
@@ -856,7 +985,36 @@ function BackupsTab({
             <tbody>
               {backups.map((b) => (
                 <tr key={b.id}>
-                  <td style={{ textTransform: "capitalize" }}>{b.kind}</td>
+                  <td>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        padding: "2px 8px",
+                        borderRadius: 6,
+                        fontSize: "0.75rem",
+                        fontWeight: 600,
+                        textTransform: "capitalize",
+                        background:
+                          b.kind === "imported"
+                            ? "rgba(16, 185, 129, 0.15)"
+                            : b.kind === "manual"
+                            ? "rgba(59, 130, 246, 0.15)"
+                            : b.kind === "pre_migration"
+                            ? "rgba(168, 85, 247, 0.15)"
+                            : "rgba(255, 255, 255, 0.08)",
+                        color:
+                          b.kind === "imported"
+                            ? "#34d399"
+                            : b.kind === "manual"
+                            ? "#60a5fa"
+                            : b.kind === "pre_migration"
+                            ? "#c084fc"
+                            : "var(--text-muted)",
+                      }}
+                    >
+                      {b.kind === "imported" ? "Imported" : b.kind.replace("_", " ")}
+                    </span>
+                  </td>
                   <td className="muted">{b.size_bytes ? `${(b.size_bytes / 1e6).toFixed(1)} MB` : "—"}</td>
                   <td className="muted">{b.verified_restored_at ? timeAgo(b.verified_restored_at) : "Not yet"}</td>
                   <td className="muted">{timeAgo(b.created_at)}</td>
@@ -865,11 +1023,16 @@ function BackupsTab({
                       <AsyncButton className="btn-ghost btn-sm" onClick={() => onDownload(b)} pendingLabel="Downloading…">
                         Download
                       </AsyncButton>
-                      <button className="btn-ghost btn-sm" onClick={() => onRestore(b)} disabled={restoringBackupId === b.id}>
-                        {restoringBackupId === b.id ? "Restoring…" : "Restore to staging"}
+                      <button className="btn-ghost btn-sm" onClick={() => onOpenStagingRestore(b)}>
+                        Restore to staging
                       </button>
                       {isProduction && canManageBackups && (
-                        <button className="btn-ghost btn-sm" onClick={() => openProductionRestore(b)} title="Requires a confirmation code sent to the workspace owner">
+                        <button
+                          className="btn-ghost btn-sm"
+                          onClick={() => openProductionRestore(b)}
+                          title="Requires OTP confirmation sent to the workspace owner"
+                          style={{ color: "var(--warning)" }}
+                        >
                           Restore to production
                         </button>
                       )}
@@ -882,49 +1045,355 @@ function BackupsTab({
         </div>
       )}
 
+      {/* --- STAGING RESTORE CONFIRMATION MODAL --- */}
+      {stagingRestoreTarget && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={() => setStagingRestoreTarget(null)}>
+          <div className="confirm-dialog" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 500 }}>
+            <button className="modal-close" type="button" onClick={() => setStagingRestoreTarget(null)} title="Close">
+              <X size={16} />
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+              <div style={{ padding: 8, borderRadius: 8, background: "rgba(59, 130, 246, 0.15)", color: "#60a5fa" }}>
+                <Database size={20} />
+              </div>
+              <div>
+                <h4 style={{ margin: 0 }}>Restore to Staging</h4>
+                <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+                  Deploy commit and restore database snapshot
+                </p>
+              </div>
+            </div>
+
+            <div className="card card-pad" style={{ background: "var(--surface-sunken)", marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: "0.85rem" }}>
+                <span className="muted">Backup Date:</span>
+                <strong>{new Date(stagingRestoreTarget.backup.created_at).toLocaleString()}</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: "0.85rem" }}>
+                <span className="muted">Backup Size:</span>
+                <span>{(stagingRestoreTarget.backup.size_bytes / 1e6).toFixed(1)} MB</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
+                <span className="muted">Target Staging:</span>
+                <span className="badge">{stagingRestoreTarget.target.branch}</span>
+              </div>
+            </div>
+
+            <p className="muted" style={{ fontSize: "0.85rem", marginBottom: 16 }}>
+              Restoring into staging will deploy the backup's source commit and overwrite the staging database.
+              Automatic staging neutralization / scrub SQL will be executed.
+            </p>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button className="btn-ghost" onClick={() => setStagingRestoreTarget(null)} disabled={stagingRestoreBusy}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={onConfirmStagingRestore} disabled={stagingRestoreBusy}>
+                {stagingRestoreBusy ? "Restoring…" : "Confirm Restore"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- PRODUCTION RESTORE OTP MODAL --- */}
       {prodRestoreBackup && (
-        <div className="card card-pad" style={{ marginTop: 14, borderColor: "var(--warning)" }}>
-          <h4 style={{ marginBottom: 6 }}>Restore this backup onto production</h4>
-          {prodRestoreStep === "request" ? (
-            <>
-              <p className="muted" style={{ marginBottom: 12 }}>
-                This overwrites the live production database. A confirmation code will be emailed to the
-                workspace owner — you'll need it to complete the restore.
+        <div className="modal-backdrop" role="presentation" onMouseDown={() => setProdRestoreBackup(null)}>
+          <div className="confirm-dialog" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 520, borderColor: "var(--danger)" }}>
+            <button className="modal-close" type="button" onClick={() => setProdRestoreBackup(null)} title="Close">
+              <X size={16} />
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+              <div style={{ padding: 8, borderRadius: 8, background: "rgba(239, 68, 68, 0.15)", color: "var(--danger)" }}>
+                <ShieldAlert size={22} />
+              </div>
+              <div>
+                <h4 style={{ margin: 0, color: "var(--danger)" }}>Restore Production Database</h4>
+                <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+                  Requires workspace owner OTP verification
+                </p>
+              </div>
+            </div>
+
+            {prodRestoreStep === "request" ? (
+              <>
+                <div className="card card-pad" style={{ background: "rgba(239, 68, 68, 0.08)", borderColor: "rgba(239, 68, 68, 0.3)", marginBottom: 14 }}>
+                  <p style={{ margin: 0, fontSize: "0.88rem", color: "var(--text)" }}>
+                    <strong>Warning:</strong> This will overwrite the live production database. Any data created since this backup ({new Date(prodRestoreBackup.created_at).toLocaleDateString()}) will be permanently lost.
+                  </p>
+                </div>
+                <p className="muted" style={{ fontSize: "0.85rem", marginBottom: 16 }}>
+                  To proceed, a one-time 6-digit confirmation code must be emailed to the workspace owner.
+                </p>
+                {prodRestoreError && <p className="error-text" style={{ marginBottom: 12 }}>{prodRestoreError}</p>}
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button className="btn-ghost" onClick={() => setProdRestoreBackup(null)}>Cancel</button>
+                  <button className="btn btn-primary" onClick={onRequestProductionRestore} disabled={prodRestoreBusy}>
+                    {prodRestoreBusy ? "Sending code…" : "Send Confirmation Code"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="muted" style={{ marginBottom: 14, fontSize: "0.88rem" }}>
+                  A confirmation code has been emailed to <strong>{prodRestoreSentTo}</strong>. Enter it below to authorize this production restore:
+                </p>
+                <div className="form-field" style={{ marginBottom: 14 }}>
+                  <label>6-digit Confirmation Code</label>
+                  <input
+                    className="input"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    value={prodRestoreCode}
+                    onChange={(e) => setProdRestoreCode(e.target.value.replace(/\D/g, ""))}
+                    placeholder="123456"
+                    autoFocus
+                    style={{ fontSize: "1.2rem", letterSpacing: "4px", textAlign: "center", maxWidth: 220 }}
+                  />
+                </div>
+                <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer", marginBottom: 14, fontSize: "0.85rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={prodRestoreConfirmed}
+                    onChange={(e) => setProdRestoreConfirmed(e.target.checked)}
+                    style={{ marginTop: 2 }}
+                  />
+                  <span>I understand and confirm that I want to overwrite the live production database.</span>
+                </label>
+                {prodRestoreError && <p className="error-text" style={{ marginBottom: 12 }}>{prodRestoreError}</p>}
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button className="btn-ghost" onClick={() => setProdRestoreBackup(null)}>Cancel</button>
+                  <button
+                    className="btn btn-primary"
+                    style={{ background: "var(--danger)" }}
+                    onClick={onConfirmProductionRestore}
+                    disabled={prodRestoreBusy || prodRestoreCode.length !== 6 || !prodRestoreConfirmed}
+                  >
+                    {prodRestoreBusy ? "Restoring production…" : "Confirm Production Restore"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* --- DATABASE IMPORT MODAL --- */}
+      {showImportModal && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={() => setShowImportModal(false)}>
+          <div className="confirm-dialog" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <button className="modal-close" type="button" onClick={() => setShowImportModal(false)} title="Close">
+              <X size={16} />
+            </button>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+              <div style={{ padding: 8, borderRadius: 8, background: "rgba(16, 185, 129, 0.15)", color: "#34d399" }}>
+                <Upload size={22} />
+              </div>
+              <div>
+                <h4 style={{ margin: 0 }}>Import Database Archive or Dump</h4>
+                <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+                  Upload an external database backup to restore into your project
+                </p>
+              </div>
+            </div>
+
+            {/* Target Environment Selector */}
+            <div className="form-field" style={{ marginBottom: 14 }}>
+              <label>Target Environment</label>
+              <select
+                className="input"
+                value={importTargetEnvId}
+                onChange={(e) => {
+                  setImportTargetEnvId(e.target.value);
+                  setImportStep("upload");
+                  setImportOtpCode("");
+                  setImportConfirmed(false);
+                }}
+              >
+                {allEnvironments.map((env) => (
+                  <option key={env.id} value={env.id}>
+                    {env.branch} ({env.kind === "production" ? "🛡️ Production - OTP Protected" : env.kind === "staging" ? "🧪 Staging" : "Dev"})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* File Upload Dropzone */}
+            <div
+              style={{
+                border: isDragOver ? "2px dashed #34d399" : "2px dashed var(--border)",
+                borderRadius: 10,
+                padding: "24px 16px",
+                textAlign: "center",
+                background: isDragOver ? "rgba(16, 185, 129, 0.05)" : "var(--surface-sunken)",
+                cursor: "pointer",
+                transition: "border 0.15s ease, background 0.15s ease",
+                marginBottom: 14,
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                if (e.dataTransfer.files?.[0]) {
+                  handleFileSelect(e.dataTransfer.files[0]);
+                }
+              }}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                style={{ display: "none" }}
+                accept=".zip,.dump,.pgdump,.sql,.sql.gz,.dump.gz,.tar"
+                onChange={(e) => {
+                  if (e.target.files?.[0]) {
+                    handleFileSelect(e.target.files[0]);
+                  }
+                }}
+              />
+              <Upload size={28} style={{ color: "var(--brand)", marginBottom: 8 }} />
+              <p style={{ margin: "0 0 4px", fontWeight: 600 }}>
+                {importFile ? importFile.name : "Drag & drop database file here, or click to browse"}
               </p>
-              {prodRestoreError && <p className="error-text" style={{ marginBottom: 10 }}>{prodRestoreError}</p>}
-              <div style={{ display: "flex", gap: 8 }}>
-                <button className="btn" onClick={onRequestProductionRestore} disabled={prodRestoreBusy}>
-                  {prodRestoreBusy ? "Sending…" : "Send confirmation code"}
-                </button>
-                <button className="btn-ghost" onClick={() => setProdRestoreBackup(null)}>Cancel</button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="muted" style={{ marginBottom: 12 }}>
-                A code was sent to <strong>{prodRestoreSentTo}</strong>. Enter it below to restore production now.
+              <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
+                Supports Odoo ZIP (.zip with dump.sql & filestore), PostgreSQL binary (.dump), Plain SQL (.sql), and Gzipped SQL (.sql.gz)
               </p>
-              <div className="form-field" style={{ maxWidth: 200 }}>
-                <label>Confirmation code</label>
-                <input
-                  className="input"
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  value={prodRestoreCode}
-                  onChange={(e) => setProdRestoreCode(e.target.value.replace(/\D/g, ""))}
-                  autoFocus
-                />
+            </div>
+
+            {/* Analyzing Spinner */}
+            {inspecting && (
+              <div style={{ textAlign: "center", padding: "12px 0", color: "var(--brand)" }}>
+                <RefreshCw size={18} className="spin" style={{ display: "inline-block", verticalAlign: "middle", marginRight: 8 }} />
+                <span style={{ fontSize: "0.85rem" }}>Analyzing archive structure, database engine & table signatures…</span>
               </div>
-              {prodRestoreError && <p className="error-text" style={{ marginBottom: 10 }}>{prodRestoreError}</p>}
-              <div style={{ display: "flex", gap: 8 }}>
-                <button className="btn" onClick={onConfirmProductionRestore} disabled={prodRestoreBusy || prodRestoreCode.length !== 6}>
-                  {prodRestoreBusy ? "Restoring…" : "Confirm restore"}
+            )}
+
+            {/* Inspection Results Card */}
+            {inspectResult?.inspection && (
+              <div className="card card-pad" style={{ background: "rgba(16, 185, 129, 0.08)", borderColor: "rgba(16, 185, 129, 0.3)", marginBottom: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <CheckCircle2 size={16} style={{ color: "#34d399" }} />
+                    <strong style={{ fontSize: "0.9rem" }}>{inspectResult.inspection.detected_type_label}</strong>
+                  </div>
+                  <span className="badge" style={{ textTransform: "uppercase" }}>{inspectResult.inspection.database}</span>
+                </div>
+                <div style={{ fontSize: "0.82rem", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 8 }}>
+                  <div><span className="muted">Size:</span> {(inspectResult.inspection.size_bytes / 1e6).toFixed(1)} MB</div>
+                  <div>
+                    <span className="muted">Filestore:</span>{" "}
+                    {inspectResult.inspection.has_filestore ? `${inspectResult.inspection.filestore_file_count} attachments` : "Database only"}
+                  </div>
+                </div>
+                {inspectResult.inspection.sample_tables?.length > 0 && (
+                  <div style={{ marginTop: 6 }}>
+                    <span className="muted" style={{ fontSize: "0.75rem", display: "block", marginBottom: 4 }}>Detected tables:</span>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {inspectResult.inspection.sample_tables.slice(0, 6).map((tbl) => (
+                        <span key={tbl} style={{ fontSize: "0.72rem", background: "var(--surface)", padding: "1px 6px", borderRadius: 4, border: "1px solid var(--border)" }}>
+                          {tbl}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {inspectResult.inspection.compatibility_warning && (
+                  <div style={{ marginTop: 8, fontSize: "0.8rem", color: "var(--warning)" }}>
+                    <AlertTriangle size={13} style={{ display: "inline-block", verticalAlign: "middle", marginRight: 4 }} />
+                    {inspectResult.inspection.compatibility_warning}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Error Message */}
+            {importError && (
+              <div className="card card-pad" style={{ background: "rgba(239, 68, 68, 0.08)", borderColor: "rgba(239, 68, 68, 0.3)", marginBottom: 14 }}>
+                <p className="error-text" style={{ margin: 0, fontSize: "0.85rem" }}>
+                  <AlertCircle size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: 4 }} />
+                  {importError}
+                </p>
+              </div>
+            )}
+
+            {/* Target is Production -> OTP Flow */}
+            {inspectResult?.inspection && targetIsProduction && (
+              <div style={{ marginBottom: 14 }}>
+                {importStep === "upload" ? (
+                  <div className="card card-pad" style={{ background: "rgba(239, 68, 68, 0.08)", borderColor: "rgba(239, 68, 68, 0.3)" }}>
+                    <p style={{ margin: "0 0 8px", fontSize: "0.85rem", color: "var(--text)" }}>
+                      <strong>🛡️ Production Protection:</strong> Overwriting the live production database requires workspace owner authorization.
+                    </p>
+                    <button className="btn btn-primary btn-sm" onClick={handleRequestImportOtp} disabled={importOtpBusy}>
+                      {importOtpBusy ? "Sending code…" : "Send Confirmation Code to Owner"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="card card-pad" style={{ background: "rgba(239, 68, 68, 0.08)", borderColor: "rgba(239, 68, 68, 0.3)" }}>
+                    <p className="muted" style={{ margin: "0 0 10px", fontSize: "0.85rem" }}>
+                      Confirmation code sent to <strong>{importOtpSentTo}</strong>. Enter the 6-digit code:
+                    </p>
+                    <div className="form-field" style={{ marginBottom: 10 }}>
+                      <input
+                        className="input"
+                        inputMode="numeric"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        value={importOtpCode}
+                        onChange={(e) => setImportOtpCode(e.target.value.replace(/\D/g, ""))}
+                        placeholder="123456"
+                        autoFocus
+                        style={{ fontSize: "1.1rem", letterSpacing: "3px", textAlign: "center", maxWidth: 200 }}
+                      />
+                    </div>
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer", fontSize: "0.82rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={importConfirmed}
+                        onChange={(e) => setImportConfirmed(e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span>I confirm that I want to overwrite the production database with this imported file.</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Target is Staging -> Informational Note */}
+            {inspectResult?.inspection && !targetIsProduction && (
+              <p className="muted" style={{ fontSize: "0.82rem", marginBottom: 14 }}>
+                This imported database will overwrite your staging database. Data neutralization / staging scrub SQL will be executed automatically.
+              </p>
+            )}
+
+            {/* Modal Actions */}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button className="btn-ghost" onClick={() => setShowImportModal(false)} disabled={importBusy}>
+                Cancel
+              </button>
+              {inspectResult?.inspection && (
+                <button
+                  className="btn btn-primary"
+                  onClick={handleExecuteImport}
+                  disabled={
+                    importBusy ||
+                    inspecting ||
+                    (targetIsProduction && (importStep !== "otp" || importOtpCode.length !== 6 || !importConfirmed))
+                  }
+                  style={targetIsProduction ? { background: "var(--danger)" } : {}}
+                >
+                  {importBusy ? "Importing database…" : targetIsProduction ? "Confirm & Import to Production" : "Import to Staging"}
                 </button>
-                <button className="btn-ghost" onClick={() => setProdRestoreBackup(null)}>Cancel</button>
-              </div>
-            </>
-          )}
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -2334,6 +2803,8 @@ export function ProjectDetailPage() {
                   isProduction={selectedEnv.kind === "production"}
                   canManageBackups={project.current_user_role === "owner" || project.current_user_role === "admin"}
                   stagingEnvironments={staging}
+                  productionEnvironments={production}
+                  allEnvironments={envs}
                   onRestored={loadEnvironments}
                 />
               )}

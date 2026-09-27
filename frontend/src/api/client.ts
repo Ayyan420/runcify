@@ -69,7 +69,9 @@ export async function apiFetch<T>(
   { auth = true, retry = true }: { auth?: boolean; retry?: boolean } = {}
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  headers.set("Content-Type", "application/json");
+  if (!(options.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
   if (auth) {
     const token = getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);

@@ -755,8 +755,12 @@ tbody tr:hover { background: var(--surface-sunken); }
   margin-bottom: 20px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 .tab {
   padding: 9px 4px;

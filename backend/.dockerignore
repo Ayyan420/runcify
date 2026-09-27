@@ -1,0 +1,12 @@
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.git
+.env
+.runtime
+celerybeat-schedule.db
+media
+db.sqlite3

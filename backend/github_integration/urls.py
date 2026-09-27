@@ -3,6 +3,7 @@ from django.urls import path
 from github_integration.views import (
     GitHubCallbackView,
     GitHubCreateRepoView,
+    GitHubDetectStackView,
     GitHubInstallationsView,
     GitHubInstallUrlView,
     GitHubOAuthUrlView,
@@ -18,4 +19,5 @@ urlpatterns = [
     path("templates/", GitHubTemplatesView.as_view(), name="github-templates"),
     path("oauth-url/", GitHubOAuthUrlView.as_view(), name="github-oauth-url"),
     path("create-repo/", GitHubCreateRepoView.as_view(), name="github-create-repo"),
+    path("detect-stack/", GitHubDetectStackView.as_view(), name="github-detect-stack"),
 ]

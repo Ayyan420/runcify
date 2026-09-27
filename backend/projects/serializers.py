@@ -10,6 +10,7 @@ from billing.serializers import SubscriptionSerializer
 from branding.models import DatabaseOption, PlatformConfig, StackConfig
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.models import Environment, Domain
+from environments.odoo_config import normalize_odoo_version
 from environments.tasks import trigger_deployment
 from github_integration.client import GitHubIntegrationError, add_deploy_key, branch_head, create_branch_from_source
 from infrastructure.models import DeploymentRegion
@@ -247,6 +248,7 @@ class ProjectCreateSerializer(serializers.Serializer):
         database = (data.get("database") or default_database).strip()
         if data["stack"] == "odoo":
             database = "postgres"
+            data["stack_version"] = normalize_odoo_version(data.get("stack_version") or "17")
         if stack_config and stack_config.allowed_database_keys and database not in stack_config.allowed_database_keys:
             raise serializers.ValidationError({"database": "This database option is not available for the selected stack."})
         active_options = DatabaseOption.objects.filter(is_active=True)

@@ -20,6 +20,7 @@ from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment
+from environments.odoo_config import normalize_odoo_version
 from environments.tasks import _cancel_superseded, _is_superseded
 from github_integration.client import GitHubIntegrationError, ensure_dockerfile
 
@@ -213,7 +214,9 @@ def run_odoo_deployment(self, deployment_id):
                 # fields happened to agree.
                 build_context = getattr(runtime, "root_directory", "") or "."
                 try:
-                    version = environment.project.stack_version or settings.ODOO_DEFAULT_VERSION
+                    version = normalize_odoo_version(
+                        environment.project.stack_version or settings.ODOO_DEFAULT_VERSION
+                    )
                     new_sha = ensure_dockerfile(
                         installation_id=gh.installation_id,
                         repo_full_name=gh.repo_full_name,

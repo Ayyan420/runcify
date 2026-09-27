@@ -236,10 +236,39 @@ export interface Deployment {
 
 export interface Backup {
   id: string;
-  kind: "scheduled" | "pre_migration" | "manual";
+  kind: "scheduled" | "pre_migration" | "manual" | "imported";
   size_bytes: number;
   verified_restored_at: string | null;
   created_at: string;
+}
+
+export interface DatabaseInspection {
+  is_valid: boolean;
+  error: string | null;
+  detected_type: string;
+  detected_type_label: string;
+  database: string;
+  has_filestore: boolean;
+  filestore_file_count: number;
+  size_bytes: number;
+  sample_tables: string[];
+  summary: string;
+  is_odoo: boolean;
+  is_django: boolean;
+  compatible_with_project: boolean;
+  compatibility_warning: string | null;
+}
+
+export interface InspectImportResponse {
+  valid: boolean;
+  import_token: string;
+  inspection: DatabaseInspection;
+  target_environment: {
+    id: string;
+    name: string;
+    kind: "production" | "staging" | "development";
+    requires_otp: boolean;
+  };
 }
 
 export interface EnvironmentSecret {

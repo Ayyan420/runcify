@@ -21,7 +21,7 @@ import { useToast } from "../context/ToastContext";
 const STACKS: Stack[] = ["node", "odoo", "python_django", "python_fastapi", "python_flask", "dockerfile"];
 const STACK_SUBTITLES: Record<Stack, string> = {
   node: "Any modern JS app",
-  odoo: "Community",
+  odoo: "Community (17 · 18 · 19 · 20)",
   python_django: "Python web framework",
   python_fastapi: "Python async API",
   python_flask: "Python microframework",
@@ -42,6 +42,7 @@ const VERSION_OPTIONS: Partial<Record<Stack, VersionOption[]>> = {
     { value: "17", label: "17.0", available: true },
     { value: "18", label: "18.0", available: true },
     { value: "19", label: "19.0", available: true },
+    { value: "20", label: "20.0", available: true },
   ],
   node: [
     { value: "22", label: "22 (LTS)", available: true },
@@ -74,8 +75,12 @@ function formatPrice(cents: number, currency = "USD") {
 
 function versionOptionsFor(stack: Stack, stackCatalog: StackConfig[]): VersionOption[] {
   const config = stackCatalog.find((item) => item.stack === stack);
-  if (config) {
-    return config.versions.map((version) => ({ value: version, label: version, available: true }));
+  if (config && config.versions && config.versions.length > 0) {
+    return config.versions.map((version) => ({
+      value: version,
+      label: stack === "odoo" ? (version.includes(".") ? version : `${version}.0`) : version,
+      available: true,
+    }));
   }
   return VERSION_OPTIONS[stack] ?? [];
 }
@@ -193,6 +198,7 @@ export function CreateProjectPage() {
   const [planId, setPlanId] = useState(draft?.planId ?? "");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [autoDetectedNotice, setAutoDetectedNotice] = useState<string | null>(null);
 
   const persistDraft = () => {
     const snapshot: ProjectDraft = {
@@ -281,6 +287,106 @@ export function CreateProjectPage() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const rawRepo = repoMode === "import" ? repoFullName : newRepoName;
+    const combined = `${rawRepo} ${defaultBranch} ${name}`.trim();
+    if (!combined) return;
+
+    const timer = setTimeout(async () => {
+      const lower = combined.toLowerCase();
+      let matchedOdooVersion: string | null = null;
+
+      for (const v of ["20", "19", "18", "17"]) {
+        const pattern = new RegExp(`(?:odoo[-_\\s]?)?${v}(?:\\.0)?`, "i");
+        if (
+          pattern.test(lower) ||
+          lower.includes(`odoo${v}`) ||
+          lower.includes(`odoo-${v}`) ||
+          lower.includes(`odoo_${v}`) ||
+          defaultBranch.trim() === `${v}.0` ||
+          defaultBranch.trim() === v
+        ) {
+          matchedOdooVersion = v;
+          break;
+        }
+      }
+
+      if (matchedOdooVersion) {
+        setStack("odoo");
+        setVersion(matchedOdooVersion);
+        setDatabase("postgres");
+        setAutoDetectedNotice(`✨ Auto-detected Odoo ${matchedOdooVersion}.0 · Python runtime bundled · PostgreSQL required`);
+        return;
+      }
+
+      if (lower.includes("odoo")) {
+        setStack("odoo");
+        setVersion("17");
+        setDatabase("postgres");
+        setAutoDetectedNotice("✨ Auto-detected Odoo 17.0 · Python 3.11 · PostgreSQL 16");
+        return;
+      }
+
+      if (lower.includes("django")) {
+        setStack("python_django");
+        setVersion("5.2");
+        setDatabase("postgres");
+        setAutoDetectedNotice("✨ Auto-detected Django application · Python 3.12 · PostgreSQL");
+        return;
+      }
+
+      if (lower.includes("fastapi")) {
+        setStack("python_fastapi");
+        setVersion("python-3.13");
+        setDatabase("postgres");
+        setAutoDetectedNotice("✨ Auto-detected FastAPI application · Python 3.13 · PostgreSQL");
+        return;
+      }
+
+      if (lower.includes("flask")) {
+        setStack("python_flask");
+        setVersion("python-3.13");
+        setDatabase("postgres");
+        setAutoDetectedNotice("✨ Auto-detected Flask application · Python 3.13 · PostgreSQL");
+        return;
+      }
+
+      if (["node", "react", "next", "express", "nest", "vue", "svelte"].some((k) => lower.includes(k))) {
+        setStack("node");
+        setVersion("22");
+        setAutoDetectedNotice("✨ Auto-detected Node.js project · Node 22 LTS");
+        return;
+      }
+
+      if (lower.includes("docker")) {
+        setStack("dockerfile");
+        setVersion("");
+        setAutoDetectedNotice("✨ Auto-detected Dockerfile project");
+        return;
+      }
+
+      if (rawRepo.includes("/")) {
+        try {
+          const res = await github.detectStack({
+            repo_full_name: rawRepo,
+            branch: defaultBranch,
+            installation_id: installationId || undefined,
+          });
+          if (res && res.detected && res.stack) {
+            setStack(res.stack);
+            if (res.version) setVersion(res.version);
+            if (res.detected_database) setDatabase(res.detected_database);
+            if (res.reason) setAutoDetectedNotice(`✨ ${res.reason}`);
+          }
+        } catch {
+          // fallback
+        }
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [repoFullName, newRepoName, defaultBranch, repoMode, name, installationId]);
 
   const onConnectGithub = async () => {
     try {
@@ -441,15 +547,39 @@ export function CreateProjectPage() {
           </div>
 
           <div className="form-field">
-            <label>Stack</label>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <label style={{ margin: 0 }}>Stack</label>
+              {autoDetectedNotice && (
+                <span
+                  style={{
+                    fontSize: "0.78rem",
+                    color: "var(--color-success, #10b981)",
+                    background: "rgba(16, 185, 129, 0.12)",
+                    border: "1px solid rgba(16, 185, 129, 0.25)",
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    fontWeight: 600,
+                  }}
+                >
+                  {autoDetectedNotice}
+                </span>
+              )}
+            </div>
             <div className="option-grid">
               {visibleStacks.map((s) => {
                 const config = stackCatalog.find((item) => item.stack === s);
+                const subtitle =
+                  s === "odoo"
+                    ? config?.subtitle && !config.subtitle.includes("17")
+                      ? `${config.subtitle} (17 · 18 · 19 · 20)`
+                      : config?.subtitle || STACK_SUBTITLES[s]
+                    : config?.subtitle ?? STACK_SUBTITLES[s];
                 return (
                 <div
                   key={s}
                   className={`option-card ${stack === s ? "selected" : ""}`}
                   onClick={() => {
+                    setAutoDetectedNotice(null);
                     setStack(s);
                     setVersion(defaultVersionFor(s, stackCatalog));
                   }}
@@ -458,7 +588,7 @@ export function CreateProjectPage() {
                     <StackIcon stack={s} size={16} />
                   </div>
                   <div className="option-title">{config?.label ?? stackLabel(s)}</div>
-                  <div className="option-sub">{config?.subtitle ?? STACK_SUBTITLES[s]}</div>
+                  <div className="option-sub">{subtitle}</div>
                 </div>
                 );
               })}

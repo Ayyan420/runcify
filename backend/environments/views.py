@@ -17,9 +17,18 @@ from deployment_engine.adapter import get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.db_inspection import (
+    delete_temp_import,
+    get_temp_import,
+    inspect_database_file,
+    prepare_restore_payload,
+    save_temp_import,
+)
 from environments.models import BackupRecord, Deployment, Domain, Environment
 from environments.models import Secret
 from environments.serializers import (
+    BackupImportExecuteSerializer,
+    BackupImportOTPRequestSerializer,
     BackupRecordSerializer,
     CustomDomainCreateSerializer,
     CustomSSLUploadSerializer,
@@ -793,6 +802,243 @@ class BackupRestoreToProductionConfirmView(APIView):
             return _unavailable("backup_engine_unavailable", exc)
         record("backup.restored_to_production", backup, actor=request.user, target_environment_id=str(target.id))
         return Response({"restored": True, "target_environment_id": str(target.id)})
+
+
+IMPORT_TO_PRODUCTION_PURPOSE = "import_to_production"
+
+
+class BackupInspectImportView(APIView):
+    """
+    POST /environments/{id}/backups/inspect-import/
+    Uploads and inspects a database dump or archive (Odoo zip, Postgres custom dump,
+    plain SQL, gzipped SQL, Runcify envelope).
+    Validates file structure, safety, and compatibility, saves to temp storage,
+    and returns inspection metadata + an import_token.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"),
+            pk=environment_id,
+        )
+        if not _can_operate(request.user, env):
+            return _deny("You do not have permission to import backups for this environment.")
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
+
+        uploaded_file = request.FILES.get("file")
+        if not uploaded_file:
+            return Response(
+                {"error": {"code": "no_file_uploaded", "message": "No file was uploaded."}},
+                status=400,
+            )
+
+        inspection = inspect_database_file(uploaded_file, uploaded_file.name, target_project=env.project)
+        if not inspection["is_valid"]:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_database_file",
+                        "message": inspection["error"],
+                        "details": inspection,
+                    }
+                },
+                status=400,
+            )
+
+        import_token = save_temp_import(uploaded_file, uploaded_file.name, inspection)
+
+        target_env_id = request.data.get("target_environment_id") or str(env.id)
+        target_env = Environment.objects.for_user(request.user).filter(pk=target_env_id, project=env.project).first() or env
+
+        return Response(
+            {
+                "valid": True,
+                "import_token": import_token,
+                "inspection": inspection,
+                "target_environment": {
+                    "id": str(target_env.id),
+                    "name": target_env.branch,
+                    "kind": target_env.kind,
+                    "requires_otp": target_env.kind == "production",
+                },
+            }
+        )
+
+
+class BackupImportToProductionRequestView(APIView):
+    """
+    POST /environments/{id}/backups/import-to-production/request/
+    Sends a 6-digit confirmation code to the workspace owner before
+    overwriting the live production database with an imported backup.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"),
+            pk=environment_id,
+        )
+        serializer = BackupImportOTPRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        target = get_object_or_404(
+            Environment.objects.for_user(request.user),
+            pk=serializer.validated_data["target_environment_id"],
+            project=env.project,
+            kind="production",
+        )
+        role = _project_role(request.user, env.project)
+        if role not in ["owner", "admin"]:
+            return _deny("Only owners/admins can import a database onto production.")
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
+
+        import_token = serializer.validated_data["import_token"]
+        temp_data = get_temp_import(import_token)
+        if not temp_data:
+            return Response(
+                {"error": {"code": "import_expired", "message": "Import session has expired or is invalid. Please re-upload the file."}},
+                status=400,
+            )
+
+        _, inspection = temp_data
+        owner = env.project.workspace.owner
+        identifier = f"{import_token}:{target.id}"
+        code = generate_otp(IMPORT_TO_PRODUCTION_PURPOSE, identifier)
+
+        brand = BrandConfig.objects.first()
+        product_name = brand.product_name if brand else "Runcify"
+        try:
+            type_label = inspection.get("detected_type_label", "database archive")
+            size_mb = inspection.get("size_bytes", 0) / 1e6
+            send_platform_email(
+                owner.email,
+                f"Confirm production database import on {product_name}",
+                f"{request.user.email} requested importing a database ({type_label}, {size_mb:.1f} MB) onto the "
+                f"production environment of project '{env.project.name}'.\n\n"
+                f"Confirmation code: {code}\n\nThis code expires in 10 minutes. If you did not "
+                f"expect this, do not share this code and remove the requester's access.",
+            )
+        except Exception:
+            return Response(
+                {"error": {"code": "email_delivery_failed", "message": "Could not send the confirmation code. Try again shortly."}},
+                status=503,
+            )
+        record("backup.import_to_production_requested", env, actor=request.user, target_environment_id=str(target.id))
+        return Response({"sent": True, "sent_to": owner.email})
+
+
+class BackupImportExecuteView(APIView):
+    """
+    POST /environments/{id}/backups/import-execute/
+    Executes database import into target environment (staging/development, or production
+    with verified OTP).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"),
+            pk=environment_id,
+        )
+        serializer = BackupImportExecuteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        target = get_object_or_404(
+            Environment.objects.for_user(request.user),
+            pk=serializer.validated_data["target_environment_id"],
+            project=env.project,
+        )
+
+        role = _project_role(request.user, env.project)
+        if target.kind == "production":
+            if role not in ["owner", "admin"]:
+                return _deny("Only owners/admins can import a database onto production.")
+        else:
+            if not _can_operate(request.user, target):
+                return _deny("You do not have permission to import a database into this environment.")
+
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
+
+        import_token = serializer.validated_data["import_token"]
+        temp_data = get_temp_import(import_token)
+        if not temp_data:
+            return Response(
+                {"error": {"code": "import_expired", "message": "Import session has expired or is invalid. Please re-upload the file."}},
+                status=400,
+            )
+
+        file_path, inspection = temp_data
+
+        if target.kind == "production":
+            code = serializer.validated_data.get("code", "").strip()
+            identifier = f"{import_token}:{target.id}"
+            if not verify_otp(IMPORT_TO_PRODUCTION_PURPOSE, identifier, code):
+                return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
+
+        try:
+            payload = prepare_restore_payload(file_path, inspection, target.project)
+        except Exception as exc:
+            return Response({"error": {"code": "payload_preparation_failed", "message": str(exc)}}, status=400)
+
+        platform = PlatformConfig.objects.first()
+        try:
+            storage = get_backup_storage(platform)
+            storage_key, size_bytes = storage.save(target, payload)
+        except BackupStorageError as exc:
+            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+
+        backup = BackupRecord.objects.create(
+            environment=target,
+            kind="manual",
+            storage_key=storage_key,
+            size_bytes=size_bytes,
+            checksum=checksum(payload),
+        )
+
+        try:
+            with environment_deploy_lock(target.id):
+                target.status = "provisioning"
+                target.save(update_fields=["status"])
+                engine = get_engine()
+
+                if not target.container_ref:
+                    latest_deployment = target.deployments.filter(status="succeeded").order_by("-created_at").first()
+                    commit_sha = latest_deployment.git_commit_sha if latest_deployment else "0" * 40
+                    handle = engine.deploy(target, commit_sha)
+                    target.container_ref = handle.container_ref
+
+                engine.restore_data(target, payload)
+
+                if target.kind in ("staging", "development"):
+                    try:
+                        engine.neutralize(target)
+                    except Exception:
+                        pass
+
+                target.status = "running"
+                target.save(update_fields=["status", "container_ref"])
+        except EnvironmentLocked:
+            return Response(
+                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
+                status=409,
+            )
+        except Exception as exc:
+            target.status = "failed"
+            target.save(update_fields=["status"])
+            return _unavailable("import_engine_unavailable", exc)
+        finally:
+            delete_temp_import(import_token)
+
+        record("backup.imported", backup, actor=request.user, target_environment_id=str(target.id))
+        return Response({"imported": True, "target_environment_id": str(target.id), "backup_id": str(backup.id)})
+
 
 
 class EnvironmentSecretListCreateView(generics.ListCreateAPIView):

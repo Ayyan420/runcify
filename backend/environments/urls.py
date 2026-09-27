@@ -3,6 +3,9 @@ from django.urls import path
 from environments.views import (
     EnvironmentBackupListCreateView,
     BackupDownloadView,
+    BackupInspectImportView,
+    BackupImportToProductionRequestView,
+    BackupImportExecuteView,
     BackupRestoreToStagingView,
     BackupRestoreToProductionConfirmView,
     BackupRestoreToProductionRequestView,
@@ -63,6 +66,21 @@ urlpatterns = [
         "<uuid:environment_id>/backups/",
         EnvironmentBackupListCreateView.as_view(),
         name="environment-backup-list-create",
+    ),
+    path(
+        "<uuid:environment_id>/backups/inspect-import/",
+        BackupInspectImportView.as_view(),
+        name="backup-inspect-import",
+    ),
+    path(
+        "<uuid:environment_id>/backups/import-to-production/request/",
+        BackupImportToProductionRequestView.as_view(),
+        name="backup-import-to-production-request",
+    ),
+    path(
+        "<uuid:environment_id>/backups/import-execute/",
+        BackupImportExecuteView.as_view(),
+        name="backup-import-execute",
     ),
     path("backups/<uuid:backup_id>/download/", BackupDownloadView.as_view(), name="backup-download"),
     path("backups/<uuid:backup_id>/restore-to-staging/", BackupRestoreToStagingView.as_view(), name="backup-restore-to-staging"),

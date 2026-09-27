@@ -1,0 +1,114 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-runcify}
+      POSTGRES_USER: ${POSTGRES_USER:-runcify}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runcify_secure_pass}
+    volumes:
+      - runcify_postgres_data:/var/lib/postgresql/data
+    networks:
+      - runcify-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-runcify} -d ${POSTGRES_DB:-runcify}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: always
+    volumes:
+      - runcify_valkey_data:/data
+    networks:
+      - runcify-internal
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: always
+    env_file: ./backend/.env
+    volumes:
+      - runcify_media:/app/media
+      - runcify_static:/app/static
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    networks:
+      - runcify-internal
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`))"
+      - "traefik.http.routers.runcify-api.entrypoints=websecure"
+      - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.runcify-api.loadbalancer.server.port=8000"
+
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A runcify worker -l info --concurrency=4
+    restart: always
+    env_file: ./backend/.env
+    volumes:
+      - runcify_media:/app/media
+    depends_on:
+      backend:
+        condition: service_started
+      valkey:
+        condition: service_healthy
+    networks:
+      - runcify-internal
+
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A runcify beat -l info
+    restart: always
+    env_file: ./backend/.env
+    depends_on:
+      backend:
+        condition: service_started
+      valkey:
+        condition: service_healthy
+    networks:
+      - runcify-internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: https://${DOMAIN}
+    restart: always
+    networks:
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.runcify-web.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.runcify-web.entrypoints=websecure"
+      - "traefik.http.routers.runcify-web.tls.certresolver=letsencrypt"
+      - "traefik.http.services.runcify-web.loadbalancer.server.port=80"
+
+volumes:
+  runcify_postgres_data:
+  runcify_valkey_data:
+  runcify_media:
+  runcify_static:
+
+networks:
+  runcify-internal:
+    internal: true
+  traefik-public:
+    external: true

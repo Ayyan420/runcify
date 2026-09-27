@@ -192,3 +192,82 @@ class GitHubCreateRepoView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class GitHubDetectStackView(APIView):
+    """
+    POST /github/detect-stack/ -- auto-detects stack and version (Odoo 17/18/19/20,
+    Django, Node, FastAPI, Flask, Dockerfile) from repository name, branch,
+    and repository structure.
+    """
+
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        repo_full_name = (request.data.get("repo_full_name") or "").strip()
+        branch = (request.data.get("branch") or request.data.get("default_branch") or "").strip()
+        installation_id = (request.data.get("installation_id") or "").strip()
+
+        file_list = []
+        manifest_content = None
+        requirements_content = None
+        package_json_content = None
+
+        if installation_id and repo_full_name and not installation_id.startswith("manual-"):
+            try:
+                from github_integration.client import _github_request, installation_access_token
+
+                token = installation_access_token(installation_id)
+                ref_param = {"ref": branch} if branch else {}
+                contents = _github_request(
+                    "GET",
+                    f"https://api.github.com/repos/{repo_full_name}/contents",
+                    token=token,
+                    params=ref_param,
+                )
+                if isinstance(contents, list):
+                    file_list = [item.get("name", "") for item in contents if isinstance(item, dict)]
+                    manifest_item = next(
+                        (i for i in contents if i.get("name") in ["__manifest__.py", "__openerp__.py", "odoo.conf"]),
+                        None,
+                    )
+                    if manifest_item and manifest_item.get("download_url"):
+                        import requests
+
+                        resp = requests.get(manifest_item["download_url"], timeout=5)
+                        if resp.status_code == 200:
+                            manifest_content = resp.text
+
+                    req_item = next(
+                        (i for i in contents if i.get("name") in ["requirements.txt", "Pipfile", "pyproject.toml"]),
+                        None,
+                    )
+                    if req_item and req_item.get("download_url"):
+                        import requests
+
+                        resp = requests.get(req_item["download_url"], timeout=5)
+                        if resp.status_code == 200:
+                            requirements_content = resp.text
+
+                    pkg_item = next((i for i in contents if i.get("name") == "package.json"), None)
+                    if pkg_item and pkg_item.get("download_url"):
+                        import requests
+
+                        resp = requests.get(pkg_item["download_url"], timeout=5)
+                        if resp.status_code == 200:
+                            package_json_content = resp.text
+            except Exception:
+                pass
+
+        from environments.odoo_config import detect_stack_from_repo
+
+        result = detect_stack_from_repo(
+            repo_name=repo_full_name,
+            branch=branch,
+            file_list=file_list,
+            manifest_content=manifest_content,
+            requirements_content=requirements_content,
+            package_json_content=package_json_content,
+        )
+        return Response(result)
+

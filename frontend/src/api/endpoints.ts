@@ -5,6 +5,7 @@ import type {
   Brand,
   DateRange,
   DatabaseOption,
+  InspectImportResponse,
   Deployment,
   Domain,
   Environment,
@@ -24,6 +25,7 @@ import type {
   ShellTicket,
   SlowRoute,
   SSHKey,
+  Stack,
   StackConfig,
 } from "./types";
 
@@ -272,6 +274,28 @@ export const environments = {
       body: JSON.stringify({ target_environment_id: targetEnvironmentId, code }),
     }),
 
+  inspectDatabaseImport: (environmentId: string, file: File, targetEnvironmentId?: string) => {
+    const data = new FormData();
+    data.append("file", file);
+    if (targetEnvironmentId) data.append("target_environment_id", targetEnvironmentId);
+    return apiFetch<InspectImportResponse>(`/environments/${environmentId}/backups/inspect-import/`, {
+      method: "POST",
+      body: data,
+    });
+  },
+
+  requestImportToProduction: (environmentId: string, importToken: string, targetEnvironmentId: string) =>
+    apiFetch<{ sent: boolean; sent_to: string }>(`/environments/${environmentId}/backups/import-to-production/request/`, {
+      method: "POST",
+      body: JSON.stringify({ import_token: importToken, target_environment_id: targetEnvironmentId }),
+    }),
+
+  executeDatabaseImport: (environmentId: string, importToken: string, targetEnvironmentId: string, code?: string) =>
+    apiFetch<{ imported: boolean; target_environment_id: string; backup_id: string }>(`/environments/${environmentId}/backups/import-execute/`, {
+      method: "POST",
+      body: JSON.stringify({ import_token: importToken, target_environment_id: targetEnvironmentId, code: code || "" }),
+    }),
+
   secrets: (environmentId: string) =>
     apiFetch<Paginated<EnvironmentSecret>>(`/environments/${environmentId}/secrets/`),
 
@@ -329,6 +353,25 @@ export const github = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  detectStack: (payload: { repo_full_name: string; branch?: string; default_branch?: string; installation_id?: string }) =>
+    apiFetch<{
+      detected: boolean;
+      stack: Stack;
+      version?: string;
+      detected_database?: DatabaseOption["key"];
+      python_version?: string;
+      postgres_version?: string;
+      confidence?: string;
+      reason?: string;
+    }>(
+      "/github/detect-stack/",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { auth: false }
+    ),
 };
 
 export const billing = {

@@ -85,7 +85,7 @@ const STACK_DATA: Record<string, StackDetail> = {
   odoo: {
     id: "odoo",
     name: "Odoo Community",
-    subtitle: "17 · 18 · 19",
+    subtitle: "17 · 18 · 19 · 20",
     badge: "Specialized PaaS",
     icon: Blocks,
     color: "#9333ea",
@@ -276,7 +276,7 @@ const FAQS = [
   },
   {
     q: "What stacks and versions are supported?",
-    a: "We support Odoo Community (17, 18, 19), Node.js (20, 22 LTS), Python (Django, FastAPI, Flask), and any application with a valid Dockerfile. Stacks, allowed database engines, and runtime parameters are managed dynamically from the platform configuration.",
+    a: "We support Odoo Community (17, 18, 19, 20), Node.js (20, 22 LTS), Python (Django, FastAPI, Flask), and any application with a valid Dockerfile. Stacks, allowed database engines, and runtime parameters are managed dynamically from the platform configuration.",
   },
   {
     q: "How does the GitHub App integration work?",
@@ -547,7 +547,7 @@ export function HomePage() {
 
             <Reveal delay={120}>
               <p className="hero-subtext">
-                Connect your GitHub repository and orchestrate <strong>Odoo (17·18·19)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, or <strong>Docker</strong> applications with automated backups, isolated staging environments with email neutralization, real-time telemetry, and zero DevOps friction.
+                Connect your GitHub repository and orchestrate <strong>Odoo (17·18·19·20)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, or <strong>Docker</strong> applications with automated backups, isolated staging environments with email neutralization, real-time telemetry, and zero DevOps friction.
               </p>
             </Reveal>
 
@@ -877,7 +877,7 @@ export function HomePage() {
                 <div className="hero-feature-mini-icon">
                   <Blocks size={15} />
                 </div>
-                <span>Odoo 17·18·19 Native Engine</span>
+                <span>Odoo 17·18·19·20 Native Engine</span>
               </div>
               <div className="hero-feature-mini">
                 <div className="hero-feature-mini-icon">
@@ -928,7 +928,7 @@ export function HomePage() {
               {(stacks && stacks.length > 0
                 ? stacks.filter((s) => s.is_active)
                 : [
-                    { stack: "odoo", label: "Odoo", subtitle: "17 · 18 · 19", versions: [], is_active: true },
+                    { stack: "odoo", label: "Odoo", subtitle: "17 · 18 · 19 · 20", versions: [], is_active: true },
                     { stack: "node", label: "Node.js", subtitle: "React · Next · Express · Nest & more", versions: [], is_active: true },
                     { stack: "python_django", label: "Django", subtitle: "Celery & Postgres", versions: [], is_active: true },
                     { stack: "python_fastapi", label: "FastAPI", subtitle: "High-Throughput ASGI", versions: [], is_active: true },
@@ -1713,7 +1713,7 @@ export function HomePage() {
                     {
                       name: "Alex Morgan",
                       role_title: "Lead Infrastructure Engineer",
-                      bio: "Specializing in Odoo 17/18/19 multi-tenant clustering, PostgreSQL 16 connection pooling, and automated failover orchestration.",
+                      bio: "Specializing in Odoo 17/18/19/20 multi-tenant clustering, PostgreSQL 16 connection pooling, and automated failover orchestration.",
                       github_url: "https://github.com",
                       linkedin_url: "https://linkedin.com",
                       portfolio_url: "",
@@ -1891,7 +1891,7 @@ export function HomePage() {
               <span className="brand-name-text">{productName}</span>
             </Link>
             <p>
-              The specialized developer Platform-as-a-Service for <strong>Odoo (17·18·19)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, and <strong>Docker</strong> applications. Push-to-deploy, isolated staging environments with automatic email neutralization, and non-root audited SSH.
+              The specialized developer Platform-as-a-Service for <strong>Odoo (17·18·19·20)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, and <strong>Docker</strong> applications. Push-to-deploy, isolated staging environments with automatic email neutralization, and non-root audited SSH.
             </p>
             <div className="footer-status-pill">
               <span className="status-pulse-dot" />

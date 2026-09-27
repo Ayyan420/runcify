@@ -59,6 +59,17 @@ class RestoreOTPConfirmSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=6)
 
 
+class BackupImportOTPRequestSerializer(serializers.Serializer):
+    import_token = serializers.CharField(max_length=128)
+    target_environment_id = serializers.UUIDField()
+
+
+class BackupImportExecuteSerializer(serializers.Serializer):
+    import_token = serializers.CharField(max_length=128)
+    target_environment_id = serializers.UUIDField()
+    code = serializers.CharField(max_length=6, required=False, allow_blank=True, default="")
+
+
 class EnvironmentSerializer(serializers.ModelSerializer):
     domains = DomainSerializer(many=True, read_only=True)
     # docs/dev/08-security-model.md: customers see the region their

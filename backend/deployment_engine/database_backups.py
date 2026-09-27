@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import subprocess
 from urllib.parse import unquote, urlparse, urlunparse
@@ -39,13 +40,27 @@ def _wrap(database: str, fmt: str, payload: bytes) -> bytes:
 def _unwrap(data: bytes) -> tuple[str, str, bytes]:
     try:
         envelope = json.loads(data.decode("utf-8"))
-        return (
-            envelope["database"],
-            envelope["format"],
-            base64.b64decode(envelope["payload_b64"]),
-        )
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise DatabaseBackupError("Backup payload is not a supported Runcify database backup.") from exc
+        if isinstance(envelope, dict) and "database" in envelope and "format" in envelope and "payload_b64" in envelope:
+            return (
+                envelope["database"],
+                envelope["format"],
+                base64.b64decode(envelope["payload_b64"]),
+            )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+        pass
+
+    # Auto-detect raw database dump data if not wrapped in Runcify JSON envelope
+    if data.startswith(b"PGDMP"):
+        return ("postgres", "postgres-custom-dump", data)
+    if data.startswith(b"\x1f\x8b"):
+        try:
+            decompressed = gzip.decompress(data)
+            if decompressed.startswith(b"PGDMP"):
+                return ("postgres", "postgres-custom-dump", decompressed)
+            return ("postgres", "plain-sql", decompressed)
+        except Exception:
+            pass
+    return ("postgres", "plain-sql", data)
 
 
 def _mysql_args(url: str) -> list[str]:
@@ -179,6 +194,9 @@ def restore_database(database: str, db_url: str, data: bytes) -> None:
 
     if database == "postgres" and fmt == "plain-sql":
         _run_postgres_tool("psql", [db_url], db_url, input_data=payload)
+        return
+    if database == "postgres" and fmt in ("postgres-custom-dump", "custom-dump", "pgdump"):
+        _run_postgres_tool("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-privileges", "-d", db_url], db_url, input_data=payload)
         return
     db_url = _resolve_local_docker_host(db_url)
     if database in ("mysql", "mariadb") and fmt == "plain-sql":

@@ -51,6 +51,14 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/projects"
+                  element={
+                    <RequireAuth>
+                      <DashboardPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
                   path="/projects/new"
                   element={
                     <RequireAuth>

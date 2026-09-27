@@ -65,7 +65,7 @@ class StackCatalogView(APIView):
             {
                 "results": [
                     {"stack": "node", "label": "Node.js", "subtitle": "Any modern JS app", "versions": ["22", "20", "18"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "none", "is_active": True},
-                    {"stack": "odoo", "label": "Odoo", "subtitle": "Community", "versions": ["17", "18", "19"], "allowed_database_keys": ["postgres"], "default_database_key": "postgres", "is_active": True},
+                    {"stack": "odoo", "label": "Odoo", "subtitle": "Community", "versions": ["17", "18", "19", "20"], "allowed_database_keys": ["postgres"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_django", "label": "Django", "subtitle": "Python web framework", "versions": ["5.2", "5.1", "5.0", "4.2"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_fastapi", "label": "FastAPI", "subtitle": "Python async API", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_flask", "label": "Flask", "subtitle": "Python microframework", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
