@@ -120,3 +120,14 @@ class DrainAndTicketTests(TestCase):
         from django.contrib import admin
         from projects.admin import DeletedProject
         self.assertIn(DeletedProject, admin.site._registry)
+
+
+class DnsInfoTests(Base):
+    def test_dns_info_gives_the_cname_target_and_the_server_address(self):
+        srv = Server.objects.create(name="s", provider="other", region="x", hostname_or_ip="203.0.113.50", total_cpu=2, total_ram_mb=4096, total_disk_gb=50, status="active")
+        Environment.objects.filter(pk=self.prod.pk).update(server=srv)
+        d = self.api.get(f"/api/environments/{self.prod.id}/dns-info/").json()
+        self.assertEqual((d["target"], d["server_ip"]), ("shop.apps.example.com", "203.0.113.50"))
+        other = APIClient()
+        other.force_authenticate(self.dev)
+        self.assertEqual(other.get(f"/api/environments/{self.prod.id}/dns-info/").status_code, 404)

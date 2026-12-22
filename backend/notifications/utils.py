@@ -30,7 +30,7 @@ def recipients(project, kind: str) -> list:
     """Owner and admins of the project (plus billing viewers for money events) who have not switched this kind off."""
     from projects.models import ProjectMember
 
-    roles = {"owner", "admin"} | ({"billing_viewer"} if kind in BILLING_KINDS else set())
+    roles = {"owner", "manager", "admin"} | ({"billing_viewer"} if kind in BILLING_KINDS else set())
     users = {project.workspace.owner_id: project.workspace.owner}
     for m in ProjectMember.objects.filter(project=project, role__in=roles).select_related("user"):
         users[m.user_id] = m.user

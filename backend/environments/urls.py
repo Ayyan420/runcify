@@ -4,6 +4,7 @@ from environments.monitoring_views import AlertRuleDeleteView, AlertRuleListView
 from environments.lifecycle_views import (
     EnvironmentBranchView,
     EnvironmentBuildLogView,
+    EnvironmentDnsInfoView,
     EnvironmentDomainVerifyView,
     EnvironmentKeepAwakeView,
     EnvironmentSleepView,
@@ -53,6 +54,7 @@ urlpatterns = [
     path("<uuid:environment_id>/build-log/", EnvironmentBuildLogView.as_view(), name="environment-build-log"),
     path("<uuid:environment_id>/sleep/", EnvironmentSleepView.as_view(), name="environment-sleep"),
     path("<uuid:environment_id>/wake/", EnvironmentWakeView.as_view(), name="environment-wake"),
+    path("<uuid:environment_id>/dns-info/", EnvironmentDnsInfoView.as_view(), name="environment-dns-info"),
     path("<uuid:environment_id>/keep-awake/", EnvironmentKeepAwakeView.as_view(), name="environment-keep-awake"),
     path("<uuid:environment_id>/branch/", EnvironmentBranchView.as_view(), name="environment-branch"),
     path("<uuid:environment_id>/domains/<uuid:domain_id>/verify/", EnvironmentDomainVerifyView.as_view(), name="domain-verify"),

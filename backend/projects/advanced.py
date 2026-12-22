@@ -220,3 +220,181 @@ class ProjectStagingPrefixView(APIView):
             "changed": [{"branch": b, "old": o, "new": n} for b, o, n in changed],
             "message": (f'Staging addresses now use "{word or "staging"}". ' + ("Redeploy staging to serve the new address; the old one stops working." if changed else "No staging environment needed a new address yet.")),
         })
+
+
+class StagingAccessView(APIView):
+    """GET / POST {restrict, user_ids}: who may change staging and development environments. Owner only. Production is not covered."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _data(self, project):
+        from projects.models import StagingAccess
+
+        allowed = set(StagingAccess.objects.filter(project=project).values_list("user_id", flat=True))
+        return {"restrict": project.restrict_staging,
+                "members": [{"user_id": str(m.user_id), "email": m.user.email, "role": m.role, "allowed": m.user_id in allowed} for m in project.members.select_related("user").exclude(role="owner")]}
+
+    def get(self, request, project_id):
+        return Response(self._data(_project(request, project_id)))
+
+    def post(self, request, project_id):
+        from projects.models import StagingAccess
+        from projects.views import _is_project_owner
+
+        project = _project(request, project_id)
+        if not _is_project_owner(request.user, project):
+            return _err("forbidden", "Only the project owner can limit who changes staging.", 403)
+        ids = {str(i) for i in (request.data.get("user_ids") or [])}
+        valid = {str(m.user_id) for m in project.members.all()}
+        project.restrict_staging = bool(request.data.get("restrict"))
+        project.save(update_fields=["restrict_staging"])
+        StagingAccess.objects.filter(project=project).exclude(user_id__in=ids & valid).delete()
+        for uid in ids & valid:
+            StagingAccess.objects.get_or_create(project=project, user_id=uid)
+        record("project.staging_access_changed", project, actor=request.user, restrict=project.restrict_staging, people=len(ids & valid))
+        return Response(self._data(project))
+
+
+class GithubCollaboratorsView(APIView):
+    """The repository's own collaborators on GitHub: SEPARATE from the platform team. GET list, POST {username, permission}, DELETE <username>/."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _gh(self, project):
+        gh = getattr(project, "github_installation", None)
+        if not gh or gh.installation_id.startswith("manual-"):
+            return None
+        return gh
+
+    def get(self, request, project_id):
+        from github_integration.client import GitHubIntegrationError, list_collaborators
+        project = _project(request, project_id)
+        gh = self._gh(project)
+        if not gh:
+            return Response({"connected": False, "results": [], "error": ""})
+        try:
+            return Response({"connected": True, "repo": gh.repo_full_name, "results": list_collaborators(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name), "error": ""})
+        except GitHubIntegrationError as exc:
+            return Response({"connected": True, "repo": gh.repo_full_name, "results": [], "error": str(exc)})
+
+    def post(self, request, project_id):
+        from github_integration.client import GitHubIntegrationError, add_collaborator, valid_username
+
+        project = _project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return _err("forbidden", "Only project owners, managers and admins can change this.", 403)
+        gh = self._gh(project)
+        username = str(request.data.get("username", "")).strip().lstrip("@")
+        if not gh:
+            return _err("no_github", "Connect a GitHub repository first.", 409)
+        if not valid_username(username):
+            return _err("bad_username", "That is not a valid GitHub username.")
+        try:
+            state = add_collaborator(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, username=username, permission="push" if request.data.get("permission") == "push" else "pull")
+        except GitHubIntegrationError as exc:
+            return _err("github_refused", str(exc), 502)
+        record("project.github_collaborator_added", project, actor=request.user, username=username)
+        return Response({"username": username, "state": state})
+
+    def delete(self, request, project_id, username):
+        from github_integration.client import GitHubIntegrationError, remove_collaborator
+
+        project = _project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return _err("forbidden", "Only project owners, managers and admins can change this.", 403)
+        gh = self._gh(project)
+        if not gh:
+            return _err("no_github", "Connect a GitHub repository first.", 409)
+        try:
+            remove_collaborator(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, username=username)
+        except GitHubIntegrationError as exc:
+            return _err("github_refused", str(exc), 502)
+        record("project.github_collaborator_removed", project, actor=request.user, username=username)
+        return Response(status=204)
+
+
+class GithubUserSearchView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, project_id):
+        from github_integration.client import search_users
+
+        project = _project(request, project_id)
+        gh = getattr(project, "github_installation", None)
+        q = str(request.query_params.get("q", "")).strip()
+        if not gh or gh.installation_id.startswith("manual-") or len(q) < 2:
+            return Response({"results": []})
+        return Response({"results": search_users(installation_id=gh.installation_id, query=q)})
+
+
+class RevisionView(APIView):
+    """GET which exact image and commit run, and whether rebuilds are pinned. POST {pinned} to pin or follow the newest patched base image."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _data(self, project):
+        from environments.models import Deployment
+
+        prod = project.environments.filter(kind="production").first()
+        last = Deployment.objects.filter(environment=prod, status="succeeded").order_by("-created_at").first() if prod else None
+        return {"pinned": project.pin_base_image, "image": last.image_ref if last else "", "commit": last.git_commit_sha[:7] if last else "", "message": last.commit_message if last else "", "deployed": last.created_at if last else None}
+
+    def get(self, request, project_id):
+        return Response(self._data(_project(request, project_id)))
+
+    def post(self, request, project_id):
+        project = _project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return _err("forbidden", "Only project owners, managers and admins can change this.", 403)
+        project.pin_base_image = bool(request.data.get("pinned"))
+        project.save(update_fields=["pin_base_image"])
+        record("project.base_image_pinned" if project.pin_base_image else "project.base_image_unpinned", project, actor=request.user)
+        return Response(self._data(project))
+
+
+class FeaturesView(APIView):
+    """GET /projects/<id>/features/ -- what is switched on for this project, from its stack, plan and the asker's role. Anything off says why."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, project_id):
+        from branding.models import StackConfig
+        from environments.models import Environment
+        from projects.roles import ADMIN_ROLES, WRITE_ROLES
+
+        project = _project(request, project_id)
+        sub = getattr(project, "subscription", None)
+        plan = sub.plan if sub else None
+        gh = getattr(project, "github_installation", None)
+        role = "owner" if (request.user.is_superuser or project.workspace.owner_id == request.user.id) else (project.members.filter(user=request.user).values_list("role", flat=True).first() or "")
+        is_odoo, is_dockerfile = project.stack == "odoo", project.stack == "dockerfile"
+        used = Environment.objects.filter(project=project).exclude(kind="production").exclude(status__in=["deleting"]).count()
+        included = (plan.included_staging_count if plan else 0) + (sub.extra_staging_count if sub else 0)
+        cfg = StackConfig.objects.filter(stack=project.stack).first()
+        versions = [v for v in (cfg.versions if cfg else []) if v != project.stack_version]
+
+        def row(group, title, text, enabled=True, why=""):
+            return {"group": group, "title": title, "text": text, "enabled": enabled, "why": why}
+
+        rows = [
+            row("Deploy", "Deploy from the dashboard", "Pick any environment and press Redeploy.", role in WRITE_ROLES, "Your role cannot deploy." if role not in WRITE_ROLES else ""),
+            row("Deploy", "Deploy on every git push", "GitHub is connected and a push to an environment's branch deploys it." + (f" Last push seen {gh.last_webhook_at:%Y-%m-%d %H:%M} UTC." if gh and gh.last_webhook_at else ""), bool(gh and not gh.installation_id.startswith("manual-")), "Connect a GitHub repository with the App."),
+            row("Deploy", "Build and start commands", "Odoo is built from the official image plus your addons: nothing to configure." if is_odoo else "Set install, build and start commands, or use a framework preset.", not is_odoo, "Not for Odoo." if is_odoo else ""),
+            row("Deploy", "Your own Dockerfile", "Choose its path and build context.", is_dockerfile, "Only for the Dockerfile stack."),
+            row("Deploy", "Update Odoo modules on deploy", "Choose changed modules only, a list, or none in the project settings.", is_odoo, "Only for Odoo."),
+            row("Deploy", "Stack version", "Change it in Settings; it applies from the next deploy." if not is_odoo else "Odoo major versions need a migration request.", bool(versions) and not is_odoo, "Odoo needs a migration request." if is_odoo else "No other version is offered."),
+            row("Environments", "Staging and development environments", f"You use {used} of {included} included." if included else "This plan includes none.", used < included, "You are using all that your plan includes. Change the plan to add more." if used >= included else ""),
+            row("Environments", "Merge between environments (drag and drop)", "Drag one environment onto another: its branch is merged on GitHub. Into production: owner, manager or admin.", role in WRITE_ROLES, "Your role cannot merge."),
+            row("Environments", "Keep a staging awake", "Stop it from sleeping when idle.", role in WRITE_ROLES, "Your role cannot change environments."),
+            row("Data", "Copy production data into staging", "Takes a fresh backup, restores it into staging and switches off emails and scheduled jobs on the copy.", role in ADMIN_ROLES, "Owners, managers and admins only."),
+            row("Data", "Backups and restore", "Automatic backups of production plus manual ones, encrypted; restore any of them to staging.", True),
+            row("Data", "Restore to production", "A one-time code is emailed to the workspace owner and a phrase is typed.", role == "owner", "Only the owner."),
+            row("Data", "Import an existing database", "Upload a .sql, .gz or an Odoo backup .zip. Production needs the owner's emailed code.", role in ADMIN_ROLES, "Owners, managers and admins only."),
+            row("Access", "Terminal in the container", "A restricted shell as the app user.", role in WRITE_ROLES, "Your role has no terminal."),
+            row("Access", "Custom domains and automatic HTTPS", "Point a CNAME at your project and press Verify DNS.", role in ADMIN_ROLES, "Owners, managers and admins only."),
+            row("Access", "Environment variables and secrets", "Secrets are write-only after saving.", role in WRITE_ROLES, "Your role cannot change them."),
+            row("Access", "Team members and roles", "Invite people as Manager, Admin, Developer, Tester, Billing or Viewer.", role in ADMIN_ROLES, "Owners, managers and admins only."),
+            row("Observe", "Live logs", "Real output of your running app.", True),
+            row("Observe", "CPU and memory metrics and uptime alerts", "Live from the container.", True),
+        ]
+        return Response({"stack": project.stack, "plan": plan.name if plan else "", "role": role, "results": rows})

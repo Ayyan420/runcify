@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from audit.models import record
 from deployment_engine.adapter import get_engine
 from environments.models import Environment
+from projects.roles import ADMIN_ROLES
 from environments.views import _can_operate, _deny, _project_role, _subscription_locked, _subscription_locked_response
 
 
@@ -120,7 +121,7 @@ class EnvironmentDomainVerifyView(_Base):
         from environments.serializers import DomainSerializer
 
         env = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace", "server"), pk=environment_id)
-        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+        if _project_role(request.user, env.project) not in ADMIN_ROLES:
             return _deny("Only owners/admins can check domains.")
         domain = get_object_or_404(Domain, pk=domain_id, environment=env)
         default = env.domains.filter(kind="default_subdomain").first()
@@ -128,3 +129,26 @@ class EnvironmentDomainVerifyView(_Base):
         domain.dns_ok, domain.dns_message, domain.dns_checked_at = ok, message, timezone.now()
         domain.save(update_fields=["dns_ok", "dns_message", "dns_checked_at"])
         return Response(DomainSerializer(domain).data)
+
+
+class EnvironmentDnsInfoView(_Base):
+    """GET: what to put at the DNS provider for this environment: the free address (CNAME target) and the server's address (A record)."""
+
+    def get(self, request, environment_id):
+        import ipaddress
+        import socket
+
+        env = get_object_or_404(Environment.objects.for_user(request.user).select_related("server"), pk=environment_id)
+        default = env.domains.filter(kind="default_subdomain").first()
+        ip = ""
+        if env.server_id:
+            host = env.server.hostname_or_ip
+            try:
+                ipaddress.ip_address(host)
+                ip = host
+            except ValueError:
+                try:
+                    ip = socket.gethostbyname(host)
+                except OSError:
+                    ip = ""
+        return Response({"target": default.hostname if default else "", "server_ip": ip})

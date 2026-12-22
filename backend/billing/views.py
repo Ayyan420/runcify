@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.models import record
+from projects.roles import ADMIN_ROLES
 from billing.models import Invoice, Plan, Subscription
 from billing.providers.registry import get_provider
 from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
@@ -167,7 +168,7 @@ class SubscriptionChangePlanView(APIView):
             Subscription.objects.for_user(request.user).select_related("plan", "project__workspace"),
             id=subscription_id,
         )
-        if _billing_role(request.user, subscription.project) not in ["owner", "admin"]:
+        if _billing_role(request.user, subscription.project) not in ADMIN_ROLES:
             return Response(
                 {"error": {"code": "forbidden", "message": "Only owners/admins can change the plan."}}, status=403
             )
@@ -399,7 +400,7 @@ class SubscriptionAddOnView(APIView):
             Subscription.objects.for_user(request.user).select_related("plan", "project__workspace"),
             id=subscription_id,
         )
-        if _billing_role(request.user, subscription.project) not in ["owner", "admin"]:
+        if _billing_role(request.user, subscription.project) not in ADMIN_ROLES:
             return Response(
                 {"error": {"code": "forbidden", "message": "Only owners/admins can change add-ons."}}, status=403
             )

@@ -8,7 +8,7 @@ import logging
 from github_integration.client import GitHubIntegrationError, add_collaborator, remove_collaborator
 
 logger = logging.getLogger("runcify.github")
-WRITE_ROLES = {"owner", "admin", "developer"}
+WRITE_ROLES = {"owner", "manager", "admin", "developer"}
 
 
 def _repo(project):

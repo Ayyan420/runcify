@@ -323,6 +323,7 @@ export const infrastructure = {
 };
 
 export const environments = {
+  dnsInfo: (environmentId: string) => apiFetch<{ target: string; server_ip: string }>(`/environments/${environmentId}/dns-info/`),
   verifyDomain: (environmentId: string, domainId: string) => apiFetch<Domain>(`/environments/${environmentId}/domains/${domainId}/verify/`, { method: "POST" }),
   keepAwake: (environmentId: string, value: boolean) => apiFetch<{ keep_awake: boolean }>(`/environments/${environmentId}/keep-awake/`, { method: "POST", body: JSON.stringify({ value }) }),
   changeBranch: (environmentId: string, branch: string) => apiFetch<{ branch: string; message: string }>(`/environments/${environmentId}/branch/`, { method: "POST", body: JSON.stringify({ branch }) }),

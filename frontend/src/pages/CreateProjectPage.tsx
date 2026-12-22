@@ -813,7 +813,7 @@ export function CreateProjectPage() {
             )}
           </div>
 
-          {STACK_PROFILES[stack] && (
+          {STACK_PROFILES[stack] && stack !== "odoo" && (
             <div className="stack-settings">
               <h3>{STACK_PROFILES[stack]!.title}</h3>
               <p className="muted">{STACK_PROFILES[stack]!.intro}</p>
@@ -893,6 +893,8 @@ export function CreateProjectPage() {
           )}
 
           {stack === "odoo" && (
+            <details className="advanced-fold">
+              <summary>Advanced Odoo options <span className="muted">(the defaults are fine; you can change them later in Settings)</span></summary>
             <div className="runtime-grid">
               <div className="form-field">
                 <label>Addons paths</label>
@@ -915,6 +917,7 @@ export function CreateProjectPage() {
                 <input className="input mono" value={runtimeConfig.odoo_modules.join(", ")} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, odoo_modules: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} placeholder="sale, account" />
               </div>
             </div>
+            </details>
           )}
 
           <div style={{ display: "flex", gap: 12 }}>

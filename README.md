@@ -68,7 +68,7 @@ Full walkthrough: [docs/dev/02-local-dev-setup.md](docs/dev/02-local-dev-setup.m
 
 ## Install on a server
 
-You need one Linux server with Docker, a domain, and a wildcard DNS record (`*.apps.yourdomain.com`) pointing at it.
+You need one Linux server with Docker. A domain is best: add a wildcard DNS record (`*.apps.yourdomain.com`) pointing at the server and set it in the admin panel. Without a domain, runcify uses the server's IP and gives every app an address like `my-shop.203-0-113-7.sslip.io` (sslip.io answers every such name with the IP), so you can try it with no DNS setup. Certificates then come one by one over HTTP-01, so use a real domain for production.
 
 1. Follow the numbered guides in [docs/install](docs/install/), in order: prerequisites, server setup, Traefik and HTTPS, the deploy engine, the app, monitoring, secrets and integrations, a first smoke test.
 2. Copy `backend/.env.example` to `.env`, set `DJANGO_SECRET_KEY`, `FIELD_ENCRYPTION_KEY` (back it up), `DEBUG=False`, `DEPLOYMENT_ENGINE=docker`, your domains and your GitHub App. The full list is in the [configuration reference](docs/admin/02-configuration-reference.md).

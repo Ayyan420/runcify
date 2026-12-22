@@ -39,6 +39,8 @@ class Project(SoftDeleteModel):
         help_text="Untick to hide this project's backups from its whole team, the owner included. A person can then ask for access, and you answer in Backup access requests. Staff always see backups. New projects start open.",
     )
     staging_prefix = models.CharField(max_length=20, blank=True, default="", help_text="The word in the free address of this project's staging environments: my-shop-<word>.apps.example.com. Blank means staging. Only the owner or an admin changes it (Settings).")
+    restrict_staging = models.BooleanField(default=False, help_text="When on, only the people the Owner chose (Team, Staging access) can deploy, rebuild, wake or create staging and development environments. Off: every member whose role can deploy may.")
+    pin_base_image = models.BooleanField(default=False, help_text="Rebuilds keep using the base image already on the server instead of pulling the newest patched one for the same version.")
     EDITION_CHOICES = [("community", "Community"), ("enterprise", "Enterprise")]
     edition = models.CharField(max_length=12, choices=EDITION_CHOICES, default="community", help_text="Odoo only. Enterprise adds the Enterprise addons to the app when it is built.")
     enterprise_repo = models.CharField(max_length=200, blank=True, help_text="Odoo Enterprise only: the customer's OWN private repository with the Enterprise addons (owner/name). Used only when the platform allows it.")
@@ -158,10 +160,12 @@ class CustomRole(TimestampedModel):
 class ProjectMember(TimestampedModel):
     ROLE_CHOICES = [
         ("owner", "Owner"),
+        ("manager", "Manager"),
         ("admin", "Admin"),
         ("developer", "Developer"),
         ("tester", "Tester"),
         ("billing_viewer", "Billing viewer"),
+        ("viewer", "Viewer"),
     ]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="members")
@@ -199,3 +203,16 @@ class ProjectInvitation(TimestampedModel):
 
     def __str__(self):
         return f"{self.email} invited to {self.project} as {self.role}"
+
+
+class StagingAccess(TimestampedModel):
+    """A person the Owner allowed to change staging and development environments, when the project limits it (Project.restrict_staging)."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="staging_access")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "user"], name="unique_staging_access")]
+
+    def __str__(self):
+        return f"{self.user_id} may change staging of {self.project_id}"

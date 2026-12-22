@@ -6,6 +6,11 @@ from decouple import config
 from deployment_engine.adapter import EnvironmentMetrics, MetricPoint, SlowRoute
 
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 class PrometheusUnavailable(RuntimeError):
     pass
 
@@ -38,9 +43,11 @@ class PrometheusClient:
             res.raise_for_status()
             payload = res.json()
         except (requests.RequestException, ValueError) as exc:
-            raise PrometheusUnavailable(f"Prometheus query failed: {exc}") from exc
+            logger.warning("Prometheus query failed: %s", exc)
+            raise PrometheusUnavailable("Metrics are not available right now. The monitoring service did not answer; try again in a minute.") from exc
         if payload.get("status") != "success":
-            raise PrometheusUnavailable(f"Prometheus query failed: {payload.get('error') or payload}")
+            logger.warning("Prometheus query failed: %s", payload.get("error") or payload)
+            raise PrometheusUnavailable("Metrics are not available right now. The monitoring service gave an error; try again in a minute.")
         return payload.get("data", {})
 
     def _query(self, query: str) -> list:

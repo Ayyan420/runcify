@@ -1531,9 +1531,16 @@ function BackupsTab({
   );
 }
 
-function DomainsTab({ environmentId, onChanged }: { environmentId: string; onChanged: () => void }) {
+function DomainsTab({ environmentId, project, env, onChanged }: { environmentId: string; project: Project; env: Environment; onChanged: () => void }) {
   const toast = useToast();
   const [domains, setDomains] = useState<Domain[] | null>(null);
+  const [dns, setDns] = useState<{ target: string; server_ip: string } | null>(null);
+  const [word, setWord] = useState("");
+  const [example, setExample] = useState("");
+  const [savingWord, setSavingWord] = useState(false);
+  useEffect(() => { environmentsApi.dnsInfo(environmentId).then(setDns).catch(() => setDns(null)); }, [environmentId]);
+  useEffect(() => { projectsApi.stagingPrefix(project.id).then((r) => { setWord(r.prefix); setExample(r.example); }).catch(() => {}); }, [project.id]);
+  const copy = (text: string) => { navigator.clipboard?.writeText(text); toast("Copied", "success"); };
   const [newHostname, setNewHostname] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1622,27 +1629,66 @@ function DomainsTab({ environmentId, onChanged }: { environmentId: string; onCha
 
   return (
     <div>
+      <h3 style={{ margin: "0 0 8px" }}>Domains · {env.kind === "production" ? "Production" : env.kind === "staging" ? "Staging" : "Development"} – {env.branch}</h3>
+      <p className="muted" style={{ marginTop: 0, marginBottom: 24, lineHeight: 1.55 }}>Your app is always reachable on its free address. Add your own domain, point it here, and we verify the DNS before sending any traffic.</p>
+
+      <div className="card card-pad" style={{ marginBottom: 24, padding: "24px 28px" }}>
+        <h3 style={{ marginTop: 0, marginBottom: 12 }}>Addresses of your environments</h3>
+        <p className="muted">Every environment gets a free address made of the project name and its <strong>branch name</strong>: production <code>{example ? example.replace(/-[^.]*\./, ".") : "my-shop.apps.example.com"}</code>, and a staging <code>{example || "my-shop-staging.apps.example.com"}</code>. The address of an environment that already exists does not change when you rename a branch.</p>
+        <div className="form-field">
+          <label>Word at the end of a staging address</label>
+          <input className="input mono" maxLength={20} value={word} onChange={(e) => setWord(e.target.value.toLowerCase())} placeholder="staging" disabled={project.current_user_role !== "owner" && project.current_user_role !== "admin"} />
+          <span className="hint">Leave empty to use "staging". Lowercase letters, numbers and dashes, up to 20 characters, for example <code>uat</code> or <code>test</code>. Changing it gives every staging its new address at once, and the old address stops working. Redeploy staging to serve the new one.</span>
+        </div>
+        <button className="btn btn-sm" disabled={savingWord || (project.current_user_role !== "owner" && project.current_user_role !== "admin")} onClick={async () => { setSavingWord(true); try { const r = await projectsApi.setStagingPrefix(project.id, word); setExample(r.example); toast(r.message, "success"); onChanged(); load(); } catch (e) { toast(e instanceof Error ? e.message : "Could not change it", "error"); } finally { setSavingWord(false); } }}>Change the staging word</button>
+      </div>
+
+      <div className="card card-pad" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginTop: 0 }}>Where your app is reachable</h3>
+        {(domains ?? []).filter((d) => d.kind === "default_subdomain").map((d) => (
+          <div key={d.id}>
+            <a className="free-address" href={`https://${d.hostname}`} target="_blank" rel="noreferrer">{d.hostname}</a>
+            <div className="faint">Free address · HTTPS, certificate {d.ssl_status === "active" ? "issued automatically" : "being issued"}</div>
+          </div>
+        ))}
+        {(domains ?? []).filter((d) => d.kind === "default_subdomain").length === 0 && <p className="muted">This environment has no free address yet. It appears here after its first deploy.</p>}
+      </div>
+
       <Guide title="How to connect your own domain" summary="4 steps, about 5 minutes" defaultOpen={(domains?.filter((d) => d.kind === "custom").length ?? 0) === 0}>
         <ol>
           <li><strong>Add the domain</strong> in the box below, for example <code>app.yourcompany.com</code>.</li>
           <li><strong>Open your DNS settings</strong> where you bought the domain (Cloudflare, GoDaddy, Namecheap, Route 53, your hosting panel). Look for <em>DNS</em>, <em>DNS records</em> or <em>Manage DNS</em>, then <em>Add record</em>.</li>
-          <li><strong>Create one record</strong>:
-            <table>
-              <thead><tr><th>Your name</th><th>Type</th><th>Value</th></tr></thead>
-              <tbody>
-                <tr><td>A subdomain such as <code>app.yourcompany.com</code></td><td>CNAME</td><td><code>{domains?.find((d) => d.kind === "default_subdomain")?.hostname ?? "your free address, shown above"}</code></td></tr>
-                <tr><td>A root domain such as <code>yourcompany.com</code></td><td>A</td><td>The server address. Ask the platform operator for it, or use a subdomain (for example <code>www</code>) and redirect the root to it.</td></tr>
-              </tbody>
-            </table>
-            A root domain cannot use a CNAME, which is why it needs an A record.
+          <li><strong>Create one record</strong>, depending on the kind of name:
+            <div className="rec-cards">
+              <div className="rec-card">
+                <div className="rec-head"><span className="tag">Subdomain</span> app.yourcompany.com, www.yourcompany.com</div>
+                <dl>
+                  <div><dt>Type</dt><dd>CNAME</dd></div>
+                  <div><dt>Name / Host</dt><dd>app <span className="faint">(only the first part)</span></dd></div>
+                  <div><dt>Value / Target</dt><dd><code>{dns?.target || "your free address"}</code> {dns?.target && <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(dns.target)}><Copy size={12} /> Copy</button>}</dd></div>
+                  <div><dt>TTL</dt><dd>Auto, or 300</dd></div>
+                </dl>
+              </div>
+              <div className="rec-card">
+                <div className="rec-head"><span className="tag">Root domain</span> yourcompany.com <span className="faint">(no prefix)</span></div>
+                <dl>
+                  <div><dt>Type</dt><dd>A</dd></div>
+                  <div><dt>Name / Host</dt><dd>@ <span className="faint">(or leave empty)</span></dd></div>
+                  <div><dt>Value / Target</dt><dd>{dns?.server_ip ? <><code>{dns.server_ip}</code> <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(dns.server_ip)}><Copy size={12} /> Copy</button></> : <span className="faint">Ask the platform operator for the server address, or use a subdomain such as www.</span>}</dd></div>
+                  <div><dt>TTL</dt><dd>Auto, or 300</dd></div>
+                </dl>
+              </div>
+            </div>
+            <span className="faint">A root domain cannot use a CNAME, which is why it needs an A record.</span>
           </li>
-          <li><strong>Wait for DNS</strong>. Changes take a few minutes, sometimes a few hours. The HTTPS certificate is requested automatically and renews by itself, so you do not upload anything. The padlock status in the table turns to <em>active</em> when it is ready.</li>
+          <li><strong>Press Verify DNS</strong> next to the domain in the table below. When it turns <span className="pill pill-success">DNS verified</span> the certificate is requested for you, free, and renews by itself.</li>
         </ol>
-        <h4>If it stays on "pending"</h4>
+        <h4>If it says "Waiting for DNS"</h4>
         <ul>
-          <li>On <strong>Cloudflare</strong>, set the record to <strong>DNS only</strong> (grey cloud), not Proxied, until the certificate is issued.</li>
+          <li>DNS changes take a few minutes, sometimes up to a few hours. Wait, then press Verify again.</li>
+          <li>On <strong>Cloudflare</strong>, set the record to <strong>DNS only</strong> (grey cloud), not Proxied, until it is verified.</li>
           <li>A name can have only <strong>one</strong> CNAME, and it cannot sit next to an A or AAAA record for the same name. Delete the old record first.</li>
-          <li>Check what the world sees: <code>dig +short app.yourcompany.com</code> (or any online DNS lookup). It must show the value from the table above.</li>
+          <li>Check what the world sees: <code>dig +short app.yourcompany.com</code> (or any online DNS lookup). It must show {dns?.target ? <code>{dns.target}</code> : "the value above"}{dns?.server_ip ? <> or <code>{dns.server_ip}</code></> : null}.</li>
           <li>A <strong>CAA</strong> record on your domain can block the free certificate. Allow <code>letsencrypt.org</code> or remove it.</li>
           <li>The server's ports 80 and 443 must be reachable from the internet. They are used to issue the certificate.</li>
         </ul>
@@ -2200,14 +2246,11 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
   const [ver, setVer] = useState<{ options: string[]; version: string; locked: string } | null>(null);
   const [pick, setPick] = useState("");
   const [label, setLabel] = useState("");
-  const [word, setWord] = useState("");
-  const [example, setExample] = useState("");
   const [gh, setGh] = useState<Awaited<ReturnType<typeof projectsApi.githubStatus>> | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     projectsApi.versionInfo(project.id).then((v) => { setVer(v); setPick(v.version); }).catch(() => {});
     projectsApi.githubStatus(project.id).then(setGh).catch(() => {});
-    projectsApi.stagingPrefix(project.id).then((r) => { setWord(r.prefix); setExample(r.example); }).catch(() => {});
   }, [project.id]);
   const act = async (fn: () => Promise<{ message: string }>) => {
     setBusy(true);
@@ -2233,14 +2276,6 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
             <button className="btn btn-sm" disabled={busy || label.length < 3} onClick={() => act(() => projectsApi.setAddress(project.id, env.id, label))}>Rename</button>
           </div>
           <span className="faint">Redeploy afterwards. Your own domains are under Domains.</span>
-        </div>
-        <div className="form-field">
-          <label>Staging address word</label>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input className="input mono" maxLength={20} placeholder="staging" value={word} onChange={(e) => setWord(e.target.value.toLowerCase())} />
-            <button className="btn btn-sm" disabled={busy} onClick={() => act(async () => { const r = await projectsApi.setStagingPrefix(project.id, word); setExample(r.example); return r; })}>Save</button>
-          </div>
-          <span className="faint">The word in the free address of your staging environments{example ? <>, for example <code>{example}</code></> : null}. Staging addresses change at once; redeploy staging to serve the new one.</span>
         </div>
         <div className="form-field">
           <label>GitHub connection</label>
@@ -3304,7 +3339,7 @@ export function ProjectDetailPage() {
                   onRestored={loadEnvironments}
                 />
               )}
-              {tab === "domains" && <DomainsTab environmentId={selectedEnv.id} onChanged={loadEnvironments} />}
+              {tab === "domains" && <DomainsTab environmentId={selectedEnv.id} project={project} env={selectedEnv} onChanged={loadEnvironments} />}
               {tab === "settings" && (
                 <>
                   <ProjectSettingsTab project={project} env={selectedEnv} />

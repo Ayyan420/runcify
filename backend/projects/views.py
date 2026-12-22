@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.models import record
+from projects.roles import ADMIN_ROLES
 from branding.email_delivery import send_platform_email
 from branding.models import BrandConfig
 from projects.models import Project, ProjectInvitation, ProjectMember
@@ -134,7 +135,7 @@ class ProjectCloneView(ProjectListCreateView):
             id=kwargs["project_id"],
         )
         member = ProjectMember.objects.filter(project=source, user=request.user).first()
-        if not request.user.is_superuser and (not member or member.role not in ("owner", "admin")):
+        if not request.user.is_superuser and (not member or member.role not in ADMIN_ROLES):
             return Response({"error": {"code": "forbidden", "message": "Only an owner or admin can clone a project."}}, status=403)
         gh = getattr(source, "github_installation", None)
         sub = getattr(source, "subscription", None)
@@ -224,7 +225,7 @@ class ProjectMemberListView(generics.ListAPIView):
 def _can_manage_team(user, project) -> bool:
     if user.is_superuser or project.workspace.owner_id == user.id:
         return True
-    return project.members.filter(user=user, role__in=["owner", "admin"]).exists()
+    return project.members.filter(user=user, role__in=list(ADMIN_ROLES)).exists()
 
 
 class ProjectMemberDetailView(APIView):
@@ -310,10 +311,12 @@ class ProjectInvitationListCreateView(generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         project = self.get_project()
         role = "owner" if project.workspace.owner_id == request.user.id else project.members.filter(user=request.user).values_list("role", flat=True).first()
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             return Response({"error": {"code": "forbidden", "message": "Only project owners/admins can invite users."}}, status=403)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if serializer.validated_data["role"] == "manager" and role != "owner":
+            return Response({"error": {"code": "owner_only", "message": "Only the Owner can make someone a Manager."}}, status=403)
         invitation = serializer.save()
         record("project.invitation.created", invitation.project, actor=request.user)
         brand = BrandConfig.objects.first()
@@ -378,7 +381,7 @@ class ProjectRuntimeConfigView(APIView):
         role = "owner" if project.workspace.owner_id == request.user.id else project.members.filter(user=request.user).values_list("role", flat=True).first()
         if request.user.is_superuser:
             role = "owner"
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             return Response({"error": {"code": "forbidden", "message": "Only owners/admins can update project runtime settings."}}, status=403)
         config = getattr(project, "runtime_config", None)
         if not config:
@@ -416,8 +419,8 @@ class ProjectEnterpriseView(APIView):
         from infrastructure import enterprise
 
         project = self._project(request, project_id)
-        if not _can_manage_team(request.user, project):
-            return Response({"error": {"code": "forbidden", "message": "Only project owners/admins can change this."}}, status=403)
+        if not _is_project_owner(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only the project owner can change the Enterprise source."}}, status=403)
         if project.edition != "enterprise":
             return Response({"error": {"code": "not_enterprise", "message": "This is not an Odoo Enterprise project."}}, status=400)
         if not enterprise.availability()["own_allowed"]:
@@ -448,3 +451,14 @@ class EnterpriseAvailabilityView(APIView):
         from infrastructure import enterprise
 
         return Response(enterprise.availability())
+
+
+class RoleMatrixView(APIView):
+    """GET /projects/role-matrix/ -- what each role may do, for the Team tab. Built from projects/roles.py, the same table the checks use."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from projects import roles
+
+        return Response(roles.build())

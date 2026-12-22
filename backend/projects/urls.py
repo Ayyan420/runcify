@@ -5,7 +5,7 @@ from environments.views import (
     ProjectEnvironmentListView,
     ProjectStagingEnvironmentCreateView,
 )
-from projects.advanced import ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
+from projects.advanced import FeaturesView, GithubCollaboratorsView, GithubUserSearchView, RevisionView, StagingAccessView, ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
 from projects.views import (
     ProjectCloneView,
     ProjectDeleteRequestView,
@@ -18,11 +18,13 @@ from projects.views import (
     ProjectListCreateView,
     ProjectMemberDetailView,
     ProjectMemberListView,
+    RoleMatrixView,
     ProjectRuntimeConfigView,
 )
 
 urlpatterns = [
     path("", ProjectListCreateView.as_view(), name="project-list-create"),
+    path("role-matrix/", RoleMatrixView.as_view(), name="role-matrix"),
     path("roles/", CustomRoleView.as_view(), name="custom-roles"),
     path("roles/<uuid:role_id>/", CustomRoleDetailView.as_view(), name="custom-role"),
     path("enterprise-availability/", EnterpriseAvailabilityView.as_view(), name="enterprise-availability"),
@@ -33,6 +35,12 @@ urlpatterns = [
     path("<uuid:project_id>/staging-prefix/", ProjectStagingPrefixView.as_view(), name="project-staging-prefix"),
     path("<uuid:project_id>/address/", ProjectAddressView.as_view(), name="project-address"),
     path("<uuid:project_id>/github-status/", ProjectGithubStatusView.as_view(), name="project-github-status"),
+    path("<uuid:project_id>/features/", FeaturesView.as_view(), name="project-features"),
+    path("<uuid:project_id>/revision/", RevisionView.as_view(), name="project-revision"),
+    path("<uuid:project_id>/staging-access/", StagingAccessView.as_view(), name="project-staging-access"),
+    path("<uuid:project_id>/github-collaborators/", GithubCollaboratorsView.as_view(), name="project-github-collaborators"),
+    path("<uuid:project_id>/github-collaborators/<str:username>/", GithubCollaboratorsView.as_view(), name="project-github-collaborator"),
+    path("<uuid:project_id>/github-users/", GithubUserSearchView.as_view(), name="project-github-users"),
     path("<uuid:project_id>/leave/", ProjectLeaveView.as_view(), name="project-leave"),
     path("<uuid:project_id>/clone/", ProjectCloneView.as_view(), name="project-clone"),
     path(

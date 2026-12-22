@@ -348,3 +348,33 @@ def remove_collaborator(*, installation_id: str, repo_full_name: str, username: 
                 requests.delete(f"https://api.github.com/repos/{repo_full_name}/invitations/{row['id']}", headers=headers, timeout=20)
                 return "removed"
     return "not_found"
+
+
+def list_collaborators(*, installation_id: str, repo_full_name: str) -> list[dict]:
+    """People with access to the repository (direct collaborators) plus pending invitations. Needs the App's Administration permission."""
+    token = installation_access_token(installation_id)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    out = []
+    res = requests.get(f"https://api.github.com/repos/{repo_full_name}/collaborators?affiliation=direct&per_page=100", headers=headers, timeout=20)
+    if res.status_code in (403, 404):
+        raise GitHubIntegrationError("GitHub refused: the GitHub App needs the 'Administration: read' permission on this repository to list its collaborators.")
+    if res.status_code != 200:
+        raise GitHubIntegrationError(f"GitHub could not list the collaborators ({res.status_code}).")
+    for c in res.json():
+        perms = c.get("permissions") or {}
+        out.append({"username": c["login"], "permission": "push" if (perms.get("push") or perms.get("admin")) else "pull", "state": "added", "avatar": c.get("avatar_url", "")})
+    inv = requests.get(f"https://api.github.com/repos/{repo_full_name}/invitations?per_page=100", headers=headers, timeout=20)
+    if inv.status_code == 200:
+        for i in inv.json():
+            who = i.get("invitee") or {}
+            out.append({"username": who.get("login", ""), "permission": "push" if i.get("permissions") in ("write", "admin") else "pull", "state": "invited", "avatar": who.get("avatar_url", "")})
+    return out
+
+
+def search_users(*, installation_id: str, query: str) -> list[dict]:
+    """A few GitHub accounts matching what was typed, to choose from."""
+    token = installation_access_token(installation_id)
+    res = requests.get("https://api.github.com/search/users", params={"q": query, "per_page": 6}, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, timeout=15)
+    if res.status_code != 200:
+        return []
+    return [{"login": u["login"], "avatar": u.get("avatar_url", "")} for u in res.json().get("items", [])]

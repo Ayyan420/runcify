@@ -440,7 +440,8 @@ class DockerEngine:
             sha = (commit_sha or "head")[:7]
             image = f"runcify/{_slug(environment)}:{sha}-{int(time.time())}"
             self._say(environment, f"Building image {image.split('/')[-1]}")
-            code, tail = self._stream(environment, "build", "--progress=plain", "-t", image, "-f", dockerfile, *self._labels(environment, "image"), context, timeout=self.build_timeout)
+            pull = [] if environment.project.pin_base_image else ["--pull"]  # follow the newest patched base image, unless the project pinned the one it has
+            code, tail = self._stream(environment, "build", "--progress=plain", *pull, "-t", image, "-f", dockerfile, *self._labels(environment, "image"), context, timeout=self.build_timeout)
             if code != 0:
                 raise DockerEngineError("Build failed:\n" + tail[-3000:])
             if environment.project.stack == "odoo" and environment.project.edition == "enterprise":

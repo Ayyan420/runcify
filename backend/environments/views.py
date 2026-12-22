@@ -3,6 +3,7 @@ from io import BytesIO
 from pathlib import Path
 
 from django.conf import settings
+from projects.roles import ADMIN_ROLES, PRODUCTION_DATA_ROLES
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from core.pagination import LargeListPagination
@@ -241,11 +242,18 @@ def _no_production(user, env) -> bool:
     return env.project.members.filter(user=user, custom_role__isnull=False, custom_role__production_access=False).exists()
 
 
+def _staging_blocked(user, env) -> bool:
+    """True when the Owner limits who may change staging and development, and this person was not chosen."""
+    if env.kind == "production" or not env.project.restrict_staging or user.is_superuser or env.project.workspace.owner_id == user.id:
+        return False
+    return not env.project.staging_access.filter(user=user).exists()
+
+
 def _can_operate(user, env):
-    if _no_production(user, env):
+    if _no_production(user, env) or _staging_blocked(user, env):
         return False
     role = _project_role(user, env.project)
-    if role in ["owner", "admin"]:
+    if role in ADMIN_ROLES:
         return True
     if role == "developer" and env.kind != "production":
         return True
@@ -540,6 +548,14 @@ class EnvironmentShellTicketView(APIView):
         if not _can_shell(request.user, env):
             return _deny("Shell access is limited to owners/admins, or developers on non-production environments.")
         ticket = issue_ticket(str(request.user.id), str(env.id))
+        if env.kind == "production" and env.project.workspace.owner_id != request.user.id:
+            record("environment.production_shell_opened", env, actor=request.user)
+            try:
+                from notifications.utils import notify_project
+
+                notify_project(env.project, "operator_message", f"{request.user.email} opened a terminal on production", f"A terminal was opened on production of {env.project.name}. It is recorded in the audit log.", "warning")
+            except Exception:  # noqa: BLE001  (telling the owner must not block the terminal)
+                pass
         return Response(
             {
                 "ticket": ticket,
@@ -786,7 +802,7 @@ class BackupRestoreToProductionRequestView(APIView):
             kind="production",
         )
         role = _project_role(request.user, backup.environment.project)
-        if role not in ["owner", "admin"]:
+        if role not in PRODUCTION_DATA_ROLES:
             return _deny("Only owners/admins can restore a backup onto production.")
         if _subscription_locked(backup.environment.project):
             return _subscription_locked_response()
@@ -837,7 +853,7 @@ class BackupRestoreToProductionConfirmView(APIView):
             kind="production",
         )
         role = _project_role(request.user, backup.environment.project)
-        if role not in ["owner", "admin"]:
+        if role not in PRODUCTION_DATA_ROLES:
             return _deny("Only owners/admins can restore a backup onto production.")
 
         identifier = f"{backup.id}:{target.id}"
@@ -956,7 +972,7 @@ class BackupImportToProductionRequestView(APIView):
             kind="production",
         )
         role = _project_role(request.user, env.project)
-        if role not in ["owner", "admin"]:
+        if role not in PRODUCTION_DATA_ROLES:
             return _deny("Only owners/admins can import a database onto production.")
         if _subscription_locked(env.project):
             return _subscription_locked_response()
@@ -1022,7 +1038,7 @@ class BackupImportExecuteView(APIView):
 
         role = _project_role(request.user, env.project)
         if target.kind == "production":
-            if role not in ["owner", "admin"]:
+            if role not in PRODUCTION_DATA_ROLES:
                 return _deny("Only owners/admins can import a database onto production.")
         else:
             if not _can_operate(request.user, target):
@@ -1192,7 +1208,7 @@ class EnvironmentDomainListCreateView(generics.ListCreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         env = self._get_environment()
-        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+        if _project_role(request.user, env.project) not in ADMIN_ROLES:
             return _deny("Only owners/admins can add custom domains.")
         domain = Domain.objects.create(
             environment=env, hostname=serializer.validated_data["hostname"], kind="custom"
@@ -1211,7 +1227,7 @@ class EnvironmentDomainDeleteView(generics.DestroyAPIView):
         env = get_object_or_404(
             Environment.objects.for_user(self.request.user).select_related("project__workspace"), pk=self.kwargs["environment_id"]
         )
-        if _project_role(self.request.user, env.project) not in ["owner", "admin"]:
+        if _project_role(self.request.user, env.project) not in ADMIN_ROLES:
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("Only owners/admins can remove custom domains.")
@@ -1242,7 +1258,7 @@ class DomainSSLUploadView(APIView):
         env = get_object_or_404(
             Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id
         )
-        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+        if _project_role(request.user, env.project) not in ADMIN_ROLES:
             return _deny("Only owners/admins can manage domain SSL certificates.")
         domain = get_object_or_404(env.domains, pk=domain_id)
         if domain.kind != "custom":
@@ -1272,7 +1288,7 @@ class DomainSSLResetToAutoView(APIView):
         env = get_object_or_404(
             Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id
         )
-        if _project_role(request.user, env.project) not in ["owner", "admin"]:
+        if _project_role(request.user, env.project) not in ADMIN_ROLES:
             return _deny("Only owners/admins can manage domain SSL certificates.")
         domain = get_object_or_404(env.domains, pk=domain_id)
         domain.custom_certificate_pem = ""
@@ -1302,7 +1318,7 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
             pk=project_id,
         )
         role = _project_role(request.user, project)
-        if role not in ["owner", "admin", "developer"]:
+        if role not in (*ADMIN_ROLES, "developer"):
             return _deny("Only owners/admins/developers can create development environments.")
         if _subscription_locked(project):
             return _subscription_locked_response()
@@ -1403,7 +1419,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
             pk=project_id,
         )
         role = _project_role(request.user, project)
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             return _deny("Only owners/admins can add staging environments.")
 
         subscription = getattr(project, "subscription", None)
@@ -1538,7 +1554,7 @@ class EnvironmentDeleteView(generics.DestroyAPIView):
 
             raise ValidationError({"error": "Only staging and development environments can be deleted."})
         role = _project_role(self.request.user, env.project)
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("Only owners/admins can remove staging/development environments.")
@@ -1676,7 +1692,7 @@ class EnvironmentMoveView(APIView):
 
         project = env.project
         role = _project_role(request.user, project)
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             return _deny("Only owners/admins can move environments between staging and development.")
         if _subscription_locked(project):
             return _subscription_locked_response()
@@ -1742,7 +1758,7 @@ class EnvironmentMergeView(APIView):
             return Response({"error": {"code": "invalid_strategy", "message": "strategy must be 'merge' or 'rebase'."}}, status=400)
         target = get_object_or_404(Environment.objects.for_user(request.user), pk=target_id, project=source.project)
         role = _project_role(request.user, source.project)
-        if role not in ["owner", "admin"]:
+        if role not in ADMIN_ROLES:
             return _deny("Only owners/admins can merge branches.")
         if _subscription_locked(source.project):
             return _subscription_locked_response()

@@ -60,3 +60,15 @@ class DeviceTests(TestCase):
 
     def test_failure_never_breaks_sign_in(self):
         self.assertFalse(devices.check(self.user, object()))
+
+
+class NoDomainAddressTests(TestCase):
+    def test_server_ip_is_used_when_no_domain_is_set(self):
+        from branding.domains import default_environment_domain
+        from infrastructure.models import Server
+
+        Server.objects.create(name="s1", provider="manual", region="x", hostname_or_ip="34.120.5.9", status="active", total_cpu=4, total_ram_mb=8192, total_disk_gb=100)
+        with self.settings(DEFAULT_ENVIRONMENT_DOMAIN="apps.example.com"):
+            self.assertEqual(default_environment_domain(), "34-120-5-9.sslip.io")
+        with self.settings(DEFAULT_ENVIRONMENT_DOMAIN="apps.mine.org"):
+            self.assertEqual(default_environment_domain(), "apps.mine.org")
