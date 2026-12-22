@@ -12,6 +12,12 @@ p.sub{margin:0 0 18px;max-width:70ch}figure{margin:0 0 28px;border:1.5px solid v
 figure img{display:block;width:100%;height:auto;border-bottom:1.5px solid var(--ink)}figcaption{padding:10px 14px;font-size:14px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px}.note{border:1.5px dashed var(--ink);padding:14px 16px;border-radius:8px;background:var(--card)}
 a{color:var(--brand)}footer{text-align:center;padding:24px;font-size:14px}
+
+#lb{position:fixed;inset:0;background:rgba(15,12,9,.92);display:none;z-index:99;align-items:center;justify-content:center;flex-direction:column;padding:16px}
+#lb.on{display:flex}#lb img{max-width:96vw;max-height:88vh;border:2px solid #f6ecda;border-radius:6px;background:#fff;cursor:zoom-out}
+#lb p{color:#f6ecda;margin:10px 0 0;font:15px system-ui}#lb button{position:absolute;top:14px;right:18px;background:#e4491b;color:#fff;border:0;border-radius:6px;font:700 18px system-ui;padding:6px 14px;cursor:pointer}
+#lb .a{top:50%;right:auto;left:14px;transform:translateY(-50%)}#lb .b{top:50%;transform:translateY(-50%)}
+img.zoom{cursor:zoom-in}
 </style></head><body>
 <header>
 <h1>Runcify <span>tour</span></h1>
@@ -32,4 +38,15 @@ a{color:var(--brand)}footer{text-align:center;padding:24px;font-size:14px}
 <section><h2>Guides</h2><div class="note"><a href="https://github.com/Ayyan420/runcify/blob/main/docs/README.md">All documentation</a> · <a href="https://github.com/Ayyan420/runcify/blob/main/docs/features.md">Feature guide</a> · <a href="https://github.com/Ayyan420/runcify/blob/main/docs/admin/01-admin-panel-guide.md">Admin panel guide</a> · <a href="https://github.com/Ayyan420/runcify/blob/main/docs/admin/02-configuration-reference.md">Configuration reference</a> · <a href="https://github.com/Ayyan420/runcify/blob/main/docs/install/01-prerequisites.md">Install on a server</a> · <a href="https://github.com/Ayyan420/runcify/blob/main/docs/user/01-getting-started.md">User guides</a></div></section>
 </main>
 <footer>Open source under the MIT licence.</footer>
-</body></html>
+<div id="lb"><button id="lbx" aria-label="Close">&times;</button><button class="a" id="lbp" aria-label="Previous">&larr;</button><button class="b" id="lbn" aria-label="Next">&rarr;</button><img id="lbi" alt=""><p id="lbc"></p></div>
+<script>
+(function(){var lb=document.getElementById('lb'),im=document.getElementById('lbi'),cap=document.getElementById('lbc');var list=[],i=0;
+function open(n){i=(n+list.length)%list.length;im.src=list[i].src;cap.textContent=list[i].alt;lb.classList.add('on');}
+function close(){lb.classList.remove('on');}
+window.openLightbox=function(imgs,n){list=imgs;open(n);};
+document.getElementById('lbx').onclick=close;im.onclick=close;lb.onclick=function(e){if(e.target===lb)close();};
+document.getElementById('lbp').onclick=function(e){e.stopPropagation();open(i-1);};document.getElementById('lbn').onclick=function(e){e.stopPropagation();open(i+1);};
+document.addEventListener('keydown',function(e){if(!lb.classList.contains('on'))return;if(e.key==='Escape')close();if(e.key==='ArrowRight')open(i+1);if(e.key==='ArrowLeft')open(i-1);});
+})();
+var all=[].slice.call(document.querySelectorAll('figure img'));all.forEach(function(g,k){g.classList.add('zoom');g.addEventListener('click',function(){openLightbox(all,k);});});
+</script></body></html>

@@ -22,7 +22,7 @@ docker==7.2.0
 idna==3.19
 kombu==5.6.2
 packaging==26.3
-pillow==12.3.0
+pillow==13.0.0
 prompt_toolkit==3.0.53
 psycopg==3.3.5
 psycopg-binary==3.3.5
@@ -44,5 +44,4 @@ wcwidth==0.8.3
 websockets==17.1
 pyotp==2.12.5
 qrcode==8.3.1
-pillow==12.3.0
 reportlab==5.1.3

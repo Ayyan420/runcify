@@ -19,6 +19,12 @@ main{flex:1;padding:24px;min-width:0}.bar{display:flex;align-items:baseline;gap:
 .frame img{display:block;width:100%;height:auto}.nav{margin-top:14px;display:flex;gap:8px}
 .nav button{border:1.5px solid var(--ink);background:var(--card);padding:6px 14px;border-radius:6px;cursor:pointer;font:inherit;box-shadow:2px 2px 0 var(--ink)}
 @media(max-width:800px){body{display:block}aside{width:auto;height:auto;position:static}}
+
+#lb{position:fixed;inset:0;background:rgba(15,12,9,.92);display:none;z-index:99;align-items:center;justify-content:center;flex-direction:column;padding:16px}
+#lb.on{display:flex}#lb img{max-width:96vw;max-height:88vh;border:2px solid #f6ecda;border-radius:6px;background:#fff;cursor:zoom-out}
+#lb p{color:#f6ecda;margin:10px 0 0;font:15px system-ui}#lb button{position:absolute;top:14px;right:18px;background:#e4491b;color:#fff;border:0;border-radius:6px;font:700 18px system-ui;padding:6px 14px;cursor:pointer}
+#lb .a{top:50%;right:auto;left:14px;transform:translateY(-50%)}#lb .b{top:50%;transform:translateY(-50%)}
+img.zoom{cursor:zoom-in}
 </style></head><body>
 <aside><h1>Runcify preview</h1><p>Static screenshots of every screen. Nothing here is live.</p><div id="menu"></div>
 <p style="margin-top:20px"><a href="https://github.com/Ayyan420/runcify">GitHub repository</a><br><a href="https://github.com/Ayyan420/runcify/blob/main/docs/features.md">Feature guide</a></p></aside>
@@ -33,4 +39,15 @@ document.getElementById('t').textContent=it.title;document.getElementById('d').t
 document.getElementById('prev').onclick=()=>show(cur-1);document.getElementById('next').onclick=()=>show(cur+1);
 document.onkeydown=e=>{if(e.key==='ArrowRight')show(cur+1);if(e.key==='ArrowLeft')show(cur-1);};
 show(parseInt(location.hash.slice(1))||0);
+</script><div id="lb"><button id="lbx" aria-label="Close">&times;</button><button class="a" id="lbp" aria-label="Previous">&larr;</button><button class="b" id="lbn" aria-label="Next">&rarr;</button><img id="lbi" alt=""><p id="lbc"></p></div>
+<script>
+(function(){var lb=document.getElementById('lb'),im=document.getElementById('lbi'),cap=document.getElementById('lbc');var list=[],i=0;
+function open(n){i=(n+list.length)%list.length;im.src=list[i].src;cap.textContent=list[i].alt;lb.classList.add('on');}
+function close(){lb.classList.remove('on');}
+window.openLightbox=function(imgs,n){list=imgs;open(n);};
+document.getElementById('lbx').onclick=close;im.onclick=close;lb.onclick=function(e){if(e.target===lb)close();};
+document.getElementById('lbp').onclick=function(e){e.stopPropagation();open(i-1);};document.getElementById('lbn').onclick=function(e){e.stopPropagation();open(i+1);};
+document.addEventListener('keydown',function(e){if(!lb.classList.contains('on'))return;if(e.key==='Escape')close();if(e.key==='ArrowRight')open(i+1);if(e.key==='ArrowLeft')open(i-1);});
+})();
+var pi=document.getElementById('img');pi.classList.add('zoom');pi.addEventListener('click',function(){var imgs=flat.map(function(x){return {src:x.img,alt:x.title};});openLightbox(imgs,cur);});
 </script></body></html>
