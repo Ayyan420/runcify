@@ -10,9 +10,17 @@ Runs **Odoo (Community and Enterprise)**, **Node.js** (Next.js, NestJS, React, V
 - Everything a customer sees (name, logo, colours, home page text, prices) is editable without code.
 - MIT licensed. See [LICENSE](LICENSE).
 
-> Picture tour (screenshots of every screen): https://ayyan420.github.io/runcify/ · Full feature guide: [docs/features.md](docs/features.md)
+> **Preview every screen without installing:** [open the static preview](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/preview/index.html) (customer console, staff console, Django admin and public site, with next and previous buttons) · [picture tour](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/index.html) · [feature guide](docs/features.md). Once GitHub Pages is switched on the same pages live at https://ayyan420.github.io/runcify/preview/ .
 
 > Status: complete and tested on a development machine (about 500 automated tests, plus browser checks on desktop and phone). It has not yet been run on a production server by the maintainer, so do a trial install before you take customers. See [Known limits](#known-limits).
+
+## About
+
+Runcify is a self-hosted platform for running other people's apps. It exists so that a small team, an agency or an Odoo partner can offer "push to deploy" hosting under its own name without building the plumbing: deploys, HTTPS, backups, staging copies, billing, support and a staff console. It is free and open source (MIT). You own the servers, the data and the brand.
+
+- Made and maintained by Ayyan Saddiqui. See [SUPPORT.md](SUPPORT.md) for how to reach the maintainer.
+- Free to use, change and sell services on: [MIT licence](LICENSE). Every dependency is open source too: [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+- Contributions are welcome: [CONTRIBUTING](#contributing) and the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## What you get
 
@@ -148,6 +156,6 @@ Small pull requests with a test are the best kind. Read [CONTRIBUTING.md](CONTRI
 - Questions and help: see [SUPPORT.md](SUPPORT.md).
 - Maintainer: Ayyan Saddiqui · [GitHub @Ayyan420](https://github.com/Ayyan420) · [LinkedIn](https://www.linkedin.com/in/ayyan-saddiqui-211547204/)
 
-## License
+## Licence
 
-MIT. Copyright (c) 2026 Ayyan Siddiqui.
+MIT. Copyright (c) 2026 Ayyan Siddiqui. You may use, copy, change, sell and host it, commercially or not, as long as the licence text stays. The licences of everything it is built on are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
