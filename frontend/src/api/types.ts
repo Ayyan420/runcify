@@ -41,8 +41,16 @@ export interface Brand {
   footer_links: { group: string; label: string; url: string; new_tab: boolean }[];
   footer_tagline: string;
   copyright_name: string;
-  show_creator_credit: boolean;
   seo_twitter_handle: string;
+  team_kicker: string;
+  team_title: string;
+  team_intro: string;
+  contact_kicker: string;
+  contact_title: string;
+  contact_intro: string;
+  contact_response_text: string;
+  contact_enterprise_title: string;
+  contact_enterprise_text: string;
   team_members: TeamMember[];
   terms_of_service: string;
   privacy_policy: string;

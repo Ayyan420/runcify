@@ -6,7 +6,7 @@ from django.urls import include, path
 from django.conf import settings
 
 from accounts.mfa import staff_mfa_view
-from core import operator_views, setup_guide
+from core import operator_more, operator_views, setup_guide
 from core.seo import llms_txt, robots_txt, sitemap_xml
 from billing.webhooks import PaymentWebhookView
 from github_integration.webhooks import GitHubWebhookView
@@ -51,6 +51,24 @@ urlpatterns = [
     path("api/operator/billing/", operator_views.BillingView.as_view()),
     path("api/operator/servers/", operator_views.ServersView.as_view()),
     path("api/operator/audit/", operator_views.AuditView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/", operator_views.ProjectDetailView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/env/<uuid:env_id>/<str:action>/", operator_views.ProjectEnvActionView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/trial/", operator_views.ProjectTrialView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/impersonate/", operator_views.ProjectImpersonateView.as_view()),
+    path("api/operator/users/<uuid:user_id>/", operator_views.UserDetailView.as_view()),
+    path("api/operator/users/<uuid:user_id>/impersonate/", operator_views.UserImpersonateView.as_view()),
+    path("api/operator/users/<uuid:user_id>/active/", operator_views.UserActiveView.as_view()),
+    path("api/operator/payments/", operator_views.PaymentsView.as_view()),
+    path("api/operator/payments/<uuid:payment_id>/<str:action>/", operator_views.PaymentActionView.as_view()),
+    path("api/operator/notify/", operator_more.NotifyView.as_view()),
+    path("api/operator/backup-requests/", operator_more.BackupRequestsView.as_view()),
+    path("api/operator/backup-requests/<uuid:request_id>/reply/", operator_more.BackupRequestReplyView.as_view()),
+    path("api/operator/invoices/", operator_more.InvoicesView.as_view()),
+    path("api/operator/invoices/export/", operator_more.InvoicesCsvView.as_view()),
+    path("api/operator/infrastructure/", operator_more.InfrastructureView.as_view()),
+    path("api/operator/tickets/", operator_more.TicketsView.as_view()),
+    path("api/operator/tickets/<uuid:ticket_id>/", operator_more.TicketDetailView.as_view()),
+    path("api/operator/tickets/<uuid:ticket_id>/reply/", operator_more.TicketReplyView.as_view()),
     path("api/auth/", include("accounts.urls")),
     path("api/github/", include("github_integration.urls")),
     path("api/branding/", include("branding.urls")),

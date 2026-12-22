@@ -6,7 +6,14 @@ The first page is a dashboard with live numbers (active projects, revenue, serve
 
 ## Two places for staff
 
-- **The Admin area in the web app** (sidebar, "Admin", shown to staff only): a read-only overview for everyday checking. Overview (users, projects, running apps, monthly recurring revenue, servers, payment failures, receipts to approve, deletions, and the system health panel), Users, Projects (filter by paid, trial, payment failed, stopped), Billing, Servers (promised against installed), Audit log, and a link to System setup.
+- **The Admin area in the web app** (sidebar, "Admin", shown to staff only): the everyday console. Every action is recorded in the audit log.
+  - Overview: users, projects, running apps, monthly recurring revenue, servers, payment failures, receipts to approve, deletions, and the system health panel.
+  - Users: search, then **Open** a person for their projects, memberships, two-factor status, browsers and open tickets. Sign in as them (recorded; never for staff accounts) or turn the account on or off (never yourself or a superuser).
+  - Projects: filter by paid, trial, payment failed or stopped, then **Manage** for Environments (address, server, last deploy, **Start / Redeploy / Stop**), Billing (plan, status, **extend the trial**), Team and region, Backups and Activity, plus **Open as owner**.
+  - Billing, Servers (promised against installed), Audit log.
+  - Payments: bank transfers waiting, with the receipt, **Approve** or **Reject** (with the reason the customer reads).
+  - Notifications: send a message to every customer's bell and inbox.
+  - System setup: a link to the admin panel.
 - **The admin panel** (this guide): where everything is changed.
 
 ## Find a setting

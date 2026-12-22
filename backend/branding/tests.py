@@ -365,13 +365,22 @@ class FooterAndSeoTests(TestCase):
         FooterLink.objects.create(group="Docs", label="Guide", url="https://example.test/docs", new_tab=True)
         data = self.client.get("/api/branding/").json()
         self.assertEqual([(l["group"], l["label"]) for l in data["footer_links"]], [("Company", "About"), ("Docs", "Guide")])
-        self.assertEqual((data["footer_tagline"], data["copyright_name"], data["show_creator_credit"], data["seo_twitter_handle"]), ("Hosting by Acme", "Acme Ltd", True, "acme"))
-
-    def test_credit_can_be_switched_off(self):
-        BrandConfig.objects.update(show_creator_credit=False)
-        self.assertFalse(self.client.get("/api/branding/").json()["show_creator_credit"])
+        self.assertEqual((data["footer_tagline"], data["copyright_name"], data["seo_twitter_handle"]), ("Hosting by Acme", "Acme Ltd", "acme"))
 
     def test_footer_links_are_editable_in_the_admin(self):
         from django.contrib import admin
         from branding.models import FooterLink
         self.assertIn(FooterLink, admin.site._registry)
+
+
+class TeamAndContactTextTests(TestCase):
+    def test_home_page_team_and_contact_texts_come_from_the_admin(self):
+        BrandConfig.objects.create(product_name="Acme", support_email="a@b.test", team_title="Meet Acme", contact_title="Say hello", contact_response_text="Within a day", contact_enterprise_title="Big plans", contact_enterprise_text="Call us")
+        data = self.client.get("/api/branding/").json()
+        self.assertEqual((data["team_title"], data["contact_title"], data["contact_response_text"], data["contact_enterprise_title"], data["contact_enterprise_text"]), ("Meet Acme", "Say hello", "Within a day", "Big plans", "Call us"))
+        self.assertEqual(data["team_intro"], "")  # blank means the page uses its built-in text
+
+    def test_fallback_has_the_same_keys_so_the_page_never_breaks(self):
+        data = self.client.get("/api/branding/").json()  # no brand row yet
+        for key in ("team_title", "team_intro", "contact_title", "contact_intro", "contact_response_text", "footer_links", "footer_tagline"):
+            self.assertIn(key, data)

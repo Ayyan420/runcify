@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
 import { billing, environments as environmentsApi, projects as projectsApi } from "../api/endpoints";
 import type { CustomRole, EnterpriseInfo } from "../api/types";
@@ -2175,11 +2176,14 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
   const [ver, setVer] = useState<{ options: string[]; version: string; locked: string } | null>(null);
   const [pick, setPick] = useState("");
   const [label, setLabel] = useState("");
+  const [word, setWord] = useState("");
+  const [example, setExample] = useState("");
   const [gh, setGh] = useState<Awaited<ReturnType<typeof projectsApi.githubStatus>> | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     projectsApi.versionInfo(project.id).then((v) => { setVer(v); setPick(v.version); }).catch(() => {});
     projectsApi.githubStatus(project.id).then(setGh).catch(() => {});
+    projectsApi.stagingPrefix(project.id).then((r) => { setWord(r.prefix); setExample(r.example); }).catch(() => {});
   }, [project.id]);
   const act = async (fn: () => Promise<{ message: string }>) => {
     setBusy(true);
@@ -2205,6 +2209,14 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
             <button className="btn btn-sm" disabled={busy || label.length < 3} onClick={() => act(() => projectsApi.setAddress(project.id, env.id, label))}>Rename</button>
           </div>
           <span className="faint">Redeploy afterwards. Your own domains are under Domains.</span>
+        </div>
+        <div className="form-field">
+          <label>Staging address word</label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input className="input mono" maxLength={20} placeholder="staging" value={word} onChange={(e) => setWord(e.target.value.toLowerCase())} />
+            <button className="btn btn-sm" disabled={busy} onClick={() => act(async () => { const r = await projectsApi.setStagingPrefix(project.id, word); setExample(r.example); return r; })}>Save</button>
+          </div>
+          <span className="faint">The word in the free address of your staging environments{example ? <>, for example <code>{example}</code></> : null}. Staging addresses change at once; redeploy staging to serve the new one.</span>
         </div>
         <div className="form-field">
           <label>GitHub connection</label>
@@ -3046,7 +3058,7 @@ export function ProjectDetailPage() {
               {staging.map(renderEnvItem)}
               {addingStaging && (
                 <>
-                  <div className="pop-scrim" onMouseDown={() => setAddingStaging(false)} aria-hidden="true" />
+                  {createPortal(<div className="pop-scrim" onMouseDown={() => setAddingStaging(false)} aria-hidden="true" />, document.body)}
                   <div className="dev-pop add-pop" role="dialog" aria-label="Add a staging environment">
                     <div className="pop-title"><strong>Add a staging environment</strong><span>A copy of production data with emails and scheduled jobs switched off.</span></div>
                     <div style={{ padding: 12 }}>
@@ -3087,7 +3099,7 @@ export function ProjectDetailPage() {
                 </button>
                 {devOpen && (
                   <>
-                  <div className="pop-scrim" onMouseDown={() => setDevOpen(false)} aria-hidden="true" />
+                  {createPortal(<div className="pop-scrim" onMouseDown={() => setDevOpen(false)} aria-hidden="true" />, document.body)}
                   <div className="dev-pop" role="dialog" aria-label="Development branches">
                     <div className="dev-pop-head">
                       <input className="input" autoFocus placeholder={`Search ${development.length} branch${development.length === 1 ? "" : "es"}…`} aria-label="Search development branches" value={devQuery} onChange={(e) => setDevQuery(e.target.value)} />
@@ -3113,6 +3125,44 @@ export function ProjectDetailPage() {
               </div>
             </div>
           </div>
+        {selectedEnv && (
+          <div className="env-detail" aria-label={`Details of ${selectedEnv.branch}`}>
+            <div className="env-detail-title">
+              <span className={`env-kind kind-${selectedEnv.kind}`}>{selectedEnv.kind}</span>
+              <strong>{selectedEnv.branch}</strong>
+              <StatusPill status={selectedEnv.status} />
+            </div>
+            <dl className="env-detail-grid">
+              <div>
+                <dt>Address</dt>
+                <dd>
+                  {primaryDomain(selectedEnv) ? (
+                    <a href={`https://${primaryDomain(selectedEnv)!.hostname}`} target="_blank" rel="noreferrer">{primaryDomain(selectedEnv)!.hostname}</a>
+                  ) : "No address yet"}
+                  {selectedEnv.domains.length > 1 && <span className="faint"> +{selectedEnv.domains.length - 1} more</span>}
+                </dd>
+              </div>
+              <div>
+                <dt>Last deploy</dt>
+                <dd>
+                  {selectedEnv.latest_commit ? (
+                    <>
+                      <StatusPill status={selectedEnv.latest_commit.status} />{" "}
+                      <span title={selectedEnv.latest_commit.message}>{(selectedEnv.latest_commit.message || "Manual deploy").slice(0, 60)}</span>
+                      <div className="faint">{selectedEnv.latest_commit.sha.slice(0, 7)} · {selectedEnv.latest_commit.author || "manual"} · {timeAgo(selectedEnv.latest_commit.created_at)}</div>
+                    </>
+                  ) : "Never deployed"}
+                </dd>
+              </div>
+              <div><dt>Region</dt><dd>{selectedEnv.region ?? "—"}</dd></div>
+              <div><dt>Created</dt><dd>{timeAgo(selectedEnv.created_at)}</dd></div>
+              <div>
+                <dt>Secure address</dt>
+                <dd style={{ textTransform: "capitalize" }}>{primaryDomain(selectedEnv)?.ssl_status ?? "—"}</dd>
+              </div>
+            </dl>
+          </div>
+        )}
       </div>
       <div className="project-layout">
         <div className="project-side">

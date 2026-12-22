@@ -127,5 +127,8 @@ def staff_mfa_view(request):
             request.session[SESSION_CODE_SENT_KEY] = True
             if settings.DEBUG and not ctx["email_ready"]:
                 request.session["staff_mfa_dev_code"] = code
+    if settings.DEBUG and not ctx["email_ready"] and not request.session.get("staff_mfa_dev_code") and request.method == "GET":
+        # A session that asked for its code before this page could show it: make a new one so the page can.
+        request.session["staff_mfa_dev_code"] = _send_code(user)
     ctx["dev_code"] = request.session.get("staff_mfa_dev_code", "") if settings.DEBUG and not ctx["email_ready"] else ""
     return render(request, "admin/staff_mfa.html", {**ctx, "form": form})

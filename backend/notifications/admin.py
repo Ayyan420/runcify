@@ -6,7 +6,7 @@ from unfold.widgets import UnfoldAdminSelectWidget, UnfoldAdminTextareaWidget, U
 
 from audit.models import record
 from billing.models import Plan
-from notifications.models import EmailLog, Notification
+from notifications.models import Broadcast, EmailLog, Notification
 from notifications.utils import notify_project
 from projects.models import Project
 
@@ -128,6 +128,22 @@ class EmailLogAdmin(admin.ModelAdmin):
     list_display = ["created_at", "to_email", "subject", "outcome", "attachments", "error"]
     list_filter = ["outcome", "created_at"]
     search_fields = ["to_email", "subject", "error"]
+    date_hierarchy = "created_at"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Broadcast)
+class BroadcastAdmin(admin.ModelAdmin):
+    """What staff sent to many people at once, to whom and with what result. Read only."""
+
+    list_display = ["created_at", "title", "audience", "level", "people", "bells", "emailed", "email_failed", "created_by"]
+    list_filter = ["audience", "level", "created_at"]
+    search_fields = ["title", "body"]
     date_hierarchy = "created_at"
 
     def has_add_permission(self, request):

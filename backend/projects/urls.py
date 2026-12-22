@@ -5,7 +5,7 @@ from environments.views import (
     ProjectEnvironmentListView,
     ProjectStagingEnvironmentCreateView,
 )
-from projects.advanced import CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
+from projects.advanced import ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
 from projects.views import (
     ProjectCloneView,
     ProjectDeleteRequestView,
@@ -30,6 +30,7 @@ urlpatterns = [
     path("<uuid:project_id>/delete-request/", ProjectDeleteRequestView.as_view(), name="project-delete-request"),
     path("<uuid:project_id>/enterprise/", ProjectEnterpriseView.as_view(), name="project-enterprise"),
     path("<uuid:project_id>/version/", ProjectVersionView.as_view(), name="project-version"),
+    path("<uuid:project_id>/staging-prefix/", ProjectStagingPrefixView.as_view(), name="project-staging-prefix"),
     path("<uuid:project_id>/address/", ProjectAddressView.as_view(), name="project-address"),
     path("<uuid:project_id>/github-status/", ProjectGithubStatusView.as_view(), name="project-github-status"),
     path("<uuid:project_id>/leave/", ProjectLeaveView.as_view(), name="project-leave"),

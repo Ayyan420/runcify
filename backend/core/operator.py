@@ -115,3 +115,65 @@ def audit(q: str = "", limit: int = 80) -> list[dict]:
     if q:
         qs = qs.filter(action__icontains=q)
     return [{"id": str(e.id), "action": e.action, "actor": e.actor_user.email if e.actor_user_id else "", "target": e.target_type, "when": e.created_at} for e in qs[:limit]]
+
+
+# ---------------------------------------------------------------- detail views (the "Manage" and "Open" panels)
+
+def project_detail(project) -> dict:
+    from audit.models import AuditEvent
+    from environments.models import BackupRecord, Deployment
+
+    sub = getattr(project, "subscription", None)
+    envs = []
+    for e in project.environments.select_related("server").prefetch_related("domains").order_by("kind", "branch"):
+        d = e.domains.filter(kind="default_subdomain").first() or e.domains.first()
+        last = Deployment.objects.filter(environment=e).order_by("-created_at").first()
+        envs.append({
+            "id": str(e.id), "kind": e.kind, "branch": e.branch, "status": e.status, "url": d.hostname if d else "",
+            "server": {"name": e.server.name, "provider": e.server.provider, "region": e.server.region} if e.server_id else None,
+            "last_deploy": {"status": last.status, "sha": last.git_commit_sha[:7], "message": last.commit_message, "author": last.commit_author, "created": last.created_at} if last else None,
+            "backups": BackupRecord.objects.filter(environment=e).count(),
+        })
+    plan = sub.plan if sub else None
+    gh = getattr(project, "github_installation", None)
+    return {
+        "id": str(project.id), "name": project.name, "stack": project.stack, "version": project.stack_version, "edition": project.edition, "database": project.database,
+        "owner": {"email": project.workspace.owner.email, "workspace": project.workspace.name, "id": str(project.workspace.owner_id)},
+        "repo": gh.repo_full_name if gh else "", "backups_open": project.backups_open,
+        "subscription": {"status": sub.status, "plan": plan.name, "period": sub.billing_period, "trial_ends_at": sub.trial_ends_at, "current_period_end": sub.current_period_end,
+                         "price_cents": plan.price_monthly_cents, "extra_ram_gb": sub.extra_ram_gb, "extra_storage_gb": sub.extra_storage_gb, "extra_staging": sub.extra_staging_count} if sub else None,
+        "environments": envs,
+        "members": [{"email": m.user.email, "role": m.custom_role.name if m.custom_role_id else m.role, "github": m.github_username} for m in project.members.select_related("user", "custom_role")],
+        "activity": [{"action": a.action, "when": a.created_at, "actor": a.actor_user.email if a.actor_user_id else ""} for a in AuditEvent.objects.filter(target_id=project.id).select_related("actor_user").order_by("-created_at")[:25]],
+    }
+
+
+def user_detail(user) -> dict:
+    from accounts.models import KnownDevice
+    from accounts import twofactor
+    from projects.models import ProjectMember
+    from support.models import Ticket
+
+    ws = user.owned_workspaces.first()
+    owned = list(ws.projects.filter(deleted_at__isnull=True).values("id", "name", "stack")) if ws else []
+    member_of = list(ProjectMember.objects.filter(user=user).exclude(project__workspace__owner=user).select_related("project").values("project__id", "project__name", "role"))
+    return {
+        "id": str(user.id), "email": user.email, "is_staff": user.is_staff, "is_superuser": user.is_superuser, "is_active": user.is_active,
+        "joined": user.created_at, "last_login": user.last_login, "email_verified": bool(getattr(user, "email_verified_at", None) or getattr(user, "email_verified", False)),
+        "two_factor": bool(twofactor.has_two_factor(user)),
+        "workspace": ws.name if ws else "", "projects": [{"id": str(p["id"]), "name": p["name"], "stack": p["stack"]} for p in owned],
+        "member_of": [{"id": str(m["project__id"]), "name": m["project__name"], "role": m["role"]} for m in member_of],
+        "devices": [{"label": d.label, "first_seen": d.first_seen, "last_seen": d.last_seen} for d in KnownDevice.objects.filter(user=user)[:10]],
+        "tickets_open": Ticket.objects.filter(user=user, status="open").count(),
+    }
+
+
+def payments(status: str = "pending", limit: int = 100) -> list[dict]:
+    from billing.models import ManualPayment
+
+    qs = ManualPayment.objects.select_related("subscription__project", "submitted_by", "method").order_by("-created_at")
+    if status:
+        qs = qs.filter(status=status)
+    return [{"id": str(p.id), "project": p.subscription.project.name, "by": p.submitted_by.email if p.submitted_by_id else "", "months": p.months, "amount_cents": p.amount_cents,
+             "reference": p.reference, "method": p.method.title, "status": p.status, "note": p.reviewer_note, "sent": p.created_at,
+             "receipt_url": f"/api/billing/manual/payments/{p.id}/receipt/"} for p in qs[:limit]]

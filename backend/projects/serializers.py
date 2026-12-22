@@ -433,15 +433,11 @@ class ProjectCreateSerializer(serializers.Serializer):
             ]
 
             brand_domain = self.context.get("default_environment_domain", "apps.example.com")
-            # Project names aren't globally unique -- two different
-            # customers can both call a project "My App". Suffix the slug
-            # with a short piece of the project's own UUID so default
-            # hostnames never collide across tenants.
-            slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}"
-            Domain.objects.create(environment=production, hostname=f"{slug}-production.{brand_domain}")
+            from projects import addresses
+
+            Domain.objects.create(environment=production, hostname=addresses.unique_hostname(addresses.label_for(project, "production"), brand_domain))
             for index, staging in enumerate(staging_envs, start=1):
-                suffix = "staging" if index == 1 else f"staging-{index}"
-                Domain.objects.create(environment=staging, hostname=f"{slug}-{suffix}.{brand_domain}")
+                Domain.objects.create(environment=staging, hostname=addresses.unique_hostname(addresses.label_for(project, "staging", index=index), brand_domain))
 
             # Without this, a brand-new environment sits in "provisioning"
             # forever: nothing else ever deploys it. transaction.on_commit

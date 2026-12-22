@@ -1,4 +1,3 @@
-import { AUTHOR } from "../author";
 import {
   Activity,
   ArrowRight,
@@ -1783,11 +1782,11 @@ export function HomePage() {
             <div className="public-section-head">
               <div className="public-kicker">
                 <Users size={14} />
-                Leadership &amp; Engineering
+                {brand.team_kicker || "The team"}
               </div>
-              <h2>Built by Infrastructure &amp; PaaS Engineers</h2>
+              <h2>{brand.team_title || "The people behind it"}</h2>
               <p>
-                Our core engineering team specializes in Odoo architecture, high-performance Python ASGI, Node.js clusters, and zero-downtime Linux container orchestration.
+                {brand.team_intro || "Engineers who run these platforms every day: Odoo, Python, Node.js and containers."}
               </p>
             </div>
           </Reveal>
@@ -1868,10 +1867,10 @@ export function HomePage() {
             <div className="public-section-head">
               <div className="public-kicker">
                 <Mail size={14} />
-                Direct Support
+                {brand.contact_kicker || "Direct support"}
               </div>
-              <h2>Speak with Our Infrastructure Team</h2>
-              <p>Questions regarding custom Odoo migrations, dedicated private cloud deployments, or custom resource limits? We reply promptly.</p>
+              <h2>{brand.contact_title || "Talk to us"}</h2>
+              <p>{brand.contact_intro || "Questions about migrations, dedicated servers or custom limits? Write to us."}</p>
             </div>
           </Reveal>
 
@@ -1892,7 +1891,7 @@ export function HomePage() {
                 </div>
                 <div>
                   <h4>Response Time</h4>
-                  <p>We answer by email and in your support tickets.</p>
+                  <p>{brand.contact_response_text || "We answer by email and in your support tickets."}</p>
                 </div>
               </div>
               <div className="contact-detail">
@@ -1900,8 +1899,8 @@ export function HomePage() {
                   <ServerCog size={16} />
                 </div>
                 <div>
-                  <h4>Enterprise &amp; Dedicated Hardware</h4>
-                  <p>Custom server placement across US, EU, and Asia Pacific regions.</p>
+                  <h4>{brand.contact_enterprise_title || "Enterprise and dedicated servers"}</h4>
+                  <p>{brand.contact_enterprise_text || "Ask us about a server of your own and where it should run."}</p>
                 </div>
               </div>
             </div>
@@ -2047,15 +2046,6 @@ export function HomePage() {
 
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} {brand.copyright_name || productName}. All rights reserved.</span>
-          {brand.show_creator_credit && (
-            <span className="footer-credit">
-              Open-source platform by{" "}
-              <a href={AUTHOR.github} target="_blank" rel="noreferrer author">{AUTHOR.name}</a>
-              {" · "}<a href={AUTHOR.github} target="_blank" rel="noreferrer">GitHub</a>
-              {" · "}<a href={AUTHOR.linkedin} target="_blank" rel="noreferrer">LinkedIn</a>
-              {" · "}<a href={AUTHOR.repo} target="_blank" rel="noreferrer">Source</a>
-            </span>
-          )}
         </div>
       </footer>
     </div>

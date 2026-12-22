@@ -18,6 +18,7 @@
 - Staff sign-in code page redesigned; in dev with no e-mail set up it shows the code, and `manage.py staff_code <email>` prints one for the person running the server.
 - Admin login is a split-screen with the same ink and vermilion look. Collapsible sidebar (Ctrl+B). Home page now shows Odoo Community and Enterprise.
 - Staff console in the web app (Admin): overview, users, projects, billing, servers and audit log, with a system health panel. Admin home gets "Find a setting", more numbers and the same health panel; read-only pages for uptime checks, metrics, traffic stats and known devices.
+- Staff console depth: open a user or manage a project in a side panel (environments with start, redeploy and stop, trial extension, team, backups, activity, sign in as owner), approve or reject bank transfers, and send notifications. The chosen environment's details show right under the environment bar.
 - Contextual help in every project tab (domains, backups, logs, monitor, shell, variables, deployments, team, settings) and ten new Help topics with search.
 - Fixed: billing tables on phones had their buttons cut off; the page address and meta tags now follow the domain and brand.
 - Home page: the price calculator now uses your plans and unit prices (it had fixed numbers); the comparison table is editable under Comparison rows and can be switched off by deleting the rows.

@@ -1,0 +1,288 @@
+"""More staff-console features: broadcasts, backup requests, invoices (all customers), infrastructure and the support inbox."""
+import csv
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+
+from django.db import transaction
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.response import Response
+
+from audit.models import record
+from core.operator_views import _Base, _err
+
+
+# ------------------------------------------------------------------ notifications (broadcasts)
+
+def _audience(kind: str, emails: list[str]):
+    from accounts.models import User
+
+    users = User.objects.filter(is_active=True)
+    if kind == "all":
+        return users.filter(is_staff=False)
+    if kind == "owners":
+        return users.filter(owned_workspaces__projects__isnull=False, is_staff=False).distinct()
+    if kind == "staff":
+        return users.filter(is_staff=True)
+    if kind == "people":
+        return users.filter(email__in=[e.strip().lower() for e in emails if e.strip()])
+    return users.none()
+
+
+class NotifyView(_Base):
+    """GET the log of what was sent. POST {audience, emails, title, message, level, link, send_email} to send."""
+
+    def get(self, request):
+        from notifications.models import Broadcast
+
+        return Response({"results": [{"id": b.id, "title": b.title, "body": b.body, "level": b.level, "audience": b.audience, "people": b.people, "bells": b.bells,
+                                      "emailed": b.emailed, "email_failed": b.email_failed, "when": b.created_at, "by": b.created_by.email if b.created_by_id else ""}
+                                     for b in Broadcast.objects.select_related("created_by")[:50]]})
+
+    def post(self, request):
+        from branding.email_delivery import send_platform_email
+        from notifications.models import Broadcast, Notification
+        from projects.models import Project, ProjectMember
+
+        d = request.data
+        title, message = str(d.get("title", "")).strip(), str(d.get("message", "")).strip()
+        level = str(d.get("level", "info"))
+        link = str(d.get("link", "")).strip()[:300]
+        audience = str(d.get("audience", "all"))
+        if not title or len(title) > 200:
+            return _err("bad_title", "Give the message a title of up to 200 characters.")
+        if level not in ("info", "warning", "critical"):
+            return _err("bad_level", "Importance must be info, warning or critical.")
+        if link and not (link.startswith("/") or link.startswith("https://")):
+            return _err("bad_link", "A link must start with / (a page of this site) or https://.")
+        if audience not in dict(__import__("notifications.models", fromlist=["Broadcast"]).Broadcast.AUDIENCES):
+            return _err("bad_audience", "Choose who it is for.")
+        emails = d.get("emails") or []
+        if isinstance(emails, str):
+            emails = [e for e in emails.replace(";", ",").replace("\n", ",").split(",")]
+        users = list(_audience(audience, emails))
+        if not users:
+            return _err("nobody", "Nobody matches that audience.", 409)
+        body = message + (f"\n\n{link}" if link else "")
+        # bell: one notification per project the people own or belong to (notifications belong to projects)
+        project_ids = set(Project.objects.alive().filter(workspace__owner__in=users).values_list("id", flat=True)) | set(ProjectMember.objects.filter(user__in=users).values_list("project_id", flat=True))
+        with transaction.atomic():
+            Notification.objects.bulk_create([Notification(project_id=pid, kind="operator_message", severity=level, title=title, message=body) for pid in project_ids])
+        emailed = failed = 0
+        if d.get("send_email"):
+            for u in users:
+                try:
+                    send_platform_email(u.email, title, body or title)
+                    emailed += 1
+                except Exception:  # noqa: BLE001
+                    failed += 1
+        b = Broadcast.objects.create(title=title, body=message, level=level, link=link, audience=audience, send_email=bool(d.get("send_email")), people=len(users), bells=len(project_ids), emailed=emailed, email_failed=failed, created_by=request.user)
+        record("operator.broadcast", b.created_by or request.user, actor=request.user, title=title, audience=audience, people=len(users))
+        return Response({"people": len(users), "bells": len(project_ids), "emailed": emailed, "email_failed": failed, "sent_to_projects": len(project_ids)})
+
+
+# ------------------------------------------------------------------ backup requests
+
+class BackupRequestsView(_Base):
+    def get(self, request):
+        from environments.models import BackupAccessRequest
+
+        status = request.query_params.get("status", "pending")
+        qs = BackupAccessRequest.objects.select_related("project", "requested_by", "handled_by").order_by("-created_at")
+        if status:
+            qs = qs.filter(status=status)
+        return Response({"results": [{"id": str(r.id), "project": r.project.name, "project_id": str(r.project_id), "by": r.requested_by.email, "message": r.message, "status": r.status, "reply": r.reply,
+                                      "when": r.created_at, "handled_by": r.handled_by.email if r.handled_by_id else ""} for r in qs[:100]]})
+
+
+class BackupRequestReplyView(_Base):
+    """POST {action: grant|decline, reply}: grant gives the person every backup of the project for 30 days. They are told by bell and e-mail."""
+
+    def post(self, request, request_id):
+        from environments.admin import _tell_requester
+        from environments.models import BackupAccessRequest, BackupGrant
+
+        req = get_object_or_404(BackupAccessRequest.objects.select_related("project", "requested_by"), pk=request_id)
+        action, reply = str(request.data.get("action", "")), str(request.data.get("reply", "")).strip()
+        if req.status != "pending":
+            return _err("done", f"This request is already {req.status}.", 409)
+        if action == "grant":
+            BackupGrant.objects.filter(project=req.project, user=req.requested_by, backup__isnull=True, revoked=False).update(revoked=True)
+            BackupGrant.objects.create(project=req.project, user=req.requested_by, granted_by=request.user, note="Request answered", expires_at=timezone.now() + timedelta(days=30))
+            req.status, req.reply = "granted", reply or "You now have access to all backups of this project for 30 days."
+        elif action == "decline":
+            if not reply:
+                return _err("need_reply", "Say why, so the customer understands.")
+            req.status, req.reply = "declined", reply
+        else:
+            return _err("bad_action", "Use grant or decline.")
+        req.handled_by, req.handled_at = request.user, timezone.now()
+        req.save()
+        _tell_requester(req)
+        record(f"operator.backup_request_{req.status}", req.project, actor=request.user)
+        return Response({"status": req.status})
+
+
+# ------------------------------------------------------------------ invoices (every customer)
+
+def _invoice_rows(status="", q="", days=0):
+    from billing.models import CustomInvoice, Invoice
+
+    now = timezone.now()
+    since = now - timedelta(days=days) if days else None
+    rows = []
+    for i in Invoice.objects.select_related("subscription__project__workspace__owner", "subscription__plan").order_by("-created_at")[:500]:
+        p = i.subscription.project if i.subscription_id else None
+        rows.append({"id": str(i.id), "kind": "subscription", "number": i.provider_invoice_id or str(i.id)[:8], "customer": p.workspace.owner.email if p else "", "for": (f"{i.subscription.plan.name} · {p.name}" if p else ""),
+                     "amount_cents": i.amount_cents, "status": i.status, "date": i.created_at, "paid_with": "bank transfer" if (i.provider_invoice_id or "").startswith("manual:") else "card"})
+    for c in CustomInvoice.objects.select_related("workspace__owner").order_by("-created_at")[:500]:
+        rows.append({"id": str(c.id), "kind": "custom", "number": c.number, "customer": c.workspace.owner.email, "for": c.title, "amount_cents": c.amount_cents, "status": c.status, "date": c.created_at, "paid_with": ""})
+    if status:
+        rows = [r for r in rows if r["status"] == status]
+    if q:
+        rows = [r for r in rows if q.lower() in f"{r['customer']} {r['for']} {r['number']}".lower()]
+    if since:
+        rows = [r for r in rows if r["date"] >= since]
+    return sorted(rows, key=lambda r: r["date"], reverse=True)
+
+
+class InvoicesView(_Base):
+    """GET every invoice (card, bank transfer and the ones staff wrote). POST creates and sends one staff-written invoice."""
+
+    def get(self, request):
+        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), int(request.query_params.get("days", 0) or 0))
+        return Response({"results": rows, "paid_cents": sum(r["amount_cents"] for r in rows if r["status"] == "paid")})
+
+    def post(self, request):
+        from accounts.models import User
+        from billing import custom_invoices
+        from billing.models import CustomInvoice, CustomInvoiceLine
+
+        d = request.data
+        customer = User.objects.filter(email__iexact=str(d.get("customer", "")).strip()).first()
+        ws = customer.owned_workspaces.first() if customer else None
+        if not ws:
+            return _err("no_customer", "No customer with that email owns a workspace.")
+        title = str(d.get("title", "")).strip()
+        lines = d.get("lines") or []
+        if not title or not lines:
+            return _err("incomplete", "Give the invoice a title and at least one line.")
+        try:
+            parsed = [(str(ln.get("description", "")).strip()[:200], Decimal(str(ln.get("quantity", 1))), Decimal(str(ln.get("unit_price", 0)))) for ln in lines]
+        except (InvalidOperation, AttributeError):
+            return _err("bad_line", "A line has a number that is not a number.")
+        if any(not t or q <= 0 or p < 0 for t, q, p in parsed):
+            return _err("bad_line", "Every line needs a description, a quantity above 0 and a price.")
+        with transaction.atomic():
+            inv = CustomInvoice.objects.create(workspace=ws, title=title[:140], note=str(d.get("note", ""))[:2000], due_date=d.get("due_date") or None, send_to_customer=bool(d.get("send", True)))
+            for t, q, p in parsed:
+                CustomInvoiceLine.objects.create(invoice=inv, description=t, quantity=q, unit_price=p)
+            try:
+                custom_invoices.issue_if_new(inv, request.user)
+            except ValueError as exc:
+                transaction.set_rollback(True)
+                return _err("bad_total", str(exc))
+        record("operator.invoice_created", ws, actor=request.user, number=inv.number)
+        inv.refresh_from_db()
+        return Response({"number": inv.number, "amount_cents": inv.amount_cents, "sent": bool(inv.sent_at)}, status=201)
+
+
+class InvoicesCsvView(_Base):
+    def get(self, request):
+        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), int(request.query_params.get("days", 0) or 0))
+        resp = HttpResponse(content_type="text/csv")
+        resp["Content-Disposition"] = 'attachment; filename="invoices.csv"'
+        w = csv.writer(resp)
+        w.writerow(["number", "date", "customer", "for", "paid with", "amount", "status"])
+        for r in rows:
+            w.writerow([r["number"], r["date"].date().isoformat(), r["customer"], r["for"], r["paid_with"], f"{r['amount_cents'] / 100:.2f}", r["status"]])
+        return resp
+
+
+# ------------------------------------------------------------------ infrastructure
+
+class InfrastructureView(_Base):
+    """Regions with who serves them and what runs there, cloud accounts, DNS, and per-server usage over time from the recorded samples."""
+
+    RANGES = {"1h": 1, "6h": 6, "24h": 24, "3d": 72, "7d": 168}
+
+    def get(self, request):
+        from environments.models import Environment, MetricSample
+        from infrastructure.models import CloudProviderAccount, DeploymentRegion, DnsProvider, Server
+
+        hours = self.RANGES.get(request.query_params.get("range", "24h"), 24)
+        since = timezone.now() - timedelta(hours=hours)
+        regions = []
+        for r in DeploymentRegion.objects.select_related("provider_account").order_by("sort_order", "label"):
+            servers = Server.objects.filter(region=r.code, status="active")
+            regions.append({"code": r.code, "label": r.label, "active": r.is_active, "provider": r.provider_account.name if r.provider_account_id else "", "provider_region": r.provider_region,
+                            "servers": servers.count(), "environments": Environment.objects.filter(server__in=servers).exclude(status__in=["stopped", "deleting"]).count(), "adjustment_cents": r.monthly_adjustment_cents,
+                            "problem": "" if (r.provider_account_id and r.is_active) else ("Switched off: customers cannot pick it." if not r.is_active else "No cloud provider is set for this region.")})
+        series = []
+        for s in Server.objects.filter(status="active").order_by("name"):
+            samples = list(MetricSample.objects.filter(environment__server=s, created_at__gte=since).order_by("created_at").values_list("created_at", "cpu_percent", "ram_used_mb"))
+            # bucket into at most 48 points, summing apps that were sampled in the same bucket
+            span = max((hours * 3600) // 48, 60)
+            buckets = {}
+            for ts, cpu, ram in samples:
+                k = int(ts.timestamp() // span)
+                b = buckets.setdefault(k, {"t": ts, "cpu": 0.0, "ram": 0, "n": 0})
+                b["cpu"] += cpu
+                b["ram"] += ram
+                b["n"] += 1
+            series.append({"id": str(s.id), "name": s.name, "cpus": float(s.total_cpu), "ram_mb": s.total_ram_mb, "points": [{"t": b["t"], "cpu": round(b["cpu"], 1), "ram_mb": b["ram"]} for _, b in sorted(buckets.items())]})
+        dns = DnsProvider.objects.first()
+        return Response({
+            "regions": regions, "series": series, "range": request.query_params.get("range", "24h"),
+            "cloud_accounts": [{"name": a.name, "provider": a.get_provider_display(), "active": a.is_active, "has_token": bool(a.credential_secret_ref)} for a in CloudProviderAccount.objects.all()],
+            "dns": {"provider": dns.get_provider_display(), "zone": dns.zone, "enabled": dns.enabled, "last_ok_at": dns.last_ok_at, "last_error": dns.last_error} if dns else None,
+        })
+
+
+# ------------------------------------------------------------------ support inbox
+
+class TicketsView(_Base):
+    def get(self, request):
+        from support.models import Ticket
+
+        status = request.query_params.get("status", "open")
+        qs = Ticket.objects.select_related("user", "project").order_by("-updated_at")
+        if status:
+            qs = qs.filter(status=status)
+        return Response({"results": [{"id": str(t.id), "subject": t.subject, "customer": t.user.email, "project": t.project.name if t.project_id else "", "status": t.status, "priority": t.priority,
+                                      "rating": t.rating, "updated": t.updated_at, "messages": t.messages.count()} for t in qs[:100]]})
+
+
+class TicketDetailView(_Base):
+    def get(self, request, ticket_id):
+        from support.models import Ticket
+
+        t = get_object_or_404(Ticket.objects.select_related("user", "project"), pk=ticket_id)
+        return Response({"id": str(t.id), "subject": t.subject, "customer": t.user.email, "project": t.project.name if t.project_id else "", "status": t.status, "priority": t.priority, "rating": t.rating, "rating_comment": t.rating_comment,
+                         "messages": [{"from_staff": m.is_staff_reply, "who": m.author.email if m.author_id else "", "body": m.body, "when": m.created_at} for m in t.messages.select_related("author")]})
+
+
+class TicketReplyView(_Base):
+    """POST {body, close}: answer a ticket. The customer is told by e-mail and bell."""
+
+    def post(self, request, ticket_id):
+        from branding.email_delivery import send_platform_email
+        from branding.models import BrandConfig
+        from django.conf import settings
+        from support.models import Ticket, TicketMessage
+
+        t = get_object_or_404(Ticket.objects.select_related("user"), pk=ticket_id)
+        body = str(request.data.get("body", "")).strip()
+        if not body or len(body) > 10000:
+            return _err("bad_body", "Write a reply of up to 10,000 characters.")
+        TicketMessage.objects.create(ticket=t, author=request.user, is_staff_reply=True, body=body)
+        t.status = "closed" if request.data.get("close") else "answered"
+        t.save(update_fields=["status", "updated_at"])
+        try:
+            brand = BrandConfig.objects.first()
+            send_platform_email(t.user.email, f"Re: {t.subject}", f"{body}\n\nSee the ticket and reply: {settings.FRONTEND_URL.rstrip('/')}/support", )
+        except Exception:  # noqa: BLE001  (the reply is saved even if the e-mail fails)
+            pass
+        record("operator.ticket_replied", t, actor=request.user)
+        return Response({"status": t.status})

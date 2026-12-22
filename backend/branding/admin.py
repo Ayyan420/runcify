@@ -41,7 +41,9 @@ class BrandConfigAdmin(admin.ModelAdmin):
         ("Home page", {"fields": ["hero_title", "hero_subtitle", "comparison_names"], "description": "Leave blank to use the built-in text. Feature cards and questions are edited under Feature cards and FAQ items."}),
         ("Branding", {"fields": ["product_name", "logo", "logo_url", "favicon", "favicon_url", "primary_color", "support_email", "default_environment_domain"]}),
         ("SEO and link previews", {"fields": ["seo_title", "seo_description", "seo_keywords", "seo_og_image", "seo_twitter_handle"], "description": "Title up to 70 characters, description up to 160 is best. The share image (1200x630) is used for link previews. Sitemap, robots.txt and the page address are generated for you."}),
-        ("Footer", {"fields": ["footer_tagline", "copyright_name", "show_creator_credit"], "description": "Footer columns are edited under Footer links; social icons under Social links."}),
+        ("Team section", {"fields": ["team_kicker", "team_title", "team_intro"], "description": "The text above the team cards on the home page. The people themselves are under Team members. Blank uses the built-in text."}),
+        ("Contact section", {"fields": ["contact_kicker", "contact_title", "contact_intro", "contact_response_text", "contact_enterprise_title", "contact_enterprise_text"], "description": "The text of the contact block on the home page. The support email is under Branding; messages sent from the form are under Contact messages."}),
+        ("Footer", {"fields": ["footer_tagline", "copyright_name"], "description": "Footer columns are edited under Footer links; social icons under Social links."}),
         ("Login providers", {"fields": ["google_oauth_enabled", "google_oauth_client_id"]}),
         ("Legal", {"fields": ["terms_of_service", "privacy_policy"], "description": "Plain text, rendered as paragraphs on /terms and /privacy. Have counsel review before relying on this for a real launch."}),
     ]

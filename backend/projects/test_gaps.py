@@ -145,3 +145,49 @@ class EmailLogTests(TestCase):
             with self.assertRaises(RuntimeError):
                 send_platform_email("who@example.com", "Again", "b")
         self.assertEqual(EmailLog.objects.filter(outcome="failed").get().error, "smtp down")
+
+
+class StagingPrefixTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.p.name = "My Shop!"
+        self.p.save()
+        self.stg = Environment.objects.create(project=self.p, kind="staging", branch="staging")
+        Domain.objects.create(environment=self.stg, hostname="old-name.apps.example.com", kind="default_subdomain")
+
+    def test_clean_names_and_collisions(self):
+        from projects import addresses
+        self.assertEqual(addresses.clean("My Shop!"), "my-shop")
+        self.assertEqual(addresses.clean("feature/Login"), "feature-login")
+        self.assertEqual(addresses.clean("???"), "app")
+        Domain.objects.create(environment=self.env, hostname="my-shop.apps.example.com", kind="custom")
+        self.assertEqual(addresses.unique_hostname("my-shop", "apps.example.com"), "my-shop-2.apps.example.com")
+        self.assertEqual(addresses.unique_hostname("www", "apps.example.com"), "www-2.apps.example.com")  # never a name the platform needs
+
+    def test_set_word_changes_existing_staging_address(self):
+        url = f"/api/projects/{self.p.id}/staging-prefix/"
+        self.assertEqual(self.api.get(url).json()["effective"], "staging")
+        for bad in ("www", "-x", "UP per", "a" * 25):
+            self.assertEqual(self.api.post(url, {"prefix": bad}, format="json").status_code, 400, bad)
+        r = self.api.post(url, {"prefix": "UAT"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()["effective"], r.json()["changed"][0]["new"]), ("uat", "my-shop-uat.apps.example.com"))
+        self.assertEqual(Domain.objects.get(environment=self.stg, kind="default_subdomain").hostname, "my-shop-uat.apps.example.com")
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.staging_prefix, "uat")
+        # blank goes back to the default word
+        r = self.api.post(url, {"prefix": ""}, format="json")
+        self.assertEqual(r.json()["changed"][0]["new"], "my-shop-staging.apps.example.com")
+
+    def test_only_owner_or_admin_and_other_people_get_404(self):
+        url = f"/api/projects/{self.p.id}/staging-prefix/"
+        self.assertEqual(self.other.post(url, {"prefix": "uat"}, format="json").status_code, 404)
+        ProjectMember.objects.create(project=self.p, user=self.stranger, role="tester")
+        self.assertEqual(self.other.post(url, {"prefix": "uat"}, format="json").status_code, 403)
+
+    def test_new_projects_get_clean_addresses(self):
+        from projects import addresses
+        self.assertEqual(addresses.label_for(self.p, "production"), "my-shop")
+        self.assertEqual(addresses.label_for(self.p, "staging"), "my-shop-staging")
+        self.assertEqual(addresses.label_for(self.p, "staging", index=2), "my-shop-staging-2")
+        self.assertEqual(addresses.label_for(self.p, "development", "feature/Login"), "my-shop-feature-login")

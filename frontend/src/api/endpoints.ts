@@ -224,6 +224,8 @@ export const projects = {
     apiFetch<{ role: string }>(`/projects/${projectId}/members/${memberId}/`, { method: "PATCH", body: JSON.stringify({ custom_role_id }) }),
   versionInfo: (id: string) => apiFetch<{ stack: string; version: string; options: string[]; locked: string }>(`/projects/${id}/version/`),
   setVersion: (id: string, stack_version: string) => apiFetch<{ message: string }>(`/projects/${id}/version/`, { method: "PATCH", body: JSON.stringify({ stack_version }) }),
+  stagingPrefix: (id: string) => apiFetch<{ prefix: string; effective: string; example: string }>(`/projects/${id}/staging-prefix/`),
+  setStagingPrefix: (id: string, prefix: string) => apiFetch<{ prefix: string; effective: string; example: string; message: string }>(`/projects/${id}/staging-prefix/`, { method: "POST", body: JSON.stringify({ prefix }) }),
   setAddress: (id: string, environment_id: string, label: string) =>
     apiFetch<{ hostname: string; message: string }>(`/projects/${id}/address/`, { method: "POST", body: JSON.stringify({ environment_id, label }) }),
   githubStatus: (id: string) =>
@@ -579,4 +581,26 @@ export const operator = {
   billing: () => apiFetch<any>("/operator/billing/"),
   servers: () => apiFetch<{ results: any[] }>("/operator/servers/"),
   audit: (q = "") => apiFetch<{ results: any[] }>(`/operator/audit/?q=${encodeURIComponent(q)}`),
+  projectDetail: (id: string) => apiFetch<any>(`/operator/projects/${id}/`),
+  envAction: (projectId: string, envId: string, action: "start" | "stop" | "redeploy") =>
+    apiFetch<{ status: string }>(`/operator/projects/${projectId}/env/${envId}/${action}/`, { method: "POST" }),
+  extendTrial: (projectId: string, days: number) => apiFetch<any>(`/operator/projects/${projectId}/trial/`, { method: "POST", body: JSON.stringify({ days }) }),
+  impersonateProject: (projectId: string) => apiFetch<{ url: string }>(`/operator/projects/${projectId}/impersonate/`, { method: "POST" }),
+  userDetail: (id: string) => apiFetch<any>(`/operator/users/${id}/`),
+  impersonateUser: (id: string) => apiFetch<{ url: string }>(`/operator/users/${id}/impersonate/`, { method: "POST" }),
+  setUserActive: (id: string, active: boolean) => apiFetch<{ is_active: boolean }>(`/operator/users/${id}/active/`, { method: "POST", body: JSON.stringify({ active }) }),
+  payments: (status = "pending") => apiFetch<{ results: any[] }>(`/operator/payments/?status=${status}`),
+  paymentAction: (id: string, action: "approve" | "reject", note = "") => apiFetch<{ status: string }>(`/operator/payments/${id}/${action}/`, { method: "POST", body: JSON.stringify({ note }) }),
+  notify: (p: { audience: string; emails?: string; title: string; message: string; level: string; link: string; send_email: boolean }) =>
+    apiFetch<{ people: number; bells: number; emailed: number; email_failed: number }>("/operator/notify/", { method: "POST", body: JSON.stringify(p) }),
+  broadcasts: () => apiFetch<{ results: any[] }>("/operator/notify/"),
+  backupRequests: (status = "pending") => apiFetch<{ results: any[] }>(`/operator/backup-requests/?status=${status}`),
+  replyBackupRequest: (id: string, action: "grant" | "decline", reply = "") => apiFetch<{ status: string }>(`/operator/backup-requests/${id}/reply/`, { method: "POST", body: JSON.stringify({ action, reply }) }),
+  invoices: (q: { status?: string; q?: string; days?: number }) => apiFetch<{ results: any[]; paid_cents: number }>(`/operator/invoices/?status=${q.status ?? ""}&q=${encodeURIComponent(q.q ?? "")}&days=${q.days ?? 0}`),
+  createInvoice: (p: { customer: string; title: string; note?: string; due_date?: string; send: boolean; lines: { description: string; quantity: number; unit_price: string }[] }) =>
+    apiFetch<{ number: string; amount_cents: number; sent: boolean }>("/operator/invoices/", { method: "POST", body: JSON.stringify(p) }),
+  infrastructure: (range = "24h") => apiFetch<any>(`/operator/infrastructure/?range=${range}`),
+  tickets: (status = "open") => apiFetch<{ results: any[] }>(`/operator/tickets/?status=${status}`),
+  ticket: (id: string) => apiFetch<any>(`/operator/tickets/${id}/`),
+  replyTicket: (id: string, body: string, close: boolean) => apiFetch<{ status: string }>(`/operator/tickets/${id}/reply/`, { method: "POST", body: JSON.stringify({ body, close }) }),
 };

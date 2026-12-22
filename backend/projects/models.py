@@ -38,6 +38,7 @@ class Project(SoftDeleteModel):
         default=True,
         help_text="Untick to hide this project's backups from its whole team, the owner included. A person can then ask for access, and you answer in Backup access requests. Staff always see backups. New projects start open.",
     )
+    staging_prefix = models.CharField(max_length=20, blank=True, default="", help_text="The word in the free address of this project's staging environments: my-shop-<word>.apps.example.com. Blank means staging. Only the owner or an admin changes it (Settings).")
     EDITION_CHOICES = [("community", "Community"), ("enterprise", "Enterprise")]
     edition = models.CharField(max_length=12, choices=EDITION_CHOICES, default="community", help_text="Odoo only. Enterprise adds the Enterprise addons to the app when it is built.")
     enterprise_repo = models.CharField(max_length=200, blank=True, help_text="Odoo Enterprise only: the customer's OWN private repository with the Enterprise addons (owner/name). Used only when the platform allows it.")

@@ -98,3 +98,27 @@ class EmailLog(models.Model):
 
     def __str__(self):
         return f"{self.outcome}: {self.subject} -> {self.to_email}"
+
+
+class Broadcast(models.Model):
+    """A message staff sent to many people at once: kept as a log of what was sent, to whom, and by whom."""
+
+    AUDIENCES = [("all", "Every active customer"), ("owners", "Workspace owners only"), ("staff", "Platform staff only"), ("people", "Specific people")]
+    title = models.CharField(max_length=200)
+    body = models.TextField(blank=True)
+    level = models.CharField(max_length=10, default="info")
+    link = models.CharField(max_length=300, blank=True)
+    audience = models.CharField(max_length=10, choices=AUDIENCES, default="all")
+    send_email = models.BooleanField(default=False)
+    people = models.PositiveIntegerField(default=0, help_text="How many people it was meant for.")
+    bells = models.PositiveIntegerField(default=0, help_text="How many projects got a bell notification.")
+    emailed = models.PositiveIntegerField(default=0)
+    email_failed = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey("accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.title} ({self.audience})"

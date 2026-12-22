@@ -40,10 +40,18 @@ class BrandConfig(TimestampedModel):
     seo_description = models.CharField(max_length=200, blank=True)
     seo_keywords = models.CharField(max_length=255, blank=True)
     seo_og_image = models.ImageField(upload_to="branding/og/", blank=True)
+    team_kicker = models.CharField(max_length=60, blank=True, help_text="Small label above the team section title. Blank uses the built-in text.")
+    team_title = models.CharField(max_length=120, blank=True, help_text="Title of the team section on the home page. Blank uses the built-in text.")
+    team_intro = models.TextField(max_length=400, blank=True, help_text="Text under the team title. Blank uses the built-in text.")
+    contact_kicker = models.CharField(max_length=60, blank=True, help_text="Small label above the contact section title.")
+    contact_title = models.CharField(max_length=120, blank=True, help_text="Title of the contact section on the home page.")
+    contact_intro = models.TextField(max_length=400, blank=True, help_text="Text under the contact title.")
+    contact_response_text = models.CharField(max_length=200, blank=True, help_text="What you promise about response time, for example 'We reply within one working day'.")
+    contact_enterprise_title = models.CharField(max_length=80, blank=True, help_text="Title of the third contact line (for example Enterprise and dedicated hardware).")
+    contact_enterprise_text = models.CharField(max_length=240, blank=True, help_text="Text of the third contact line.")
     seo_twitter_handle = models.CharField(max_length=30, blank=True, help_text="Your X/Twitter handle without the @, used for link previews. Optional.")
     footer_tagline = models.TextField(max_length=300, blank=True, help_text="Short text under the logo in the page footer. Blank uses the built-in text.")
     copyright_name = models.CharField(max_length=100, blank=True, help_text="Name shown after the copyright sign in the footer. Blank uses the product name.")
-    show_creator_credit = models.BooleanField(default=True, help_text="Show a small 'open-source platform by ...' line in the footer. The creator's details are also in the page's search-engine data. Switch off if you prefer not to show it.")
 
     # Real, operator-editable legal content (Markdown-ish plain text,
     # rendered as paragraphs by the frontend) -- these used to be a

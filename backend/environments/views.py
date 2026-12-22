@@ -1370,8 +1370,9 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
         from branding.domains import default_environment_domain
 
         brand_domain = default_environment_domain()
-        slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
-        Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
+        from projects import addresses
+
+        Domain.objects.create(environment=env, hostname=addresses.unique_hostname(addresses.label_for(project, env.kind, branch), brand_domain))
 
         record(
             "environment.created",
@@ -1505,8 +1506,9 @@ class ProjectStagingEnvironmentCreateView(APIView):
         from branding.domains import default_environment_domain
 
         brand_domain = default_environment_domain()
-        slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
-        Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
+        from projects import addresses
+
+        Domain.objects.create(environment=env, hostname=addresses.unique_hostname(addresses.label_for(project, env.kind, branch), brand_domain))
 
         # New staging always gets production's latest data -- never starts
         # empty, unlike a development environment.

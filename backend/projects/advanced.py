@@ -172,3 +172,51 @@ class CustomRoleDetailView(APIView):
         role = self._role(request, role_id)
         role.delete()  # members keep their built-in role
         return Response(status=204)
+
+
+class ProjectStagingPrefixView(APIView):
+    """GET the word and an example address; POST {prefix} to change it (owner or admin). Blank means "staging".
+    Staging environments that exist get their new free address at once; the old address stops working."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _example(self, project, word):
+        from branding.domains import default_environment_domain
+
+        from projects import addresses
+
+        old = project.staging_prefix
+        project.staging_prefix = word
+        try:
+            return f"{addresses.label_for(project, 'staging')}.{default_environment_domain()}"
+        finally:
+            project.staging_prefix = old
+
+    def get(self, request, project_id):
+        from projects import addresses
+
+        project = _project(request, project_id)
+        return Response({"prefix": project.staging_prefix, "effective": addresses.prefix_of(project), "example": self._example(project, project.staging_prefix)})
+
+    def post(self, request, project_id):
+        from django.core.exceptions import ValidationError
+
+        from projects import addresses
+
+        project = _project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return _err("forbidden", "Only project owners/admins can change this.", 403)
+        word = str(request.data.get("prefix", "")).strip().lower()
+        try:
+            addresses.validate_staging_prefix(word)
+        except ValidationError as exc:
+            return _err("bad_prefix", " ".join(exc.messages))
+        project.staging_prefix = word
+        project.save(update_fields=["staging_prefix"])
+        changed = addresses.apply_staging_prefix(project)
+        record("project.staging_prefix_changed", project, actor=request.user, prefix=word or "staging")
+        return Response({
+            "prefix": word, "effective": word or "staging", "example": self._example(project, word),
+            "changed": [{"branch": b, "old": o, "new": n} for b, o, n in changed],
+            "message": (f'Staging addresses now use "{word or "staging"}". ' + ("Redeploy staging to serve the new address; the old one stops working." if changed else "No staging environment needed a new address yet.")),
+        })
