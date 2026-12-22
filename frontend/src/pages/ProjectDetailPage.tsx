@@ -75,6 +75,7 @@ import { DangerZone } from "../components/DangerZone";
 import { BuildLogPanel } from "../components/BuildLogPanel";
 import { CloneDialog } from "../components/CloneDialog";
 import { useToast } from "../context/ToastContext";
+import { Guide, Note } from "../components/Guide";
 
 type Tab = "overview" | "monitor" | "deployments" | "logs" | "shell" | "backups" | "domains" | "settings" | "team";
 
@@ -147,7 +148,15 @@ function OverviewTab({
           )}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          {env.kind === "staging" && (
+          <p className="muted" style={{ marginBottom: 16 }}>
+        {env.kind === "production"
+          ? "This is your live site. It is deployed when you push to its branch or press Redeploy, with a safety backup first. Only owners and admins can change it, and it never goes to sleep."
+          : env.kind === "development"
+            ? "A development environment starts empty: no production data is copied in. It is for trying a branch on its own, and it goes to sleep when nobody uses it. Wake it with one click."
+            : null}
+      </p>
+
+      {env.kind === "staging" && (
             <button
               className="btn btn-secondary"
               onClick={() => {
@@ -303,7 +312,14 @@ function MonitorTab({ environmentId, status }: { environmentId: string; status: 
   }, [load]);
 
   if (error) {
-    return <EmptyState icon={Activity} title="Metrics unavailable" description={error} />;
+    return (
+      <div>
+        <Note title="What you are looking at">
+          Live CPU, memory, disk and network of the running app, plus its uptime history. A site with a domain is checked every 5 minutes, and you are told in the notification bell when it goes down and when it recovers.
+        </Note>
+        <EmptyState icon={Activity} title="Metrics unavailable" description={error} />
+      </div>
+    );
   }
 
   if (!metrics) return <Skeleton height={200} />;
@@ -329,6 +345,9 @@ function MonitorTab({ environmentId, status }: { environmentId: string; status: 
 
   return (
     <div>
+      <Note title="What you are looking at">
+        Live CPU, memory, disk and network of the running app, refreshed every few seconds, plus its uptime history. A site with a domain is checked every 5 minutes; you are told in the notification bell when it goes down and again when it recovers. Set your own thresholds under <em>Alerts</em> below.
+      </Note>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
         <DateRangeSelector value={range} onChange={setRange} />
         <AsyncButton className="btn btn-secondary btn-sm" onClick={load}>
@@ -496,6 +515,9 @@ function DeploymentsTab({ environmentId }: { environmentId: string }) {
 
   return (
     <>
+      <Note title="How a deploy works">
+        Every push to this environment's branch builds a new version in its own container. The new version must pass its health check before traffic moves to it, and if the build or the check fails the version that was running keeps running. You can also deploy by hand with <em>Redeploy</em> on the Overview. Open a row to read its build log.
+      </Note>
     <BuildLogPanel environmentId={environmentId} />
     <div className="card">
       <table>
@@ -603,6 +625,9 @@ function LogsTab({ environmentId }: { environmentId: string }) {
 
   return (
     <div>
+      <Note title="Reading the logs">
+        Build and app output, oldest at the top. Pick how far back to look, switch on <em>Live</em> to follow new lines, or show warnings and errors only. Scroll up to read history and the view stays where you left it. Secrets and passwords are blanked out of logs automatically.
+      </Note>
       {logErrorNote}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -726,6 +751,9 @@ function ShellTab({ environmentId }: { environmentId: string }) {
 
   return (
     <div>
+      <Note title="About this shell">
+        A restricted shell inside your running app, as a normal user (not root). Everything is recorded in the audit log. Files you create outside the persistent <code>/data</code> folder are lost on the next deploy, so keep anything that must stay in <code>/data</code>. Production needs an owner or admin; developers can use staging and development.
+      </Note>
       <div className="card" style={{ padding: 0, marginBottom: 16, overflow: "hidden" }}>
         <div className="terminal-tab-strip">
           {terminalTabs.map((id) => (
@@ -1025,6 +1053,18 @@ function BackupsTab({
 
   return (
     <div>
+      <Guide title="How backups work" summary="what is in one, when they run, how to restore" defaultOpen={false}>
+        <ul>
+          <li><strong>What a backup contains:</strong> the database and your data files (for Odoo, the filestore too). Backups are encrypted and checked for corruption before any restore.</li>
+          <li><strong>When they run:</strong> production is backed up automatically on the schedule of your plan, and the oldest are removed by the plan's retention rules. You can also press <em>Create backup</em> at any time, for example before a risky change.</li>
+          <li><strong>Where they are kept:</strong> in the storage your platform operator set up, not on the app's own server, so a lost server does not lose its backups.</li>
+          <li><strong>Restore to staging:</strong> safe and always allowed. It copies the data into staging and switches off emails and scheduled jobs there. A fresh safety backup of the target is taken first.</li>
+          <li><strong>Restore to production:</strong> replaces live data, so it needs a code emailed to the workspace owner and a typed confirmation. A safety backup of production is taken first.</li>
+          <li><strong>Import your own database:</strong> upload a <code>.sql</code>, a <code>.gz</code> or an Odoo backup <code>.zip</code>. It is inspected first and you see what it holds before anything is replaced.</li>
+          <li><strong>Odoo editions:</strong> data from an Enterprise database can only go into an Enterprise project, and Community data into a Community project.</li>
+          <li><strong>Download</strong> a backup to keep your own copy. Treat the file like a password: it holds all your data.</li>
+        </ul>
+      </Guide>
       {accessLevel === "all" && (
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 12 }}>
         <button className="btn btn-secondary btn-sm" onClick={onCreate} disabled={creating}>
@@ -1569,6 +1609,32 @@ function DomainsTab({ environmentId, onChanged }: { environmentId: string; onCha
 
   return (
     <div>
+      <Guide title="How to connect your own domain" summary="4 steps, about 5 minutes" defaultOpen={(domains?.filter((d) => d.kind === "custom").length ?? 0) === 0}>
+        <ol>
+          <li><strong>Add the domain</strong> in the box below, for example <code>app.yourcompany.com</code>.</li>
+          <li><strong>Open your DNS settings</strong> where you bought the domain (Cloudflare, GoDaddy, Namecheap, Route 53, your hosting panel). Look for <em>DNS</em>, <em>DNS records</em> or <em>Manage DNS</em>, then <em>Add record</em>.</li>
+          <li><strong>Create one record</strong>:
+            <table>
+              <thead><tr><th>Your name</th><th>Type</th><th>Value</th></tr></thead>
+              <tbody>
+                <tr><td>A subdomain such as <code>app.yourcompany.com</code></td><td>CNAME</td><td><code>{domains?.find((d) => d.kind === "default_subdomain")?.hostname ?? "your free address, shown above"}</code></td></tr>
+                <tr><td>A root domain such as <code>yourcompany.com</code></td><td>A</td><td>The server address. Ask the platform operator for it, or use a subdomain (for example <code>www</code>) and redirect the root to it.</td></tr>
+              </tbody>
+            </table>
+            A root domain cannot use a CNAME, which is why it needs an A record.
+          </li>
+          <li><strong>Wait for DNS</strong>. Changes take a few minutes, sometimes a few hours. The HTTPS certificate is requested automatically and renews by itself, so you do not upload anything. The padlock status in the table turns to <em>active</em> when it is ready.</li>
+        </ol>
+        <h4>If it stays on "pending"</h4>
+        <ul>
+          <li>On <strong>Cloudflare</strong>, set the record to <strong>DNS only</strong> (grey cloud), not Proxied, until the certificate is issued.</li>
+          <li>A name can have only <strong>one</strong> CNAME, and it cannot sit next to an A or AAAA record for the same name. Delete the old record first.</li>
+          <li>Check what the world sees: <code>dig +short app.yourcompany.com</code> (or any online DNS lookup). It must show the value from the table above.</li>
+          <li>A <strong>CAA</strong> record on your domain can block the free certificate. Allow <code>letsencrypt.org</code> or remove it.</li>
+          <li>The server's ports 80 and 443 must be reachable from the internet. They are used to issue the certificate.</li>
+        </ul>
+        <p className="faint">You can also upload your own certificate for a domain, from the row's menu, if your company requires it.</p>
+      </Guide>
       <form onSubmit={onAdd} className="card card-pad" style={{ marginBottom: 14, display: "flex", gap: 10, alignItems: "flex-end" }}>
         <div className="form-field" style={{ flex: 1, marginBottom: 0 }}>
           <label>Add a custom domain</label>
@@ -1793,6 +1859,12 @@ function EnvironmentSettingsTab({ env }: { env: Environment }) {
 
   return (
     <div>
+      <Note title="Environment variables and secrets">
+        They are passed to your app as environment variables and apply from the <strong>next deploy</strong>. Secret values are write-only: once saved they cannot be read back, only replaced. Names that front-end frameworks put into the built files (for example <code>NEXT_PUBLIC_</code> or <code>VITE_</code>) are readable by anyone who opens the site, so never put a secret under such a name.
+      </Note>
+      <Note tone="warn" title="Staging is not a sandbox for real keys">
+        Outgoing email is blocked on staging, but a payment or webhook key could still reach the real service. Use test keys on staging and development.
+      </Note>
       {bulkMode ? (
         <form onSubmit={onBulkSave} className="card card-pad">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
@@ -1948,6 +2020,10 @@ function ProjectRuntimeSettings({ project }: { project: Project }) {
   if (!config) return <Skeleton height={220} />;
 
   return (
+    <>
+      <Note title="Runtime settings">
+        How your app is built and started. A change applies from the <strong>next deploy</strong>. The root directory is for monorepos (the folder your app lives in). The health check path is asked after every deploy: if it does not answer with a success code, the new version is not switched on. Worker and scheduler commands start extra processes next to the app, for example Celery.
+      </Note>
     <form onSubmit={onSave} className="card card-pad" style={{ marginBottom: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", marginBottom: 14 }}>
         <div>
@@ -2046,6 +2122,7 @@ function ProjectRuntimeSettings({ project }: { project: Project }) {
         </>
       )}
     </form>
+    </>
   );
 }
 
@@ -2206,6 +2283,9 @@ function TeamTab({ projectId }: { projectId: string }) {
 
   return (
     <div>
+      <Note title="Who can do what">
+        An invited person only sees this project, and only what their role allows (see the role cards below). Add a GitHub username to also give them access to the repository: write access for owners, admins and developers, read access otherwise. Removing someone here takes them off the repository too. Build your own named roles, for example a contractor with no production access.
+      </Note>
       <form onSubmit={onInvite} className="card card-pad invite-card">
         <div>
           <h2>Invite project user</h2>
@@ -2965,11 +3045,15 @@ export function ProjectDetailPage() {
               </div>
               {staging.map(renderEnvItem)}
               {addingStaging && (
-                <div className="dev-pop add-pop" role="dialog" aria-label="Add a staging environment">
-                  <div style={{ padding: 12 }}>
-                    <AddStagingEnvironmentForm onAdd={onAddStaging} onCancel={() => setAddingStaging(false)} />
+                <>
+                  <div className="pop-scrim" onMouseDown={() => setAddingStaging(false)} aria-hidden="true" />
+                  <div className="dev-pop add-pop" role="dialog" aria-label="Add a staging environment">
+                    <div className="pop-title"><strong>Add a staging environment</strong><span>A copy of production data with emails and scheduled jobs switched off.</span></div>
+                    <div style={{ padding: 12 }}>
+                      <AddStagingEnvironmentForm onAdd={onAddStaging} onCancel={() => setAddingStaging(false)} />
+                    </div>
                   </div>
-                </div>
+                </>
               )}
               {staging.length === 0 && !addingStaging && (
                 <div className="env-tree-item-sub" style={{ padding: "6px 8px 10px" }}>
@@ -3002,6 +3086,8 @@ export function ProjectDetailPage() {
                   <ChevronDown size={14} />
                 </button>
                 {devOpen && (
+                  <>
+                  <div className="pop-scrim" onMouseDown={() => setDevOpen(false)} aria-hidden="true" />
                   <div className="dev-pop" role="dialog" aria-label="Development branches">
                     <div className="dev-pop-head">
                       <input className="input" autoFocus placeholder={`Search ${development.length} branch${development.length === 1 ? "" : "es"}…`} aria-label="Search development branches" value={devQuery} onChange={(e) => setDevQuery(e.target.value)} />
@@ -3022,6 +3108,7 @@ export function ProjectDetailPage() {
                       <div className="env-tree-item-sub" style={{ padding: "10px 12px" }}>No branch matches "{devQuery}".</div>
                     )}
                   </div>
+                  </>
                 )}
               </div>
             </div>

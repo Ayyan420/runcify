@@ -1,4 +1,4 @@
-import { BookOpen, LayoutGrid, LifeBuoy, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, X } from "lucide-react";
+import { BookOpen, CreditCard, LayoutGrid, Receipt, ShieldCheck, LifeBuoy, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth, projects as projectsApi } from "../api/endpoints";
@@ -48,6 +48,7 @@ export function Layout({ children }: { children: ReactNode }) {
     PUBLIC_ROUTE_PREFIXES.some((prefix) => location.pathname.startsWith(prefix)) ||
     (location.pathname === "/help" && !authed);
   const [email, setEmail] = useState<string | null>(null);
+  const [isStaff, setIsStaff] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
   // Below 860px .app-sidebar becomes a slide-in drawer instead of the
@@ -72,7 +73,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;
-    auth.me().then((me) => setEmail(me.email)).catch(() => {});
+    auth.me().then((me) => { setEmail(me.email); setIsStaff(!!me.is_staff); }).catch(() => {});
     projectsApi.list().then((res) => setProjects(res.results)).catch(() => {});
   }, [authed, isPublicRoute]);
 
@@ -155,6 +156,20 @@ export function Layout({ children }: { children: ReactNode }) {
             <BookOpen size={16} />
             <span className="lbl">Help</span>
           </Link>
+          <Link to="/billing" className={`app-nav-link ${location.pathname === "/billing" ? "active" : ""}`} title="Billing">
+            <CreditCard size={16} />
+            <span className="lbl">Billing</span>
+          </Link>
+          <Link to="/invoices" className={`app-nav-link ${location.pathname === "/invoices" ? "active" : ""}`} title="Invoices">
+            <Receipt size={16} />
+            <span className="lbl">Invoices</span>
+          </Link>
+          {isStaff && (
+            <Link to="/operator" className={`app-nav-link ${location.pathname === "/operator" ? "active" : ""}`} title="Admin">
+              <ShieldCheck size={16} />
+              <span className="lbl">Admin</span>
+            </Link>
+          )}
           <Link
             to="/settings"
             className={`app-nav-link ${location.pathname === "/settings" ? "active" : ""}`}

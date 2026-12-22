@@ -210,6 +210,7 @@ class MeView(APIView):
                 "email": user.email,
                 "email_verified": user.email_verified,
                 "workspace_name": workspace.name if workspace else None,
+                "is_staff": user.is_staff,
             }
         )
 

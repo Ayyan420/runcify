@@ -626,3 +626,58 @@ button.meta-tile { cursor: pointer; }
 .public-footer .footer-brand { font-family: inherit; }
 .public-footer .footer-brand p { color: #cfc6b5; line-height: 1.6; }
 .public-footer .footer-brand p strong { color: #fff; }
+
+/* Popovers sit on a dimmed backdrop with a strong shadow, so they read as a layer above the page */
+.pop-scrim { position: fixed; inset: 0; z-index: 70; background: rgba(23, 20, 15, 0.42); backdrop-filter: blur(2px); animation: pop 0.15s ease both; }
+.dev-pop { z-index: 80; box-shadow: 0 28px 70px rgba(23, 20, 15, 0.5), 6px 6px 0 var(--brand); }
+.pop-title { display: grid; gap: 2px; padding: 14px 14px 12px; border-bottom: 1.5px solid var(--ink); background: var(--surface-sunken); border-radius: 4px 4px 0 0; }
+.pop-title span { font-size: 0.8rem; color: var(--text-muted); }
+.dev-pop.add-pop .dev-env-form, .dev-pop.add-pop form { padding: 0; }
+.dev-pop.add-pop .dev-env-form-actions { display: flex; gap: 8px; }
+
+/* Status dots: a clean dot, no clipped ring */
+.env-bar .env-status-dot, .dev-pop .env-status-dot { height: 9px; width: 9px; box-shadow: none; border: 1.5px solid var(--paper); }
+.env-bar .env-tree-item-main > span { overflow: visible !important; }
+.env-bar .env-tree-item.selected .env-status-dot.running { background: #4ade80; border-color: transparent; }
+
+/* Guides and notes: plain-words help placed right where it is needed */
+.guide { margin: 0 0 16px; background: var(--surface); border: 1.5px solid var(--ink); border-radius: 6px; box-shadow: 3px 3px 0 var(--ink); }
+.guide > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.guide > summary::-webkit-details-marker { display: none; }
+.guide > summary svg:first-child { color: var(--brand); flex: 0 0 auto; }
+.guide-sum { color: var(--text-muted); font-size: 0.84rem; margin-left: 2px; }
+.guide-chev { margin-left: auto; transition: transform 0.2s ease; }
+.guide[open] .guide-chev { transform: rotate(180deg); }
+.guide[open] > summary { border-bottom: 1.5px solid var(--ink); background: var(--surface-sunken); border-radius: 4px 4px 0 0; }
+.guide-body { padding: 14px 16px 16px; line-height: 1.6; font-size: 0.92rem; }
+.guide-body ol, .guide-body ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 8px; }
+.guide-body h4 { margin: 16px 0 4px; font-size: 0.95rem; }
+.guide-body code, .note code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.86em; padding: 1px 6px; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: 3px; overflow-wrap: anywhere; }
+.guide-body table { border-collapse: collapse; margin: 8px 0; width: 100%; }
+.guide-body th, .guide-body td { text-align: left; padding: 7px 10px; border: 1px solid var(--border); font-size: 0.86rem; }
+.note { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 16px; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 4px; background: var(--brand-light); font-size: 0.9rem; line-height: 1.55; }
+.note > svg { flex: 0 0 auto; margin-top: 2px; color: var(--brand-dark); }
+.note strong { display: block; margin-bottom: 2px; }
+.note-warn { background: var(--warning-bg); }
+.note-warn > svg { color: var(--warning); }
+
+/* Staff console */
+.ops-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; margin-top: 18px; }
+.ops-kpi { padding: 16px; display: grid; gap: 4px; }
+.ops-kpi.warn { border-color: var(--danger); box-shadow: 3px 3px 0 var(--danger); }
+.ops-kpi-value { font-family: var(--serif); font-size: 2rem; font-weight: 700; line-height: 1.1; }
+.health-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 12px; }
+.health-list li { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1.5px solid var(--ink); border-radius: 4px; }
+.health-list li.sev-fix { background: var(--danger-bg); }
+.health-list li.sev-note { background: var(--warning-bg); }
+.health-list li > svg { flex: 0 0 auto; margin-top: 2px; }
+.health-list a { display: inline-flex; gap: 4px; align-items: center; margin-top: 4px; font-weight: 700; }
+.health-ok { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; font-size: 0.88rem; }
+.health-ok svg { color: var(--success); vertical-align: -2px; }
+.meter { position: relative; width: 120px; height: 18px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--surface-sunken); overflow: hidden; }
+.meter > div { height: 100%; background: var(--success); }
+.meter > div.hot { background: var(--danger); }
+.meter > span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 0.7rem; font-weight: 800; }
+
+.bill-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.bill-when { min-width: 150px; }

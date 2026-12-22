@@ -106,7 +106,7 @@ export const auth = {
     ),
 
   me: () =>
-    apiFetch<{ id: string; email: string; email_verified: boolean; workspace_name: string | null }>(
+    apiFetch<{ id: string; email: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
       "/auth/me/"
     ),
 
@@ -568,4 +568,15 @@ export const notifications = {
 
   setPreference: (kind: string, email: boolean) =>
     apiFetch<{ kind: string; label: string; email: boolean }[]>("/notifications/preferences/", { method: "PUT", body: JSON.stringify({ kind, email }) }),
+};
+
+
+export interface OpsCheck { severity: "fix" | "note" | "ok"; title: string; detail: string; fix: string; url: string }
+export const operator = {
+  overview: () => apiFetch<{ numbers: Record<string, any>; health: OpsCheck[]; needs_attention: number }>("/operator/overview/"),
+  users: (q = "") => apiFetch<{ results: any[] }>(`/operator/users/?q=${encodeURIComponent(q)}`),
+  projects: (status = "", q = "") => apiFetch<{ results: any[] }>(`/operator/projects/?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}`),
+  billing: () => apiFetch<any>("/operator/billing/"),
+  servers: () => apiFetch<{ results: any[] }>("/operator/servers/"),
+  audit: (q = "") => apiFetch<{ results: any[] }>(`/operator/audit/?q=${encodeURIComponent(q)}`),
 };

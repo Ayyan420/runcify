@@ -50,6 +50,8 @@ export function CommandPalette() {
       ? [
           { id: "p", label: "Projects", hint: "Page", icon: <LayoutGrid size={16} />, run: go("/dashboard") },
           { id: "n", label: "Deploy a new project", hint: "Action", icon: <Plus size={16} />, run: go("/projects/new") },
+          { id: "b", label: "Billing", hint: "Page", icon: <Settings size={16} />, run: go("/billing") },
+          { id: "inv", label: "Invoices and receipts", hint: "Page", icon: <Settings size={16} />, run: go("/invoices") },
           { id: "i", label: "Inbox, all notifications", hint: "Page", icon: <Bell size={16} />, run: go("/inbox") },
           { id: "s", label: "Support tickets", hint: "Page", icon: <LifeBuoy size={16} />, run: go("/support") },
           { id: "h", label: "Help and guides", hint: "Page", icon: <BookOpen size={16} />, run: go("/help") },

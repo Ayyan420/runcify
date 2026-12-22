@@ -1,0 +1,27 @@
+{% extends "admin/base_site.html" %}
+{% load i18n unfold %}
+
+{% block title %}Find a setting | {{ site_title }}{% endblock %}
+{% block breadcrumbs %}{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-6 max-w-3xl">
+  <form method="get" class="flex gap-2">
+    <input type="search" name="q" value="{{ q }}" autofocus placeholder="Type what you are looking for, e.g. logo, backup storage, trial days, team photo" class="border border-base-300 rounded-default px-3 py-2 flex-1 dark:bg-base-900 dark:border-base-700" aria-label="Find a setting">
+    <button type="submit" class="bg-primary-600 text-white font-semibold px-4 py-2 rounded-default">Find</button>
+  </form>
+  {% if q %}
+    {% if results %}
+      <ul class="divide-y divide-base-200 dark:divide-base-800 border border-base-200 dark:border-base-800 rounded-default">
+        {% for r in results %}
+        <li><a href="{{ r.url }}" class="flex flex-col px-4 py-3 hover:bg-base-50 dark:hover:bg-base-800"><strong>{{ r.title }}</strong><span class="text-sm text-font-subtle-light dark:text-font-subtle-dark">{{ r.what }}</span></a></li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-font-subtle-light dark:text-font-subtle-dark">Nothing matches "{{ q }}". Try one word, or press Ctrl+K to search every model and record.</p>
+    {% endif %}
+  {% else %}
+    <p class="text-font-subtle-light dark:text-font-subtle-dark">Search by what you want to change, not by where it lives. Press Ctrl+K to search every model and record.</p>
+  {% endif %}
+</div>
+{% endblock %}

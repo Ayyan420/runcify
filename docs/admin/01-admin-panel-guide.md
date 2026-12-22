@@ -4,6 +4,19 @@ The admin panel is the Django admin with the Unfold theme, at `/admin/`. It is w
 
 The first page is a dashboard with live numbers (active projects, revenue, server capacity, subscriptions needing attention) and a "Finish setting up" checklist that disappears once everything is ticked.
 
+## Two places for staff
+
+- **The Admin area in the web app** (sidebar, "Admin", shown to staff only): a read-only overview for everyday checking. Overview (users, projects, running apps, monthly recurring revenue, servers, payment failures, receipts to approve, deletions, and the system health panel), Users, Projects (filter by paid, trial, payment failed, stopped), Billing, Servers (promised against installed), Audit log, and a link to System setup.
+- **The admin panel** (this guide): where everything is changed.
+
+## Find a setting
+
+The admin home has a "Find a setting" box. Type what you want to change in plain words (for example `logo`, `backup storage`, `trial days`, `team photo`, `bank details`) and it opens the right page. Ctrl/Cmd+K searches every model and record instead. To make your own settings findable, add a line to `backend/core/setup_guide.py`.
+
+## System health
+
+The admin home and the web app's Admin area show a "System health" list: debug mode, signing and encryption keys, outgoing email, brand and legal text, the free-address domain, plans, regions, servers, payment methods, backup storage, the GitHub App, the deploy engine, and scheduled jobs. Each problem says what is wrong and how to fix it. "Show the passing checks" lists what is fine.
+
 ## Sidebar, section by section
 
 ### Accounts and access
@@ -60,6 +73,7 @@ The first page is a dashboard with live numbers (active projects, revenue, serve
 - **Audit events** — who did what, when and from where (deploys, restores, deletions, role changes).
 - **E-mail log** — every e-mail the platform sent or tried to send, with the outcome (bodies are not stored).
 - **Job heartbeats** — when each scheduled job last ran. "Late" means the scheduler (celery beat) or the worker stopped.
+- **Uptime checks, metric samples, request and route stats, known devices** — read-only records the platform writes (probes of customer sites, recorded resource use, traffic, and the browsers people signed in from). Look and search, never edit.
 
 ## Staff sign-in codes
 

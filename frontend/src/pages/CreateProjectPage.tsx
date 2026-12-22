@@ -6,6 +6,7 @@
 // rather than pretending. The UI reflects that state rather than hiding
 // it, with a manual fallback so the rest of the pipeline (plan
 // validation, environment provisioning, first deploy) stays testable.
+import { Note } from "../components/Guide";
 import { Check, ChevronDown, Cloud, Database, GitBranch, Plus, Server } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
@@ -686,6 +687,9 @@ export function CreateProjectPage() {
 
           <div className="form-field">
             <label>Database</label>
+            <span className="hint" style={{ display: "block", marginBottom: 8 }}>
+              Each database runs in its own container with its own storage and its own backups, next to your app. The connection details reach your app as environment variables. Pick "No database" for a front-end only site, or if you bring your own database.
+            </span>
             <div className="option-grid database-option-grid">
               {databaseOptions.map((db) => {
                 const selected = database === db.key;
@@ -917,6 +921,7 @@ export function CreateProjectPage() {
             <div className="form-field" style={{ flex: 1 }}>
               <label>Production branch</label>
               <input className="input" required value={defaultBranch} onChange={(e) => setDefaultBranch(e.target.value)} />
+              <span className="hint">Pushing to this branch deploys your live site.</span>
             </div>
             <div className="form-field" style={{ flex: 1 }}>
               <label>Staging environments</label>
@@ -929,7 +934,7 @@ export function CreateProjectPage() {
               </select>
               {selectedPlan && (
                 <span className="hint">
-                  {includedStagingCount} included. Extra staging: {formatPrice(selectedPlan.extra_staging_monthly_cents, currency)}/mo each.
+                  {includedStagingCount} included. Extra staging: {formatPrice(selectedPlan.extra_staging_monthly_cents, currency)}/mo each. A staging is a private copy of your site on its own branch, with a copy of production data and emails switched off, for trying changes safely.
                 </span>
               )}
             </div>
@@ -937,6 +942,7 @@ export function CreateProjectPage() {
 
           <div className="form-field">
             <label>Region / provider</label>
+            <span className="hint" style={{ display: "block", marginBottom: 8 }}>Where your app runs. Pick the one closest to your users.</span>
             {regions.length > 0 ? (
               <div className="region-grid">
                 {regions.map((r) => (
@@ -999,6 +1005,10 @@ export function CreateProjectPage() {
               ))}
             </div>
           </div>
+
+          <Note title="How the plan works">
+            The plan sets production CPU, RAM and storage, how many staging copies are included, and how often backups run. You can change it at any time and add RAM, storage or staging later. Prices are per project. Plans that offer a free trial give you everything during it, and you only pay if you keep the project after it ends.
+          </Note>
 
           {plans.length === 0 && <p className="muted">No plans available for this stack yet.</p>}
 

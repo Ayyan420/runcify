@@ -138,6 +138,17 @@ def dashboard_callback(request, context):
     ]
     needs_action = [{"count": c, "label": label, "url": url} for c, label, url in candidates if c]
 
+    from core import health, operator
+
+    checks = health.checks()
+    context.update(
+        {
+            "health": checks,
+            "health_fix": sum(1 for c in checks if c["severity"] == "fix"),
+            "ops": operator.overview(),
+            "ops_mrr": _money(operator.mrr_cents(), currency_code),
+        }
+    )
     checklist = setup_checklist()
     context.update(
         {

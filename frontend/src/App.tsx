@@ -18,6 +18,9 @@ const CreateProjectPage = lazy(() => import("./pages/CreateProjectPage").then((m
 const ProjectDetailPage = lazy(() => import("./pages/ProjectDetailPage").then((m) => ({ default: m.ProjectDetailPage })));
 const SettingsPage = lazy(() => import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const GithubLoginCallbackPage = lazy(() => import("./pages/GithubLoginCallbackPage").then((m) => ({ default: m.GithubLoginCallbackPage })));
+const OperatorPage = lazy(() => import("./pages/OperatorPage").then((m) => ({ default: m.OperatorPage })));
+const BillingPage = lazy(() => import("./pages/BillingPage").then((m) => ({ default: m.BillingPage })));
+const InvoicesPage = lazy(() => import("./pages/InvoicesPage").then((m) => ({ default: m.InvoicesPage })));
 const InboxPage = lazy(() => import("./pages/InboxPage").then((m) => ({ default: m.InboxPage })));
 const SupportPage = lazy(() => import("./pages/SupportPage").then((m) => ({ default: m.SupportPage })));
 const HelpPage = lazy(() => import("./pages/HelpPage").then((m) => ({ default: m.HelpPage })));
@@ -87,6 +90,16 @@ export default function App() {
                     </RequireAuth>
                   }
                 />
+                <Route
+                  path="/operator"
+                  element={
+                    <RequireAuth>
+                      <OperatorPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route path="/billing" element={<RequireAuth><BillingPage /></RequireAuth>} />
+                <Route path="/invoices" element={<RequireAuth><InvoicesPage /></RequireAuth>} />
                 <Route
                   path="/inbox"
                   element={
