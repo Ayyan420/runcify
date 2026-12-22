@@ -5,40 +5,54 @@
 {% block title %}Verify it's you | {{ site_title }}{% endblock %}
 
 {% block content %}
-    {% include "unfold/helpers/unauthenticated_title.html" with title="Verify it's you" subtitle="One more step for" %}
+<style>
+  .mfa-wrap { max-width: 420px; margin: 0 auto; font-family: inherit; }
+  .mfa-wrap h1 { font-family: "Fraunces", "Iowan Old Style", Georgia, serif; font-size: 1.9rem; letter-spacing: -0.02em; margin: 0 0 4px; color: #17140f; }
+  .mfa-eyebrow { font-size: 0.74rem; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 800; color: #b53510; }
+  .mfa-note { margin: 18px 0; padding: 12px 14px; border: 1.5px solid #17140f; border-radius: 4px; background: #fffdf8; font-size: 0.92rem; line-height: 1.5; color: #17140f; }
+  .mfa-note.ok { background: #dff1e8; }
+  .mfa-note.warn { background: #fbecc9; }
+  .mfa-note.err { background: #fbe0dc; }
+  .mfa-code { display: inline-block; margin-top: 6px; padding: 6px 12px; font: 700 1.6rem ui-monospace, "JetBrains Mono", monospace; letter-spacing: 0.3em; background: #17140f; color: #f6f1e7; border-radius: 3px; }
+  .mfa-wrap label { display: block; font-weight: 700; font-size: 0.86rem; margin: 18px 0 6px; color: #17140f; }
+  .mfa-wrap input[type=text], .mfa-wrap input[type=number], .mfa-wrap input[name=code] { width: 100%; box-sizing: border-box; padding: 12px; font: 600 1.3rem ui-monospace, monospace; letter-spacing: 0.35em; text-align: center; border: 1.5px solid #17140f; border-radius: 4px; background: #fff; color: #17140f; }
+  .mfa-wrap input:focus { outline: 3px solid rgba(228, 73, 27, 0.28); border-color: #e4491b; }
+  .mfa-btn { width: 100%; margin-top: 14px; padding: 12px; font: 700 0.95rem inherit; cursor: pointer; border: 1.5px solid #17140f; border-radius: 4px; box-shadow: 3px 3px 0 #17140f; transition: transform .08s ease, box-shadow .08s ease; }
+  .mfa-btn:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 #17140f; }
+  .mfa-btn:active { transform: translate(2px, 2px); box-shadow: 0 0 0 #17140f; }
+  .mfa-btn.primary { background: #e4491b; color: #fff; }
+  .mfa-btn.secondary { background: #fffdf8; color: #17140f; }
+  .mfa-help { margin-top: 22px; font-size: 0.82rem; color: #5f574a; line-height: 1.5; }
+  .mfa-help code { background: #ece4d2; padding: 1px 5px; border-radius: 3px; }
+</style>
+<div class="mfa-wrap">
+    <div class="mfa-eyebrow">One more step</div>
+    <h1>Verify it's you</h1>
 
-    {% if resent %}
-        <div class="flex flex-col gap-4 mb-8 *:mb-0">
-            {% include "unfold/helpers/messages/success.html" with message="A new code has been sent." %}
-        </div>
+    {% if resent %}<div class="mfa-note ok">A new code has been sent.</div>{% endif %}
+    {% if form.errors %}<div class="mfa-note err">That code is invalid or has expired. Try again, or resend a new one.</div>{% endif %}
+
+    {% if email_ready %}
+        <div class="mfa-note">We emailed a 6-digit code to <strong>{{ request.user.email }}</strong>. It expires in 10 minutes. Check your spam folder if it does not arrive, or press Resend.</div>
+    {% elif dev_code %}
+        <div class="mfa-note warn"><strong>Dev mode: no email is set up</strong>, so nothing was emailed. Your code is:<br><span class="mfa-code">{{ dev_code }}</span><br>(It is also printed in the server's console.)</div>
+    {% else %}
+        <div class="mfa-note warn"><strong>No email is set up on this server</strong>, so the code could not be sent to {{ request.user.email }}. Whoever runs the server can get your code with <code>python manage.py staff_code {{ request.user.email }}</code>, and should set up email under Admin, Branding, Email configuration.</div>
     {% endif %}
 
-    {% if form.errors %}
-        <div class="flex flex-col gap-4 mb-8 *:mb-0">
-            {% include "unfold/helpers/messages/errornote.html" with errors=form.errors %}
-        </div>
-    {% endif %}
-
-    <p class="text-sm text-font-subtle-light dark:text-font-subtle-dark mb-6">
-        We emailed a 6-digit code to {{ request.user.email }}. Enter it below to continue.
-    </p>
-
-    <form method="post" id="mfa-form">
+    <form method="post" id="mfa-form" autocomplete="off">
         {% csrf_token %}
-        {% include "unfold/helpers/field.html" with field=form.code %}
-
-        <div class="flex flex-col gap-3 mt-6">
-            {% component "unfold/components/button.html" with submit=1 variant="primary" class="submit-row w-full" %}
-                Verify
-            {% endcomponent %}
-        </div>
+        <label for="{{ form.code.id_for_label }}">Verification code</label>
+        {{ form.code }}
+        <button type="submit" class="mfa-btn primary">Verify and continue</button>
     </form>
 
-    <form method="post" class="mt-3">
+    <form method="post">
         {% csrf_token %}
         <input type="hidden" name="resend" value="1">
-        {% component "unfold/components/button.html" with submit=1 variant="secondary" class="w-full" %}
-            Resend code
-        {% endcomponent %}
+        <button type="submit" class="mfa-btn secondary">Send a new code</button>
     </form>
+
+    <p class="mfa-help">Staff sign-in always needs a code, so a stolen password alone cannot open the admin.</p>
+</div>
 {% endblock %}

@@ -96,3 +96,15 @@ Rotating means updating `.env.prod`, restarting affected services, and
 updating the corresponding webhook secret on GitHub's/Stripe's side to match.
 
 Next: `install/08-first-deployment-smoke-test.md`.
+
+
+## Sign in with GitHub (optional)
+
+The same GitHub App that deploys code can sign customers in. In the App's settings:
+
+1. Add the callback URL `https://<your console domain>/auth/github/callback`.
+2. Under "Account permissions" set **Email addresses** to read-only (Runcify only trusts a verified primary email).
+3. Make sure `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` are set.
+
+The "Continue with GitHub" button appears on the login page by itself once both are set. A customer
+who turned on two-factor still has to enter their authenticator code after GitHub or Google sign-in.

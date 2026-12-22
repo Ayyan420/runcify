@@ -23,7 +23,7 @@ if [ -n "${ODOO_ADDONS_PATHS:-}" ]; then
     EXTRA_ADDONS_PATH="${EXTRA_ADDONS_PATH:+$EXTRA_ADDONS_PATH,}/mnt/extra-addons/${p}"
   done
 fi
-ADDONS_PATH="/usr/lib/python3/dist-packages/odoo/addons${EXTRA_ADDONS_PATH:+,$EXTRA_ADDONS_PATH}"
+ADDONS_PATH="${ODOO_ENTERPRISE_PATH:+$ODOO_ENTERPRISE_PATH,}/usr/lib/python3/dist-packages/odoo/addons${EXTRA_ADDONS_PATH:+,$EXTRA_ADDONS_PATH}"
 
 COMMON_ARGS=(--db_host="$HOST" --db_port="$PORT" --db_user="$USER" --db_password="$PASSWORD" --database="$DB_NAME" --addons-path="$ADDONS_PATH")
 

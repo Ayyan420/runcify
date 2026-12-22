@@ -205,8 +205,8 @@ def get_engine() -> DeploymentEngine:
     """
     Single place that decides which engine backs the platform. Local dev
     uses the in-memory FakeEngine (docs/dev/02-local-dev-setup.md); a real
-    deploy uses CoolifyEngine once install/04-deployment-engine-setup.md
-    has been completed and COOLIFY_API_URL/TOKEN are set.
+    deploy uses DockerEngine (DEPLOYMENT_ENGINE=docker, no third-party
+    platform needed) or the legacy CoolifyEngine (COOLIFY_API_URL/TOKEN set).
 
     `manage.py test` always gets FakeEngine regardless of .env's
     DEPLOYMENT_ENGINE -- same reasoning as runcify/settings.py's CACHES
@@ -221,7 +221,12 @@ def get_engine() -> DeploymentEngine:
 
     from decouple import config
 
-    if "test" not in sys.argv and config("DEPLOYMENT_ENGINE", default="fake") == "coolify":
+    engine = config("DEPLOYMENT_ENGINE", default="fake")
+    if "test" not in sys.argv and engine == "docker":
+        from deployment_engine.docker_engine import DockerEngine
+
+        return DockerEngine()
+    if "test" not in sys.argv and engine == "coolify":
         from deployment_engine.coolify_engine import CoolifyEngine
 
         return CoolifyEngine()

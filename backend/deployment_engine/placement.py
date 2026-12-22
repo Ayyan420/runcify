@@ -59,7 +59,7 @@ def select_server_for_environment(workspace, plan, kind: str, region: str | None
 
     if not best_server:
         raise NoCapacityAvailable(
-            "No shared server currently has enough free capacity for this plan. "
-            "An operator needs to add server capacity -- see docs/dev/10-operations-runbook.md."
+            "There is no free server capacity for this plan right now. "
+            "Try a smaller plan, or contact support so more capacity can be added."
         )
     return best_server

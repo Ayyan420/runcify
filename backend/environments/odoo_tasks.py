@@ -113,6 +113,10 @@ def _finish_odoo_deploy(engine, environment, deployment, handle):
     deployment.save(update_fields=["status", "finished_at"])
     record("deployment.succeeded", deployment, odoo_modules=deployment.odoo_modules)
 
+    from infrastructure import dns
+
+    dns.sync_environment(environment)  # never raises
+
 
 @shared_task(bind=True, max_retries=0)
 def resume_odoo_deployment_wait(self, deployment_id, attempt=1):

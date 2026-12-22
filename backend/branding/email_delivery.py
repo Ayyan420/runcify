@@ -1,4 +1,6 @@
 import base64
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 import requests
@@ -16,7 +18,7 @@ def _sender(config: EmailConfig) -> str:
     return f"{config.from_name} <{config.from_email}>" if config.from_name else config.from_email
 
 
-def _send_smtp(config: EmailConfig, to_email: str, subject: str, body: str, product_name: str):
+def _send_smtp(config: EmailConfig, to_email: str, subject: str, body: str, product_name: str, attachments=()):
     connection = get_connection(
         backend="django.core.mail.backends.smtp.EmailBackend",
         host=config.host,
@@ -35,6 +37,8 @@ def _send_smtp(config: EmailConfig, to_email: str, subject: str, body: str, prod
         reply_to=[config.reply_to_email] if config.reply_to_email else None,
         connection=connection,
     )
+    for name, data, mimetype in attachments:
+        message.attach(name, data, mimetype)
     message.extra_headers = {"X-Platform": product_name, "X-Frontend-URL": settings.FRONTEND_URL}
     message.send(fail_silently=False)
 
@@ -67,9 +71,17 @@ def _google_access_token(config: EmailConfig) -> str:
     return token
 
 
-def _send_gmail_api(config: EmailConfig, to_email: str, subject: str, body: str):
+def _send_gmail_api(config: EmailConfig, to_email: str, subject: str, body: str, attachments=()):
     access_token = _google_access_token(config)
-    mime = MIMEText(body)
+    if attachments:
+        mime = MIMEMultipart()
+        mime.attach(MIMEText(body))
+        for name, data, mimetype in attachments:
+            part = MIMEApplication(data, _subtype=mimetype.split("/")[-1])
+            part.add_header("Content-Disposition", "attachment", filename=name)
+            mime.attach(part)
+    else:
+        mime = MIMEText(body)
     mime["to"] = to_email
     mime["from"] = _sender(config)
     mime["subject"] = subject
@@ -112,7 +124,7 @@ def _microsoft_access_token(config: EmailConfig) -> str:
     return token
 
 
-def _send_microsoft_graph(config: EmailConfig, to_email: str, subject: str, body: str):
+def _send_microsoft_graph(config: EmailConfig, to_email: str, subject: str, body: str, attachments=()):
     access_token = _microsoft_access_token(config)
     payload = {
         "message": {
@@ -125,6 +137,11 @@ def _send_microsoft_graph(config: EmailConfig, to_email: str, subject: str, body
         },
         "saveToSentItems": "false",
     }
+    if attachments:
+        payload["message"]["attachments"] = [
+            {"@odata.type": "#microsoft.graph.fileAttachment", "name": name, "contentType": mimetype, "contentBytes": base64.b64encode(data).decode()}
+            for name, data, mimetype in attachments
+        ]
     res = requests.post(
         MICROSOFT_GRAPH_SEND_URL.format(sender=config.from_email),
         headers={"Authorization": f"Bearer {access_token}"},
@@ -135,9 +152,29 @@ def _send_microsoft_graph(config: EmailConfig, to_email: str, subject: str, body
         raise EmailDeliveryError(f"Microsoft Graph send failed: {res.text[:300]}")
 
 
-def send_platform_email(to_email: str, subject: str, body: str) -> bool:
+def send_platform_email(to_email: str, subject: str, body: str, attachments=()) -> bool:
+    """Sends one e-mail and records the outcome in notifications.EmailLog (never the body)."""
+    try:
+        sent = _send_platform_email(to_email, subject, body, attachments)
+    except Exception as exc:
+        _log_email(to_email, subject, "failed", str(exc), attachments)
+        raise
+    _log_email(to_email, subject, "sent" if sent else "console", "", attachments)
+    return sent
+
+
+def _log_email(to_email, subject, outcome, error, attachments):
+    try:
+        from notifications.models import EmailLog
+
+        EmailLog.objects.create(to_email=str(to_email)[:254], subject=str(subject)[:300], outcome=outcome, error=error[:300], attachments=len(attachments or ()))
+    except Exception:  # noqa: BLE001  (a log problem must never stop an e-mail)
+        pass
+
+
+def _send_platform_email(to_email: str, subject: str, body: str, attachments=()) -> bool:
     """
-    Send a customer email through the operator-managed email configuration.
+    Send a customer email through the operator-managed email configuration. attachments is a list of (filename, bytes, mimetype).
     Returns False when mail is intentionally falling back to dev console
     output so callers can continue non-critical flows. Raises
     EmailDeliveryError for a configured-but-failing OAuth provider so
@@ -153,14 +190,14 @@ def send_platform_email(to_email: str, subject: str, body: str) -> bool:
         return False
 
     if config.provider == "gmail_oauth":
-        _send_gmail_api(config, to_email, subject, body)
+        _send_gmail_api(config, to_email, subject, body, attachments)
         return True
     if config.provider == "microsoft_oauth":
-        _send_microsoft_graph(config, to_email, subject, body)
+        _send_microsoft_graph(config, to_email, subject, body, attachments)
         return True
 
     if not config.host:
         print(f"[dev-email] To: {to_email}\n[dev-email] Subject: {subject}\n{body}")
         return False
-    _send_smtp(config, to_email, subject, body, product_name)
+    _send_smtp(config, to_email, subject, body, product_name, attachments)
     return True

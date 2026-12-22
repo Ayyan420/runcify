@@ -14,12 +14,17 @@ app.autodiscover_tasks()
 app.autodiscover_tasks(related_name="odoo_tasks")
 # Same reasoning for environments/dedicated_migration_tasks.py.
 app.autodiscover_tasks(related_name="dedicated_migration_tasks")
+app.autodiscover_tasks(related_name="maintenance")
+app.autodiscover_tasks(related_name="monitoring")
+app.autodiscover_tasks(related_name="accesslog")
 
 # docs/dev/07-billing-state-machine.md: "nightly reconciliation job" --
 # expires trials, escalates past_due -> suspended, purges deleted grace
 # windows. Runs via celery-beat, per docs/install/05-runcify-app-deployment.md
 # ("never scale celery-beat beyond 1 replica").
 app.conf.beat_schedule = {
+    "infrastructure-refresh-snapshots": {"task": "infrastructure.tasks.refresh_snapshots", "schedule": crontab(minute="*/15")},
+    "infrastructure-weekly-snapshots": {"task": "infrastructure.tasks.weekly_server_snapshots", "schedule": crontab(day_of_week="sunday", hour=3, minute=30)},
     "billing-nightly-reconciliation": {
         "task": "billing.tasks.nightly_reconciliation",
         "schedule": crontab(hour=2, minute=0),
@@ -42,6 +47,26 @@ app.conf.beat_schedule = {
     # storage quota, and alerts the operator once a shared server drops to
     # PlatformConfig.min_free_disk_percent free -- same hourly cadence as
     # backups, since disk usage doesn't change fast enough to need finer.
+    "environments-metric-samples": {
+        "task": "environments.monitoring.collect_metric_samples",
+        "schedule": crontab(minute="*"),
+    },
+    "environments-access-log": {
+        "task": "environments.accesslog.ingest_access_log",
+        "schedule": crontab(minute="*"),
+    },
+    "environments-uptime-probes": {
+        "task": "environments.monitoring.run_uptime_probes",
+        "schedule": crontab(minute="*/5"),
+    },
+    "environments-sleep-idle": {
+        "task": "environments.maintenance.sleep_idle_environments",
+        "schedule": crontab(minute="*/15"),
+    },
+    "servers-cleanup": {
+        "task": "environments.maintenance.cleanup_servers",
+        "schedule": crontab(hour=4, minute=15),
+    },
     "infrastructure-storage-capacity-check": {
         "task": "infrastructure.tasks.check_storage_capacity",
         "schedule": crontab(minute=30),

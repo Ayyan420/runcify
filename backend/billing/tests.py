@@ -889,3 +889,224 @@ class StripeWebhookRealObjectParsingTests(TestCase):
         self.assertEqual(event.amount_cents, 2400)
         self.assertEqual(event.client_reference_id, "sub-local-id")
         self.assertEqual(event.provider_customer_id, "cus_test_123")
+
+
+class InvoicePdfTests(_ProjectFixtureTestCase):
+    def setUp(self):
+        super().setUp()
+        from billing.models import Invoice
+
+        self.paid = Invoice.objects.create(subscription=self.subscription, amount_cents=1000, status="paid")
+        self.failed = Invoice.objects.create(subscription=self.subscription, amount_cents=1000, status="failed")
+
+    def test_owner_downloads_a_real_pdf(self):
+        res = self.client.get(f"/api/billing/invoices/{self.paid.id}/pdf/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["Content-Type"], "application/pdf")
+        self.assertTrue(res.content.startswith(b"%PDF"))
+        self.assertIn(b"invoice-INV-", res["Content-Disposition"].encode())
+
+    def test_receipt_only_for_paid_invoice(self):
+        self.assertEqual(self.client.get(f"/api/billing/invoices/{self.paid.id}/receipt/").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/billing/invoices/{self.failed.id}/receipt/").status_code, 409)
+
+    def test_another_customers_invoice_is_not_found(self):
+        stranger = get_user_model().objects.create_user("stranger@example.com", "password12345")
+        Workspace.objects.create(name="Other", owner=stranger)
+        other = APIClient()
+        other.force_authenticate(stranger)
+        self.assertEqual(other.get(f"/api/billing/invoices/{self.paid.id}/pdf/").status_code, 404)
+        self.assertEqual(other.get(f"/api/billing/invoices/{self.paid.id}/receipt/").status_code, 404)
+
+    def test_listing_carries_the_invoice_number(self):
+        res = self.client.get("/api/billing/invoices/")
+        self.assertTrue(res.json()["results"][0]["number"].startswith("INV-"))
+
+
+class ProjectCloneTests(_ProjectFixtureTestCase):
+    def test_clone_copies_settings_but_starts_fresh(self):
+        res = self.client.post(f"/api/projects/{self.project.id}/clone/", {"name": "Node App 2"}, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        clone = Project.objects.get(id=res.data["id"])
+        self.assertEqual((clone.name, clone.stack, clone.database), ("Node App 2", "node", "postgres"))
+        self.assertNotEqual(clone.id, self.project.id)
+        self.assertEqual(clone.subscription.plan_id, self.project.subscription.plan_id)
+        self.assertEqual(clone.runtime_config.start_command, "npm run start")
+        self.assertEqual(clone.github_installation.repo_full_name, "example/node-app")
+        self.assertTrue(clone.environments.filter(kind="production").exists())
+
+    def test_default_name_and_no_secret_inheritance(self):
+        from environments.models import Secret
+
+        Secret.objects.create(environment=self.project.environments.get(kind="production"), key="API_KEY", value="s3cret")
+        res = self.client.post(f"/api/projects/{self.project.id}/clone/", {}, format="json")
+        self.assertEqual(res.data["name"], "Node App copy")
+        self.assertFalse(Secret.objects.filter(environment__project_id=res.data["id"]).exists())
+
+    def test_only_owner_or_admin_may_clone_and_strangers_get_404(self):
+        dev = get_user_model().objects.create_user("dev@example.com", "password12345")
+        ProjectMember.objects.create(project=self.project, user=dev, role="developer")
+        c = APIClient(); c.force_authenticate(dev)
+        self.assertEqual(c.post(f"/api/projects/{self.project.id}/clone/", {}, format="json").status_code, 403)
+        stranger = get_user_model().objects.create_user("x@example.com", "password12345")
+        c.force_authenticate(stranger)
+        self.assertEqual(c.post(f"/api/projects/{self.project.id}/clone/", {}, format="json").status_code, 404)
+
+
+class ManualPaymentTests(_ProjectFixtureTestCase):
+    PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        from django.test import override_settings
+        from billing.models import ManualPaymentMethod
+
+        self._tmp = "/tmp/runcify-private-test"
+        self._ov = override_settings(PRIVATE_MEDIA_ROOT=self._tmp)
+        self._ov.enable()
+        self.addCleanup(self._ov.disable)
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.method = ManualPaymentMethod.objects.create(title="Bank", instructions="Acct 123, ref = project name")
+        self.staff = get_user_model().objects.create_user("staff@example.com", "password12345", is_staff=True)
+
+    def _submit(self, data=None, name="r.png", content=None, **kw):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        body = {"method": str(self.method.id), "months": 3, "reference": "TX1", "receipt": SimpleUploadedFile(name, content or self.PNG)}
+        body.update(data or {})
+        return self.client.post(f"/api/billing/subscriptions/{self.subscription.id}/manual-payment/", body, format="multipart")
+
+    def test_submit_quotes_by_months_and_lists(self):
+        res = self._submit()
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(res.json()["amount_cents"], self.small_plan.price_monthly_cents * 3)
+        self.assertEqual(len(self.client.get("/api/billing/manual/payments/").json()), 1)
+
+    def test_receipt_is_judged_by_content_not_name(self):
+        self.assertEqual(self._submit(name="x.png", content=b"<html>not an image</html>").status_code, 400)
+        self.assertEqual(self._submit(name="x.exe", content=self.PNG).status_code, 201)
+
+    def test_one_pending_at_a_time_and_cancel(self):
+        pid = self._submit().json()["id"]
+        self.assertEqual(self._submit().status_code, 409)
+        self.assertEqual(self.client.post(f"/api/billing/manual/payments/{pid}/cancel/").json()["status"], "cancelled")
+        self.assertEqual(self._submit().status_code, 201)
+
+    def test_approval_activates_extends_and_invoices(self):
+        from billing import manual
+        from billing.models import Invoice, ManualPayment
+
+        payment = ManualPayment.objects.get(pk=self._submit().json()["id"])
+        manual.approve(payment, self.staff)
+        self.subscription.refresh_from_db()
+        self.assertEqual((self.subscription.status, self.subscription.payment_provider), ("active", "manual"))
+        self.assertGreater((self.subscription.current_period_end - timezone.now()).days, 85)
+        self.assertTrue(Invoice.objects.filter(provider_invoice_id=f"manual:{payment.id}", status="paid").exists())
+        with self.assertRaises(manual.ManualPaymentError):
+            manual.approve(payment, self.staff)  # cannot be approved twice
+
+    def test_renewal_stacks_on_remaining_time(self):
+        from billing import manual
+        from billing.models import ManualPayment
+
+        manual.approve(ManualPayment.objects.get(pk=self._submit({"months": 1}).json()["id"]), self.staff)
+        first_end = Subscription.objects.get(pk=self.subscription.pk).current_period_end
+        manual.approve(ManualPayment.objects.get(pk=self._submit({"months": 1}).json()["id"]), self.staff)
+        self.assertEqual((Subscription.objects.get(pk=self.subscription.pk).current_period_end - first_end).days, 30)
+
+    def test_card_subscriptions_cannot_use_bank_transfer(self):
+        Subscription.objects.filter(pk=self.subscription.pk).update(provider_subscription_id="sub_live")
+        self.assertEqual(self._submit().status_code, 409)
+
+    def test_ended_period_moves_to_past_due_and_strangers_cannot_see_receipts(self):
+        from billing import manual
+        from billing.models import ManualPayment
+
+        payment = ManualPayment.objects.get(pk=self._submit({"months": 1}).json()["id"])
+        manual.approve(payment, self.staff)
+        Subscription.objects.filter(pk=self.subscription.pk).update(current_period_end=timezone.now() - timezone.timedelta(minutes=1) if hasattr(timezone, "timedelta") else timezone.now())
+        manual.run_manual_lifecycle()
+        self.assertEqual(Subscription.objects.get(pk=self.subscription.pk).status, "past_due")
+        other = APIClient(); other.force_authenticate(get_user_model().objects.create_user("n@example.com", "password12345"))
+        self.assertEqual(other.get(f"/api/billing/manual/payments/{payment.id}/receipt/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/billing/manual/payments/{payment.id}/receipt/").status_code, 200)
+
+    def test_reject_records_the_reason(self):
+        from billing import manual
+        from billing.models import ManualPayment
+
+        payment = ManualPayment.objects.get(pk=self._submit().json()["id"])
+        manual.reject(payment, self.staff, "Amount does not match")
+        mine = self.client.get("/api/billing/manual/payments/").json()[0]
+        self.assertEqual((mine["status"], mine["reviewer_note"]), ("rejected", "Amount does not match"))
+
+
+class MoneyRecordsAreNotDeletableTests(TestCase):
+    def test_staff_cannot_delete_invoices_or_manual_payments_from_the_admin(self):
+        from django.contrib import admin as dj_admin
+        from django.test import RequestFactory
+
+        from billing.models import Invoice, ManualPayment
+
+        request = RequestFactory().get("/admin/")
+        request.user = get_user_model().objects.create_superuser(email="root@example.com", password="x-Pass-12345")
+        for model in (Invoice, ManualPayment):
+            self.assertFalse(dj_admin.site._registry[model].has_delete_permission(request), model.__name__)
+
+
+class ReceiptServingSafetyTests(_ProjectFixtureTestCase):
+    """A customer chooses the receipt's file name; it must never decide how the browser treats it."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        from billing.models import ManualPayment, ManualPaymentMethod
+
+        self._ov = override_settings(PRIVATE_MEDIA_ROOT="/tmp/runcify-private-test2")
+        self._ov.enable()
+        self.addCleanup(self._ov.disable)
+        method = ManualPaymentMethod.objects.create(title="Bank", instructions="x")
+        self.sub = self.project.subscription
+        self.payment = ManualPayment.objects.create(
+            subscription=self.sub, method=method, submitted_by=self.project.workspace.owner, months=1, amount_cents=100, reference="r",
+            receipt=SimpleUploadedFile("evil.html", b"\xff\xd8\xff<script>alert(1)</script>"),
+        )
+
+    def test_stored_name_is_random_and_has_no_customer_extension(self):
+        self.assertNotIn("evil", self.payment.receipt.name)
+        self.assertFalse(self.payment.receipt.name.endswith(".html"))
+
+    def test_served_as_the_type_in_its_bytes_with_a_sandbox_not_as_html(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(self.project.workspace.owner)
+        res = client.get(f"/api/billing/manual/payments/{self.payment.id}/receipt/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["Content-Type"], "image/jpeg")
+        self.assertEqual(res["X-Content-Type-Options"], "nosniff")
+        self.assertIn("sandbox", res["Content-Security-Policy"])
+        self.assertIn('filename="receipt.jpg"', res["Content-Disposition"])
+
+    def test_unrecognised_bytes_are_only_ever_a_download(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from core.files import private_file_response
+
+        self.payment.receipt.save("x", SimpleUploadedFile("x", b"<html><script>1</script></html>"))
+        res = private_file_response(self.payment.receipt, "receipt")
+        self.assertEqual(res["Content-Type"], "application/octet-stream")
+        self.assertTrue(res["Content-Disposition"].startswith("attachment"))
+
+    def test_a_bank_transfer_cannot_be_approved_once_the_project_is_on_a_card(self):
+        from billing import manual
+
+        self.sub.provider_subscription_id = "sub_live"
+        self.sub.save(update_fields=["provider_subscription_id"])
+        with self.assertRaises(manual.ManualPaymentError):
+            manual.approve(self.payment, self.project.workspace.owner)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "pending")

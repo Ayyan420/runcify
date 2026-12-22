@@ -1,11 +1,13 @@
-import { CreditCard, KeyRound, Receipt, Terminal, Trash2 } from "lucide-react";
+import { CreditCard, KeyRound, Receipt, ShieldCheck, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { auth, billing, sshKeys } from "../api/endpoints";
-import type { Invoice, SSHKey } from "../api/types";
-import { ApiError } from "../api/client";
+import { auth, billing, sshKeys, twoFactor } from "../api/endpoints";
+import type { CustomInvoice, Invoice, SSHKey } from "../api/types";
+import { ApiError, downloadFile } from "../api/client";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
+import { BankTransferCard } from "../components/BankTransferCard";
+import { NotificationPreferencesCard } from "../components/NotificationPreferencesCard";
 import { Skeleton } from "../components/Skeleton";
 import { StatusPill } from "../components/StatusPill";
 import { useToast } from "../context/ToastContext";
@@ -63,6 +65,128 @@ function ChangePasswordCard() {
           {submitting ? "Changing…" : "Change password"}
         </button>
       </form>
+    </div>
+  );
+}
+
+function TwoFactorCard() {
+  const toast = useToast();
+  const [status, setStatus] = useState<{ enabled: boolean; recovery_codes_left: number } | null>(null);
+  const [setup, setSetup] = useState<{ secret: string; qr_code: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [recovery, setRecovery] = useState<string[] | null>(null);
+  const [disabling, setDisabling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => twoFactor.status().then(setStatus);
+  useEffect(() => {
+    load();
+  }, []);
+
+  const run = async (fn: () => Promise<void>) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card card-pad">
+      <h2 style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <ShieldCheck size={17} />
+        Two-factor sign-in
+      </h2>
+      <p className="muted" style={{ marginBottom: 14 }}>
+        Ask for a code from an authenticator app (Google Authenticator, 1Password, Authy) every time you log in.
+      </p>
+
+      {!status ? (
+        <Skeleton height={40} />
+      ) : recovery ? (
+        <div>
+          <p style={{ marginBottom: 8 }}>
+            Two-factor sign-in is on. Save these recovery codes now. Each works once, and they will not be shown again.
+          </p>
+          <pre className="card-pad" style={{ background: "var(--surface-2, #0001)", borderRadius: 8, marginBottom: 12 }}>
+            {recovery.join("\n")}
+          </pre>
+          <button className="btn" onClick={() => navigator.clipboard?.writeText(recovery.join("\n")).then(() => toast("Copied", "success"))}>
+            Copy codes
+          </button>{" "}
+          <button className="btn btn-secondary" onClick={() => { setRecovery(null); load(); }}>
+            I saved them
+          </button>
+        </div>
+      ) : status.enabled ? (
+        disabling ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(async () => {
+                await twoFactor.disable(password, code);
+                toast("Two-factor sign-in turned off", "success");
+                setDisabling(false); setPassword(""); setCode("");
+                await load();
+              });
+            }}
+          >
+            <div className="form-field">
+              <label>Password</label>
+              <input className="input" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Authenticator or recovery code</label>
+              <input className="input" required value={code} onChange={(e) => setCode(e.target.value.trim())} />
+            </div>
+            {error && <p className="error-text" style={{ marginBottom: 10 }}>{error}</p>}
+            <button className="btn" type="submit" disabled={busy}>Turn off</button>{" "}
+            <button className="btn btn-secondary" type="button" onClick={() => { setDisabling(false); setError(null); }}>Cancel</button>
+          </form>
+        ) : (
+          <div>
+            <p style={{ marginBottom: 10 }}>
+              On. {status.recovery_codes_left} recovery code{status.recovery_codes_left === 1 ? "" : "s"} left.
+            </p>
+            <button className="btn btn-secondary" onClick={() => setDisabling(true)}>Turn off…</button>
+          </div>
+        )
+      ) : setup ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              const res = await twoFactor.confirm(code);
+              setRecovery(res.recovery_codes);
+              setSetup(null); setCode("");
+            });
+          }}
+        >
+          <p style={{ marginBottom: 8 }}>Scan this with your authenticator app, then enter the 6-digit code it shows.</p>
+          <img src={setup.qr_code} alt="Authenticator QR code" width={180} height={180} style={{ background: "#fff", borderRadius: 8 }} />
+          <p className="muted" style={{ margin: "8px 0 12px", wordBreak: "break-all" }}>Can't scan? Enter this key: {setup.secret}</p>
+          <div className="form-field">
+            <label>6-digit code</label>
+            <input className="input" inputMode="numeric" maxLength={6} required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+          </div>
+          {error && <p className="error-text" style={{ marginBottom: 10 }}>{error}</p>}
+          <button className="btn" type="submit" disabled={busy}>Turn on</button>{" "}
+          <button className="btn btn-secondary" type="button" onClick={() => { setSetup(null); setCode(""); setError(null); }}>Cancel</button>
+        </form>
+      ) : (
+        <>
+          {error && <p className="error-text" style={{ marginBottom: 10 }}>{error}</p>}
+          <button className="btn" disabled={busy} onClick={() => run(async () => setSetup(await twoFactor.setup()))}>
+            Set up
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -190,10 +314,22 @@ function SSHKeysCard() {
 }
 
 function BillingHistoryCard() {
+  const toast = useToast();
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
+  const download = (inv: Invoice, kind: "pdf" | "receipt") =>
+    downloadFile(`/billing/invoices/${inv.id}/${kind}/`, `${kind}-${inv.number}.pdf`).catch((err) =>
+      toast(err instanceof ApiError ? err.message : "Download failed", "error")
+    );
+
+  const [custom, setCustom] = useState<CustomInvoice[]>([]);
+  const downloadCustom = (inv: CustomInvoice, kind: "pdf" | "receipt") =>
+    downloadFile(`/billing/custom-invoices/${inv.id}/${kind}/`, `${kind}-${inv.number}.pdf`).catch((err) =>
+      toast(err instanceof ApiError ? err.message : "Download failed", "error")
+    );
 
   useEffect(() => {
     billing.listInvoices().then((res) => setInvoices(res.results));
+    billing.listCustomInvoices().then((res) => setCustom(res.results)).catch(() => {});
   }, []);
 
   return (
@@ -203,9 +339,50 @@ function BillingHistoryCard() {
         Billing history
       </h2>
 
+      {custom.length > 0 && (
+        <div style={{ marginBottom: 18 }}>
+          <h3 style={{ fontSize: 14, marginBottom: 8 }}>Invoices from us</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Invoice</th>
+                <th>Amount</th>
+                <th>Status</th>
+                <th>Due</th>
+                <th>Documents</th>
+              </tr>
+            </thead>
+            <tbody>
+              {custom.map((inv) => (
+                <tr key={inv.id}>
+                  <td>
+                    {inv.title}
+                    <div className="muted" style={{ fontSize: 12 }}>{inv.number}{inv.project_name ? ` · ${inv.project_name}` : ""}</div>
+                  </td>
+                  <td>{(inv.amount_cents / 100).toFixed(2)} {inv.currency}</td>
+                  <td><StatusPill status={inv.status === "paid" ? "succeeded" : "pending"} label={inv.status === "paid" ? "paid" : "waiting for payment"} /></td>
+                  <td className="muted">{inv.due_date ? new Date(inv.due_date).toLocaleDateString() : "—"}</td>
+                  <td>
+                    <button className="btn btn-secondary btn-sm" onClick={() => downloadCustom(inv, "pdf")}>Invoice</button>{" "}
+                    {inv.status === "paid" && (
+                      <button className="btn btn-secondary btn-sm" onClick={() => downloadCustom(inv, "receipt")}>Receipt</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {custom.some((i) => i.status === "pending") && (
+            <p className="muted" style={{ fontSize: 13, marginTop: 8 }}>
+              To pay an invoice, use the bank details in Pay by bank transfer above and put the invoice number as the reference.
+            </p>
+          )}
+        </div>
+      )}
+
       {!invoices ? (
         <Skeleton height={80} />
-      ) : invoices.length === 0 ? (
+      ) : invoices.length === 0 && custom.length === 0 ? (
         <EmptyState
           icon={CreditCard}
           title="No billing history yet"
@@ -219,6 +396,7 @@ function BillingHistoryCard() {
               <th>Amount</th>
               <th>Status</th>
               <th>Date</th>
+              <th>Documents</th>
             </tr>
           </thead>
           <tbody>
@@ -228,6 +406,12 @@ function BillingHistoryCard() {
                 <td>${(inv.amount_cents / 100).toFixed(2)}</td>
                 <td><StatusPill status={inv.status === "paid" ? "succeeded" : "failed"} label={inv.status} /></td>
                 <td className="muted">{new Date(inv.created_at).toLocaleDateString()}</td>
+                <td>
+                  <button className="btn btn-secondary btn-sm" onClick={() => download(inv, "pdf")}>Invoice</button>{" "}
+                  {inv.status === "paid" && (
+                    <button className="btn btn-secondary btn-sm" onClick={() => download(inv, "receipt")}>Receipt</button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -274,7 +458,10 @@ export function SettingsPage() {
           <ChangePasswordCard />
         </div>
 
+        <TwoFactorCard />
+        <NotificationPreferencesCard />
         <SSHKeysCard />
+        <BankTransferCard />
         <BillingHistoryCard />
 
         <div className="card card-pad">

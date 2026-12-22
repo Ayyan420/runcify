@@ -1,8 +1,11 @@
 from django.contrib import admin
 from django.utils.html import format_html
 
-from branding.models import (
+from branding.models import (FooterLink, 
+    FaqItem,
+    FeatureCard,
     BrandConfig,
+    ComparisonRow,
     ContactMessage,
     DatabaseOption,
     EmailConfig,
@@ -14,11 +17,31 @@ from branding.models import (
 )
 
 
+@admin.register(FaqItem)
+class FaqItemAdmin(admin.ModelAdmin):
+    list_display = ["question", "sort_order", "is_active"]
+    list_editable = ["sort_order", "is_active"]
+
+
+@admin.register(FeatureCard)
+class FeatureCardAdmin(admin.ModelAdmin):
+    list_display = ["title", "icon", "wide", "sort_order", "is_active"]
+    list_editable = ["sort_order", "is_active"]
+
+
+@admin.register(ComparisonRow)
+class ComparisonRowAdmin(admin.ModelAdmin):
+    list_display = ["feature", "ours", "other_1", "other_2", "other_3", "sort_order", "is_active"]
+    list_editable = ["sort_order", "is_active"]
+
+
 @admin.register(BrandConfig)
 class BrandConfigAdmin(admin.ModelAdmin):
     fieldsets = [
+        ("Home page", {"fields": ["hero_title", "hero_subtitle", "comparison_names"], "description": "Leave blank to use the built-in text. Feature cards and questions are edited under Feature cards and FAQ items."}),
         ("Branding", {"fields": ["product_name", "logo", "logo_url", "favicon", "favicon_url", "primary_color", "support_email", "default_environment_domain"]}),
-        ("SEO", {"fields": ["seo_title", "seo_description", "seo_keywords", "seo_og_image"]}),
+        ("SEO and link previews", {"fields": ["seo_title", "seo_description", "seo_keywords", "seo_og_image", "seo_twitter_handle"], "description": "Title up to 70 characters, description up to 160 is best. The share image (1200x630) is used for link previews. Sitemap, robots.txt and the page address are generated for you."}),
+        ("Footer", {"fields": ["footer_tagline", "copyright_name", "show_creator_credit"], "description": "Footer columns are edited under Footer links; social icons under Social links."}),
         ("Login providers", {"fields": ["google_oauth_enabled", "google_oauth_client_id"]}),
         ("Legal", {"fields": ["terms_of_service", "privacy_policy"], "description": "Plain text, rendered as paragraphs on /terms and /privacy. Have counsel review before relying on this for a real launch."}),
     ]
@@ -29,6 +52,14 @@ class BrandConfigAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(FooterLink)
+class FooterLinkAdmin(admin.ModelAdmin):
+    list_display = ["group", "label", "url", "new_tab", "is_active", "sort_order"]
+    list_filter = ["group", "is_active", "new_tab"]
+    search_fields = ["group", "label", "url"]
+    list_editable = ["sort_order", "is_active"]
 
 
 @admin.register(SocialLink)
@@ -105,6 +136,20 @@ class PlatformConfigAdmin(admin.ModelAdmin):
             },
         ),
         ("Development environments", {"fields": ["development_database_mode"]}),
+        (
+            "Sleeping idle environments",
+            {
+                "fields": ["staging_sleep_hours"],
+                "description": "Staging and development environments with no network traffic for this many hours are stopped to save resources (data is kept; Wake or a deploy starts them). Production never sleeps. 0 turns it off.",
+            },
+        ),
+        (
+            "Sizing rules",
+            {
+                "fields": ["min_staging_ram_mb", "min_staging_cpu", "min_production_ram_mb", "min_production_cpu"],
+                "description": "The smallest staging and production a plan may give. A plan under these is refused when you save it (Plans).",
+            },
+        ),
         (
             "Shared-server capacity",
             {

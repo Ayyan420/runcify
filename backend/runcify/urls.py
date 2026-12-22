@@ -6,6 +6,7 @@ from django.urls import include, path
 from django.conf import settings
 
 from accounts.mfa import staff_mfa_view
+from core.seo import llms_txt, robots_txt, sitemap_xml
 from billing.webhooks import PaymentWebhookView
 from github_integration.webhooks import GitHubWebhookView
 
@@ -15,10 +16,30 @@ def root_view(request):
     return redirect(settings.FRONTEND_URL)
 
 
+from core import admin_defaults  # noqa: E402
+
+admin_defaults.apply()  # every admin page searchable and filterable (core/admin_defaults.py)
+
+
+def favicon_view(request):
+    """Browsers ask for /favicon.ico on the admin and API pages: send them to the brand favicon, or answer quietly with no content."""
+    from django.http import HttpResponse
+
+    from branding.models import BrandConfig
+
+    brand = BrandConfig.objects.first()
+    url = (brand.favicon.url if brand and brand.favicon else "") or (brand.favicon_url if brand else "")
+    return redirect(url) if url else HttpResponse(status=204)
+
+
 urlpatterns = [
+    path("favicon.ico", favicon_view),
     path("", root_view, name="site-root"),
     # Must be listed before admin.site.urls -- StaffMFAMiddleware redirects
     # every other /admin/ path here until this session verifies its emailed code.
+    path("robots.txt", robots_txt),
+    path("sitemap.xml", sitemap_xml),
+    path("llms.txt", llms_txt),
     path("admin/mfa/", staff_mfa_view, name="staff_mfa"),
     path("admin/", admin.site.urls),  # docs/dev/01-architecture-overview.md: MVP Ops Panel
     path("api/healthz/", lambda request: JsonResponse({"status": "ok"})),
@@ -29,6 +50,7 @@ urlpatterns = [
     path("api/infrastructure/", include("infrastructure.urls")),
     path("api/projects/", include("projects.urls")),
     path("api/environments/", include("environments.urls")),
+    path("api/support/", include("support.urls")),
     path("api/notifications/", include("notifications.urls")),
     path("api/webhooks/github/", GitHubWebhookView.as_view(), name="webhook-github"),
     # docs/dev/14-payment-providers.md: one generic endpoint, provider

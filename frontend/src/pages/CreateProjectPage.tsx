@@ -21,7 +21,7 @@ import { useToast } from "../context/ToastContext";
 const STACKS: Stack[] = ["node", "odoo", "python_django", "python_fastapi", "python_flask", "dockerfile"];
 const STACK_SUBTITLES: Record<Stack, string> = {
   node: "Any modern JS app",
-  odoo: "Community (17 · 18 · 19 · 20)",
+  odoo: "Community & Enterprise (17 · 18 · 19 · 20)",
   python_django: "Python web framework",
   python_fastapi: "Python async API",
   python_flask: "Python microframework",
@@ -130,6 +130,63 @@ interface ProjectDraft {
   planId: string;
 }
 
+
+type RuntimeKey = keyof ProjectRuntimeConfig;
+const FIELD_META: Record<string, { label: string; placeholder?: string; number?: boolean }> = {
+  root_directory: { label: "Root directory", placeholder: "apps/web, or blank for the repository root" },
+  install_command: { label: "Install command" },
+  build_command: { label: "Build command", placeholder: "optional" },
+  start_command: { label: "Start command", placeholder: "blank for a static site" },
+  output_directory: { label: "Output directory", placeholder: "dist or build, for a static site" },
+  migration_command: { label: "Migration command", placeholder: "optional" },
+  worker_command: { label: "Worker command", placeholder: "optional, for example a Celery worker" },
+  scheduler_command: { label: "Scheduler command", placeholder: "optional, for example Celery beat" },
+  app_port: { label: "App port", number: true },
+  health_check_path: { label: "Health check path" },
+  dockerfile_path: { label: "Dockerfile path" },
+  build_context: { label: "Build context" },
+};
+
+// What each stack shows. "basic" is always visible, "advanced" sits behind a fold. Odoo has its own block further down.
+const STACK_PROFILES: Partial<Record<Stack, { title: string; intro: string; basic: RuntimeKey[]; advanced: RuntimeKey[] }>> = {
+  node: { title: "Node.js settings", intro: "Pick a framework to fill in the commands, or edit them. With an output directory and no start command the site is built once and served as static files.", basic: ["install_command", "build_command", "start_command", "output_directory"], advanced: ["root_directory", "app_port", "health_check_path", "worker_command"] },
+  python_django: { title: "Django settings", intro: "Gunicorn serves the app and migrations run on every deploy. Add a worker and scheduler if you use Celery.", basic: ["install_command", "build_command", "start_command", "migration_command", "worker_command", "scheduler_command"], advanced: ["root_directory", "app_port", "health_check_path"] },
+  python_fastapi: { title: "FastAPI settings", intro: "Uvicorn serves the app. Set a worker command for background jobs.", basic: ["install_command", "start_command"], advanced: ["build_command", "root_directory", "app_port", "health_check_path", "worker_command"] },
+  python_flask: { title: "Flask settings", intro: "Gunicorn serves the app. Set a worker command for background jobs.", basic: ["install_command", "start_command"], advanced: ["build_command", "migration_command", "root_directory", "app_port", "health_check_path", "worker_command"] },
+  dockerfile: { title: "Docker settings", intro: "Your Dockerfile builds the image. We only need to know where it is and which port it listens on. A persistent /data volume survives every deploy.", basic: ["dockerfile_path", "build_context", "app_port", "health_check_path"], advanced: ["root_directory"] },
+  odoo: { title: "Odoo settings", intro: "The Odoo image runs your addons. Choose the edition, where your addons live and how modules are updated.", basic: [], advanced: ["root_directory", "health_check_path"] },
+};
+
+type Preset = { id: string; label: string; note: string; config: Partial<ProjectRuntimeConfig> };
+const PRESETS: Partial<Record<Stack, Preset[]>> = {
+  node: [
+    { id: "next", label: "Next.js", note: "Server-rendered React", config: { install_command: "npm install", build_command: "npm run build", start_command: "npm start", output_directory: "", app_port: 3000 } },
+    { id: "nest", label: "NestJS", note: "Typed Node API", config: { install_command: "npm install", build_command: "npm run build", start_command: "node dist/main", output_directory: "", app_port: 3000 } },
+    { id: "react", label: "React (Vite)", note: "Static site", config: { install_command: "npm install", build_command: "npm run build", start_command: "", output_directory: "dist" } },
+    { id: "vue", label: "Vue (Vite)", note: "Static site", config: { install_command: "npm install", build_command: "npm run build", start_command: "", output_directory: "dist" } },
+    { id: "angular", label: "Angular", note: "Static site", config: { install_command: "npm install", build_command: "npm run build", start_command: "", output_directory: "dist" } },
+    { id: "nuxt", label: "Nuxt", note: "Server-rendered Vue", config: { install_command: "npm install", build_command: "npm run build", start_command: "node .output/server/index.mjs", output_directory: "", app_port: 3000 } },
+    { id: "svelte", label: "SvelteKit", note: "Node adapter", config: { install_command: "npm install", build_command: "npm run build", start_command: "node build", output_directory: "", app_port: 3000 } },
+    { id: "express", label: "Express / API", note: "Plain Node server", config: { install_command: "npm install", build_command: "", start_command: "npm start", output_directory: "", app_port: 3000 } },
+  ],
+  python_django: [
+    { id: "gunicorn", label: "Django + Gunicorn", note: "The usual setup", config: { start_command: "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT", migration_command: "python manage.py migrate", worker_command: "", scheduler_command: "" } },
+    { id: "celery", label: "Django + Celery", note: "Worker and beat", config: { start_command: "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT", migration_command: "python manage.py migrate", worker_command: "celery -A config worker -l info", scheduler_command: "celery -A config beat -l info" } },
+    { id: "channels", label: "Django Channels", note: "ASGI, websockets", config: { start_command: "daphne -b 0.0.0.0 -p $PORT config.asgi:application", migration_command: "python manage.py migrate" } },
+    { id: "static", label: "With collectstatic", note: "Collect static files", config: { build_command: "python manage.py collectstatic --noinput" } },
+  ],
+  python_fastapi: [
+    { id: "uvicorn", label: "Uvicorn", note: "Simple", config: { start_command: "uvicorn main:app --host 0.0.0.0 --port $PORT" } },
+    { id: "gunicorn", label: "Gunicorn + Uvicorn", note: "Several workers", config: { start_command: "gunicorn main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT" } },
+    { id: "celery", label: "With Celery", note: "Background jobs", config: { worker_command: "celery -A app.worker worker -l info" } },
+  ],
+  python_flask: [
+    { id: "gunicorn", label: "Gunicorn", note: "The usual setup", config: { start_command: "gunicorn app:app --bind 0.0.0.0:$PORT" } },
+    { id: "factory", label: "App factory", note: "create_app()", config: { start_command: "gunicorn 'app:create_app()' --bind 0.0.0.0:$PORT" } },
+    { id: "celery", label: "With Celery", note: "Background jobs", config: { worker_command: "celery -A app.celery worker -l info" } },
+  ],
+};
+
 function runtimeDefaults(stack: Stack): ProjectRuntimeConfig {
   const base: ProjectRuntimeConfig = {
     root_directory: "",
@@ -178,6 +235,11 @@ export function CreateProjectPage() {
   const [databaseCatalog, setDatabaseCatalog] = useState<DatabaseOption[]>([]);
   const [stack, setStack] = useState<Stack>(draft?.stack ?? "node");
   const [version, setVersion] = useState(draft?.version ?? defaultVersionFor("node"));
+  const [edition, setEdition] = useState<"community" | "enterprise">("community");
+  const [presetId, setPresetId] = useState("");
+  const [eeConfirmed, setEeConfirmed] = useState(false);
+  const [eeAvail, setEeAvail] = useState<{ platform: boolean; own_allowed: boolean } | null>(null);
+  const [eeOwn, setEeOwn] = useState({ repo: "", branch: "", token: "" });
   const [database, setDatabase] = useState<DatabaseOption["key"]>(draft?.database ?? "none");
   const [runtimeConfig, setRuntimeConfig] = useState<ProjectRuntimeConfig>(() => draft?.runtimeConfig ?? runtimeDefaults("node"));
   const [repoMode, setRepoMode] = useState<RepoMode>(draft?.repoMode ?? "import");
@@ -266,6 +328,7 @@ export function CreateProjectPage() {
       isFirstRuntimeRun.current = false;
       return;
     }
+    setPresetId("");
     setRuntimeConfig((current) => ({ ...runtimeDefaults(stack), root_directory: current.root_directory }));
   }, [stack]);
 
@@ -481,7 +544,7 @@ export function CreateProjectPage() {
         database,
         plan_id: planId,
         billing_period: billingPeriod,
-        start_trial: true,
+        start_trial: selectedPlan?.allow_trial !== false,
         installation_id: githubStatus === "connected" && installationId ? installationId : manualInstallationId,
         repo_full_name: finalRepoFullName,
         default_branch: finalDefaultBranch,
@@ -490,6 +553,9 @@ export function CreateProjectPage() {
         staging_branches: stagingBranches.slice(0, effectiveStagingCount).filter(Boolean),
         repo_source: repoMode === "import" ? "imported" : "generated",
         runtime_config: runtimeConfig,
+        ...(stack === "odoo" && edition === "enterprise"
+          ? { edition, enterprise_confirmed: eeConfirmed, enterprise_repo: eeOwn.repo.trim(), enterprise_branch: eeOwn.branch.trim(), enterprise_token: eeOwn.token.trim() }
+          : {}),
       });
       try {
         sessionStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -531,13 +597,14 @@ export function CreateProjectPage() {
   };
 
   return (
-    <div className="page" style={{ maxWidth: 640 }}>
+    <div className="page create-page">
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: "Deploy a project" }]} />
       <h1 style={{ marginBottom: 4 }}>Deploy a project</h1>
       <p className="muted" style={{ marginBottom: 26 }}>
         Production and staging are provisioned automatically, with a {brand.trial_days}-day free trial.
       </p>
 
+      <div className="create-layout">
       <form onSubmit={onSubmit}>
         <div className="card card-pad" style={{ marginBottom: 16 }}>
           <h2 style={{ marginBottom: 14 }}>1. Project</h2>
@@ -742,60 +809,82 @@ export function CreateProjectPage() {
             )}
           </div>
 
-          <div className="runtime-grid">
-            <div className="form-field">
-              <label>Root directory</label>
-              <input className="input mono" value={runtimeConfig.root_directory} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, root_directory: e.target.value })} placeholder="apps/web or blank" />
-            </div>
-            <div className="form-field">
-              <label>App port</label>
-              <input className="input mono" type="number" min={1} max={65535} value={runtimeConfig.app_port} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, app_port: Number(e.target.value) })} />
-            </div>
-            <div className="form-field">
-              <label>Health check</label>
-              <input className="input mono" value={runtimeConfig.health_check_path} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, health_check_path: e.target.value })} />
-            </div>
-          </div>
-
-          {stack !== "odoo" && stack !== "dockerfile" && (
-            <div className="runtime-grid">
-              <div className="form-field">
-                <label>Install command</label>
-                <input className="input mono" value={runtimeConfig.install_command} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, install_command: e.target.value })} />
-              </div>
-              <div className="form-field">
-                <label>Build command</label>
-                <input className="input mono" value={runtimeConfig.build_command} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, build_command: e.target.value })} placeholder="optional" />
-              </div>
-              <div className="form-field">
-                <label>Start command</label>
-                <input className="input mono" value={runtimeConfig.start_command} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, start_command: e.target.value })} />
-              </div>
-              <div className="form-field">
-                <label>Output directory</label>
-                <input className="input mono" value={runtimeConfig.output_directory} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, output_directory: e.target.value })} placeholder="dist, build, or blank" />
-              </div>
-              <div className="form-field">
-                <label>Migration command</label>
-                <input className="input mono" value={runtimeConfig.migration_command} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, migration_command: e.target.value })} placeholder="optional" />
-              </div>
-              <div className="form-field">
-                <label>Worker command</label>
-                <input className="input mono" value={runtimeConfig.worker_command} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, worker_command: e.target.value })} placeholder="optional" />
-              </div>
+          {STACK_PROFILES[stack] && (
+            <div className="stack-settings">
+              <h3>{STACK_PROFILES[stack]!.title}</h3>
+              <p className="muted">{STACK_PROFILES[stack]!.intro}</p>
+              {(PRESETS[stack]?.length ?? 0) > 0 && (
+                <div className="preset-row" role="group" aria-label="Quick presets">
+                  {PRESETS[stack]!.map((pr) => (
+                    <button key={pr.id} type="button" className={`preset-chip${presetId === pr.id ? " active" : ""}`} aria-pressed={presetId === pr.id} onClick={() => { setPresetId(pr.id); setRuntimeConfig((c) => ({ ...c, ...pr.config })); }}>
+                      <strong>{pr.label}</strong><span>{pr.note}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {STACK_PROFILES[stack]!.basic.length > 0 && (
+                <div className="runtime-grid">
+                  {STACK_PROFILES[stack]!.basic.map((key) => (
+                    <div className="form-field" key={key}>
+                      <label>{FIELD_META[key].label}</label>
+                      <input className="input mono" type={FIELD_META[key].number ? "number" : "text"} value={String(runtimeConfig[key] ?? "")} placeholder={FIELD_META[key].placeholder}
+                        onChange={(e) => setRuntimeConfig({ ...runtimeConfig, [key]: FIELD_META[key].number ? Number(e.target.value) : e.target.value })} />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {STACK_PROFILES[stack]!.advanced.length > 0 && (
+                <details className="advanced-fold">
+                  <summary>Advanced</summary>
+                  <div className="runtime-grid">
+                    {STACK_PROFILES[stack]!.advanced.map((key) => (
+                      <div className="form-field" key={key}>
+                        <label>{FIELD_META[key].label}</label>
+                        <input className="input mono" type={FIELD_META[key].number ? "number" : "text"} value={String(runtimeConfig[key] ?? "")} placeholder={FIELD_META[key].placeholder}
+                          onChange={(e) => setRuntimeConfig({ ...runtimeConfig, [key]: FIELD_META[key].number ? Number(e.target.value) : e.target.value })} />
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           )}
 
-          {stack === "dockerfile" && (
-            <div className="runtime-grid">
-              <div className="form-field">
-                <label>Dockerfile path</label>
-                <input className="input mono" value={runtimeConfig.dockerfile_path} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, dockerfile_path: e.target.value })} />
+          {stack === "odoo" && (
+            <div className="form-field edition-picker">
+              <label>Odoo edition</label>
+              <div className="edition-options" role="radiogroup" aria-label="Odoo edition">
+                {(["community", "enterprise"] as const).map((ed) => (
+                  <button
+                    key={ed}
+                    type="button"
+                    role="radio"
+                    aria-checked={edition === ed}
+                    className={`edition-option${edition === ed ? " active" : ""}`}
+                    onClick={() => {
+                      setEdition(ed);
+                      if (ed === "enterprise" && !eeAvail) projectsApi.enterpriseAvailability().then(setEeAvail).catch(() => setEeAvail({ platform: false, own_allowed: false }));
+                    }}
+                  >
+                    <strong>{ed === "community" ? "Community" : "Enterprise"}</strong>
+                    <span>{ed === "community" ? "Free, open source modules." : "Adds the Enterprise addons when your app is built. Needs your Odoo subscription."}</span>
+                  </button>
+                ))}
               </div>
-              <div className="form-field">
-                <label>Build context</label>
-                <input className="input mono" value={runtimeConfig.build_context} onChange={(e) => setRuntimeConfig({ ...runtimeConfig, build_context: e.target.value })} />
-              </div>
+              {edition === "enterprise" && (
+                <div className="edition-detail">
+                  {eeAvail && !eeAvail.platform && !eeAvail.own_allowed && <p className="error-text">Odoo Enterprise is not set up on this platform yet. Ask the operator, or choose Community.</p>}
+                  {eeAvail && eeAvail.platform && <p className="hint">The Enterprise addons for your Odoo version are added for you.</p>}
+                  {eeAvail?.own_allowed && (
+                    <div className="runtime-grid">
+                      <div className="form-field"><label>Your Enterprise repository{eeAvail.platform ? " (optional)" : ""}</label><input className="input mono" placeholder="owner/name" value={eeOwn.repo} onChange={(e) => setEeOwn({ ...eeOwn, repo: e.target.value })} /></div>
+                      <div className="form-field"><label>Branch (blank = the Odoo version)</label><input className="input mono" placeholder="18.0" value={eeOwn.branch} onChange={(e) => setEeOwn({ ...eeOwn, branch: e.target.value })} /></div>
+                      <div className="form-field"><label>Read-only access token</label><input className="input mono" type="password" autoComplete="off" value={eeOwn.token} onChange={(e) => setEeOwn({ ...eeOwn, token: e.target.value })} /></div>
+                    </div>
+                  )}
+                  <label className="check-row"><input type="checkbox" checked={eeConfirmed} onChange={(e) => setEeConfirmed(e.target.checked)} /> I hold an Odoo Enterprise subscription for this project.</label>
+                </div>
+              )}
             </div>
           )}
 
@@ -914,7 +1003,7 @@ export function CreateProjectPage() {
           {plans.length === 0 && <p className="muted">No plans available for this stack yet.</p>}
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {plans.map((p) => {
+            {plans.filter((p) => !p.region_codes?.length || !region || p.region_codes.includes(region)).map((p) => {
               const cents = billingPeriod === "monthly" ? p.price_monthly_cents : p.price_annual_cents;
               const selected = planId === p.id;
               return (
@@ -970,6 +1059,49 @@ export function CreateProjectPage() {
           {submitting ? "Provisioning…" : "Deploy project"}
         </button>
       </form>
+
+      <aside className="create-summary" aria-label="Summary of your project">
+        <div className="card card-pad">
+          <h2 style={{ marginTop: 0 }}>Your project</h2>
+          <dl className="summary-list">
+            <div><dt>Name</dt><dd>{name || <span className="faint">not set yet</span>}</dd></div>
+            <div><dt>Stack</dt><dd>{stackLabel(stack)}{version ? ` ${version}` : ""}{stack === "odoo" ? ` · ${edition === "enterprise" ? "Enterprise" : "Community"}` : ""}</dd></div>
+            <div><dt>Database</dt><dd>{databaseOptions.find((d) => d.key === database)?.label ?? database}</dd></div>
+            <div><dt>Repository</dt><dd>{(repoMode === "import" ? repoFullName : newRepoName) || <span className="faint">choose one below</span>}</dd></div>
+            <div><dt>Region</dt><dd>{selectedRegion?.label ?? region ?? "Default"}</dd></div>
+            <div><dt>Plan</dt><dd>{selectedPlan?.name ?? <span className="faint">choose a plan</span>}</dd></div>
+          </dl>
+          {selectedPlan && (
+            <div className="summary-sizes">
+              <div><strong>{selectedPlan.production_cpu}</strong><span>CPU (production)</span></div>
+              <div><strong>{Math.round(selectedPlan.production_ram_mb / 1024 * 10) / 10} GB</strong><span>RAM (production)</span></div>
+              <div><strong>{selectedPlan.storage_gb} GB</strong><span>storage</span></div>
+              <div><strong>{effectiveStagingCount}</strong><span>staging env.</span></div>
+            </div>
+          )}
+          <div className="summary-total">
+            <span>{billingPeriod === "monthly" ? "Per month" : "Per year"}</span>
+            <strong>{selectedPlan ? formatPrice(totalCents, currency).replace("/mo", "") : "—"}</strong>
+          </div>
+          <p className="faint" style={{ margin: "6px 0 0" }}>{brand.trial_days}-day free trial. Nothing is charged today.</p>
+        </div>
+
+        <div className="card card-pad">
+          <h3 style={{ marginTop: 0 }}>What happens next</h3>
+          <ol className="next-steps">
+            <li><span>1</span> We create production and {Math.max(effectiveStagingCount, 1)} staging environment{effectiveStagingCount === 1 ? "" : "s"}.</li>
+            <li><span>2</span> Your code is cloned from GitHub and built in its own container.</li>
+            <li><span>3</span> A new version must pass its health check before it goes live.</li>
+            <li><span>4</span> You get a free address with HTTPS right away.</li>
+          </ol>
+          <ul className="ready-list">
+            <li className={name ? "done" : ""}>Project named</li>
+            <li className={(repoMode === "import" ? repoFullName : newRepoName) ? "done" : ""}>Repository chosen</li>
+            <li className={planId ? "done" : ""}>Plan chosen</li>
+          </ul>
+        </div>
+      </aside>
+      </div>
     </div>
   );
 }

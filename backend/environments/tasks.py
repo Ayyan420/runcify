@@ -112,6 +112,10 @@ def _finish_deploy(deployment, environment, engine, handle):
     deployment.save(update_fields=["status", "finished_at"])
     record("deployment.succeeded", deployment)
 
+    from infrastructure import dns
+
+    dns.sync_environment(environment)  # never raises; points the address at this server when it is not the wildcard's
+
 
 @shared_task(bind=True, max_retries=0)
 def resume_deployment_wait(self, deployment_id, attempt=1):

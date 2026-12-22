@@ -22,6 +22,11 @@ class Notification(TimestampedModel):
     KIND_CHOICES = [
         ("backup_failed", "Backup failed"),
         ("deployment_failed", "Deployment failed"),
+        ("environment_sleeping", "Environment asleep"),
+        ("payment_received", "Payment received"),
+        ("payment_rejected", "Payment rejected"),
+        ("alert_triggered", "Alert triggered"),
+        ("alert_resolved", "Alert resolved"),
         ("trial_ending", "Trial ending soon"),
         ("subscription_past_due", "Payment past due"),
         ("subscription_expired", "Subscription expired"),
@@ -64,3 +69,32 @@ class Notification(TimestampedModel):
 
     def __str__(self):
         return f"{self.project} -- {self.title}"
+
+
+class NotificationPreference(models.Model):
+    """One person's choice to get, or not get, an email for a kind of notification. No row = the default for that kind."""
+
+    user = models.ForeignKey("accounts.User", on_delete=models.CASCADE, related_name="notification_preferences")
+    kind = models.CharField(max_length=30)
+    email = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "kind"], name="uniq_notifpref_user_kind")]
+
+
+class EmailLog(models.Model):
+    """One row per e-mail the platform tried to send, so support can answer "did my e-mail go out?". Bodies are never stored."""
+
+    OUTCOMES = [("sent", "Sent"), ("console", "Not sent (no e-mail set up, printed to the server log)"), ("failed", "Failed")]
+    to_email = models.CharField(max_length=254, db_index=True)
+    subject = models.CharField(max_length=300)
+    outcome = models.CharField(max_length=10, choices=OUTCOMES)
+    error = models.CharField(max_length=300, blank=True)
+    attachments = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.outcome}: {self.subject} -> {self.to_email}"

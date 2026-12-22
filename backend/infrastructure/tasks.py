@@ -108,3 +108,71 @@ def check_storage_capacity() -> None:
         return
     _server_capacity_check(reserve_percent)
     _project_quota_check(reserve_percent)
+
+
+@shared_task
+def provision_server(request_id: str) -> None:
+    """Fulfils a ServerProvisionRequest (see infrastructure/cloud.py)."""
+    from infrastructure import cloud
+    from infrastructure.models import ServerProvisionRequest
+
+    req = ServerProvisionRequest.objects.select_related("account").get(pk=request_id)
+    if req.status != "queued":
+        return
+    try:
+        cloud.provision(req)
+    except Exception:
+        pass  # the reason is already stored on the request, and cleanup done
+
+
+@shared_task
+def take_server_snapshot(snapshot_id: str) -> None:
+    """Starts one whole-server snapshot (see infrastructure/cloud.py)."""
+    from infrastructure import cloud
+    from infrastructure.models import ServerSnapshot
+
+    snap = ServerSnapshot.objects.select_related("server").get(pk=snapshot_id)
+    if snap.status != "queued":
+        return
+    try:
+        cloud.take_snapshot(snap)
+    except Exception as exc:  # noqa: BLE001
+        snap.status, snap.detail = "failed", str(exc)[:490]
+        snap.save(update_fields=["status", "detail"])
+
+
+@shared_task
+def refresh_snapshots() -> None:
+    """Every 15 minutes: ask the provider how the snapshots still being made are doing."""
+    from infrastructure import cloud
+    from infrastructure.models import ServerSnapshot
+
+    for snap in ServerSnapshot.objects.filter(status="creating").select_related("server"):
+        try:
+            cloud.refresh_snapshot(snap)
+        except Exception:  # noqa: BLE001  (try again next time)
+            pass
+
+
+@shared_task
+def weekly_server_snapshots() -> int:
+    """Sunday night, only when AUTO_SERVER_SNAPSHOTS=True: snapshot every provisioned server and keep the newest AUTO_SNAPSHOT_KEEP."""
+    from django.conf import settings
+
+    from infrastructure import cloud
+    from infrastructure.models import Server, ServerSnapshot
+
+    if not getattr(settings, "AUTO_SERVER_SNAPSHOTS", False):
+        return 0
+    keep, made = max(1, int(getattr(settings, "AUTO_SNAPSHOT_KEEP", 3))), 0
+    for server in Server.objects.filter(status="active", provision_request__instance_id__gt=""):
+        snap = ServerSnapshot.objects.create(server=server, label=f"auto-{server.name}-{timezone.now():%Y%m%d}")
+        take_server_snapshot(str(snap.pk))
+        made += 1
+        old = list(ServerSnapshot.objects.filter(server=server, label__startswith="auto-", status="ready").order_by("-created_at")[keep:])
+        for o in old:
+            try:
+                cloud.delete_snapshot(o)
+            except Exception:  # noqa: BLE001
+                pass
+    return made

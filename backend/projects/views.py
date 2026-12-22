@@ -16,6 +16,7 @@ from projects.serializers import (
     ProjectMemberSerializer,
     ProjectRuntimeConfigSerializer,
 )
+from workspaces.models import Workspace
 
 
 class ProjectListCreateView(generics.ListCreateAPIView):
@@ -38,12 +39,13 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     def get_serializer_context(self):
         context = super().get_serializer_context()
         if self.request.method == "POST":
-            workspace = self.request.user.owned_workspaces.first()
+            user = self.request.user
+            # Accounts made outside signup (createsuperuser, setup_runcify) have no workspace yet.
+            workspace = user.owned_workspaces.first() or Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
             context["workspace"] = workspace
-            brand = BrandConfig.objects.first()
-            context["default_environment_domain"] = (
-                brand.default_environment_domain if brand else "apps.example.com"
-            )
+            from branding.domains import default_environment_domain
+
+            context["default_environment_domain"] = default_environment_domain()
         return context
 
     def create(self, request, *args, **kwargs):
@@ -60,6 +62,109 @@ class ProjectListCreateView(generics.ListCreateAPIView):
         return Response(output.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
+DELETE_OTP_PURPOSE = "project_delete"
+
+
+def _is_project_owner(user, project) -> bool:
+    if user.is_superuser or project.workspace.owner_id == user.pk:
+        return True
+    return ProjectMember.objects.filter(project=project, user=user, role="owner").exists()
+
+
+class ProjectDeleteRequestView(APIView):
+    """POST /projects/<id>/delete-request/ -- emails a 10-minute code to the workspace owner."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = "auth"
+
+    def post(self, request, project_id):
+        from core.otp import generate_otp
+
+        project = generics.get_object_or_404(Project.objects.alive().for_user(request.user).select_related("workspace__owner"), id=project_id)
+        if not _is_project_owner(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only the project owner can delete it."}}, status=403)
+        owner = project.workspace.owner
+        brand = BrandConfig.objects.first()
+        product = brand.product_name if brand else "Runcify"
+        code = generate_otp(DELETE_OTP_PURPOSE, str(project.id))
+        send_platform_email(
+            owner.email, f"Confirm deleting {project.name} on {product}",
+            f"{request.user.email} asked to permanently delete the project '{project.name}', its environments and its data.\n\n"
+            f"Confirmation code: {code}\n\nIt expires in 10 minutes. If this was not you, ignore this email and change your password.",
+        )
+        record("project.delete_requested", project, actor=request.user)
+        return Response({"sent": True})
+
+
+class ProjectLeaveView(APIView):
+    """POST /projects/<id>/leave/ -- a team member removes themselves. The owner cannot leave."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, project_id):
+        project = generics.get_object_or_404(Project.objects.alive().for_user(request.user).select_related("workspace"), id=project_id)
+        if project.workspace.owner_id == request.user.pk or ProjectMember.objects.filter(project=project, user=request.user, role="owner").exists():
+            return Response({"error": {"code": "owner_cannot_leave", "message": "The owner cannot leave. Delete the project instead."}}, status=409)
+        if str(request.data.get("confirm", "")).lower() != "yes":
+            return Response({"error": {"code": "confirm_required", "message": "Type yes to confirm."}}, status=400)
+        removed, _ = ProjectMember.objects.filter(project=project, user=request.user).delete()
+        if not removed:
+            return Response({"error": {"code": "not_a_member", "message": "You are not a member of this project."}}, status=404)
+        record("project.member_left", project, actor=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ProjectCloneView(ProjectListCreateView):
+    """
+    POST /projects/<id>/clone/ {name?} -- a new project with the same repo,
+    stack, database, runtime settings and plan, as a fresh project with its
+    own trial. Data and secrets are NOT copied: a clone starts empty and
+    must never inherit another project's credentials.
+    """
+
+    def get_queryset(self):  # not a list endpoint
+        return Project.objects.none()
+
+    def create(self, request, *args, **kwargs):
+        from environments.views import _project_region
+        from projects.serializers import ProjectRuntimeConfigSerializer
+
+        source = generics.get_object_or_404(
+            Project.objects.alive().for_user(request.user).select_related("subscription__plan", "runtime_config", "github_installation"),
+            id=kwargs["project_id"],
+        )
+        member = ProjectMember.objects.filter(project=source, user=request.user).first()
+        if not request.user.is_superuser and (not member or member.role not in ("owner", "admin")):
+            return Response({"error": {"code": "forbidden", "message": "Only an owner or admin can clone a project."}}, status=403)
+        gh = getattr(source, "github_installation", None)
+        sub = getattr(source, "subscription", None)
+        if not gh or not sub:
+            return Response({"error": {"code": "not_clonable", "message": "This project has no repository or plan to copy."}}, status=400)
+
+        from infrastructure.models import DeploymentRegion
+
+        # Stay in the source's region when it is a selectable one; otherwise let placement choose.
+        region = _project_region(source) or ""
+        if not DeploymentRegion.objects.filter(code=region, is_active=True).exists():
+            region = ""
+        payload = {
+            "name": (request.data.get("name") or f"{source.name} copy").strip()[:255],
+            "stack": source.stack, "stack_version": source.stack_version, "database": source.database,
+            "plan_id": str(sub.plan_id), "billing_period": sub.billing_period, "start_trial": True,
+            "installation_id": gh.installation_id, "repo_full_name": gh.repo_full_name, "default_branch": gh.default_branch,
+            "repo_source": "imported", "region": region,
+            "staging_branches": list(source.environments.filter(kind="staging").values_list("branch", flat=True)),
+        }
+        if getattr(source, "runtime_config", None):
+            payload["runtime_config"] = ProjectRuntimeConfigSerializer(source.runtime_config).data
+        serializer = self.get_serializer(data=payload)
+        serializer.is_valid(raise_exception=True)
+        project = serializer.save()
+        record("project.cloned", project, actor=request.user, source_project_id=str(source.id))
+        output = ProjectListSerializer(project, context=self.get_serializer_context())
+        return Response(output.data, status=status.HTTP_201_CREATED)
+
+
 class ProjectDetailView(generics.RetrieveDestroyAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = ProjectListSerializer
@@ -68,6 +173,24 @@ class ProjectDetailView(generics.RetrieveDestroyAPIView):
         return Project.objects.alive().for_user(self.request.user).select_related(
             "subscription", "subscription__plan", "runtime_config", "github_installation"
         )
+
+    def destroy(self, request, *args, **kwargs):
+        """
+        Deleting is irreversible, so it takes three things: the project owner
+        (or a platform superuser), the exact project name, and the one-time
+        code emailed to the workspace owner by POST .../delete-request/.
+        """
+        from core.otp import verify_otp
+
+        project = self.get_object()
+        if not _is_project_owner(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only the project owner can delete it."}}, status=403)
+        if str(request.data.get("project_name", "")).strip() != project.name.strip():
+            return Response({"error": {"code": "name_mismatch", "message": "Type the project's exact name to confirm."}}, status=400)
+        if not verify_otp(DELETE_OTP_PURPOSE, str(project.id), str(request.data.get("code", "")).strip()):
+            return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired. Request a new one."}}, status=400)
+        self.perform_destroy(project)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_destroy(self, instance):
         from deployment_engine.adapter import get_engine
@@ -96,6 +219,75 @@ class ProjectMemberListView(generics.ListAPIView):
     def get_queryset(self):
         project = generics.get_object_or_404(Project.objects.alive().for_user(self.request.user), id=self.kwargs["project_id"])
         return ProjectMember.objects.filter(project=project).select_related("user")
+
+
+def _can_manage_team(user, project) -> bool:
+    if user.is_superuser or project.workspace.owner_id == user.id:
+        return True
+    return project.members.filter(user=user, role__in=["owner", "admin"]).exists()
+
+
+class ProjectMemberDetailView(APIView):
+    """DELETE /projects/<id>/members/<member_id>/ -- remove a person from the team (and from the GitHub repository when they were added there).
+    PATCH with {github_username} -- also invite them to the repository (an empty value takes them off it)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _member(self, request, project_id, member_id):
+        project = generics.get_object_or_404(Project.objects.alive().for_user(request.user), id=project_id)
+        member = generics.get_object_or_404(ProjectMember.objects.select_related("user", "project__workspace"), id=member_id, project=project)
+        return project, member
+
+    def delete(self, request, project_id, member_id):
+        from projects import github_access
+
+        project, member = self._member(request, project_id, member_id)
+        if not _can_manage_team(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only project owners/admins can remove people."}}, status=403)
+        if member.role == "owner" or member.user_id == project.workspace.owner_id:
+            return Response({"error": {"code": "cannot_remove_owner", "message": "The owner cannot be removed."}}, status=409)
+        github = github_access.remove_member(member)
+        record("project.member.removed", project, actor=request.user)
+        member.delete()
+        return Response({"removed": True, "github": github})
+
+    def _set_role(self, request, project, member):
+        """PATCH {custom_role_id}: give the person a named role of this workspace (null takes it away; their built-in role stays)."""
+        from projects.models import CustomRole
+
+        if member.role == "owner" or member.user_id == project.workspace.owner_id:
+            return Response({"error": {"code": "cannot_change_owner", "message": "The owner's role cannot be changed."}}, status=409)
+        rid = request.data.get("custom_role_id")
+        if rid:
+            role = generics.get_object_or_404(CustomRole, id=rid, workspace=project.workspace)
+            member.custom_role, member.role = role, role.base_role
+        else:
+            member.custom_role = None
+        member.save(update_fields=["custom_role", "role"])
+        record("project.member.role_changed", project, actor=request.user)
+        return Response({"role": member.role, "custom_role_id": str(member.custom_role_id) if member.custom_role_id else None, "custom_role_name": member.custom_role.name if member.custom_role_id else ""})
+
+    def patch(self, request, project_id, member_id):
+        from github_integration.client import valid_username
+        from projects import github_access
+
+        project, member = self._member(request, project_id, member_id)
+        if not _can_manage_team(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only project owners/admins can change this."}}, status=403)
+        if "custom_role_id" in request.data:
+            return self._set_role(request, project, member)
+        username = str(request.data.get("github_username") or "").strip().lstrip("@")
+        if username and not valid_username(username):
+            return Response({"error": {"code": "bad_username", "message": "That is not a valid GitHub username."}}, status=400)
+        if member.github_username and member.github_username.lower() != username.lower():
+            github_access.remove_member(member)
+        member.github_username, member.github_state = username, ""
+        member.save(update_fields=["github_username", "github_state"])
+        if username:
+            github_access.invite_member(member)
+            member.refresh_from_db()
+        record("project.member.github_changed", project, actor=request.user)
+        return Response({"github_username": member.github_username, "github_state": member.github_state})
 
 
 class ProjectInvitationListCreateView(generics.ListCreateAPIView):
@@ -150,13 +342,17 @@ class ProjectInvitationAcceptView(APIView):
             return Response({"error": {"code": "invitation_expired", "message": "This invitation has expired."}}, status=400)
         if invitation.email.lower() != request.user.email.lower():
             return Response({"error": {"code": "wrong_user", "message": "Sign in with the invited email address to accept this invitation."}}, status=403)
-        ProjectMember.objects.update_or_create(
+        member, _ = ProjectMember.objects.update_or_create(
             project=invitation.project,
             user=request.user,
-            defaults={"role": invitation.role},
+            defaults={"role": invitation.role, "github_username": invitation.github_username},
         )
         invitation.accepted_at = timezone.now()
         invitation.save(update_fields=["accepted_at"])
+        if member.github_username:
+            from projects import github_access
+
+            github_access.invite_member(member)  # never raises
         record("project.invitation.accepted", invitation.project, actor=request.user)
         return Response({"accepted": True, "project_id": str(invitation.project.id)})
 
@@ -194,3 +390,61 @@ class ProjectRuntimeConfigView(APIView):
         serializer.save()
         record("project.runtime_config.updated", project, actor=request.user)
         return Response(serializer.data)
+
+
+class ProjectEnterpriseView(APIView):
+    """GET /projects/<id>/enterprise/ -- the Odoo Enterprise settings (the token is never returned).
+    PATCH {enterprise_repo, enterprise_branch, enterprise_token} -- the customer's own Enterprise repository (only when the platform allows it)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _project(self, request, project_id):
+        return generics.get_object_or_404(Project.objects.alive().for_user(request.user), id=project_id)
+
+    @staticmethod
+    def _data(project):
+        from infrastructure import enterprise
+
+        avail = enterprise.availability()
+        return {"edition": project.edition, "repo": project.enterprise_repo, "branch": project.enterprise_branch, "has_token": bool(project.enterprise_token),
+                "platform_source": avail["platform"], "own_source_allowed": avail["own_allowed"]}
+
+    def get(self, request, project_id):
+        return Response(self._data(self._project(request, project_id)))
+
+    def patch(self, request, project_id):
+        from infrastructure import enterprise
+
+        project = self._project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return Response({"error": {"code": "forbidden", "message": "Only project owners/admins can change this."}}, status=403)
+        if project.edition != "enterprise":
+            return Response({"error": {"code": "not_enterprise", "message": "This is not an Odoo Enterprise project."}}, status=400)
+        if not enterprise.availability()["own_allowed"]:
+            return Response({"error": {"code": "not_allowed", "message": "This platform does not accept your own Enterprise repository."}}, status=400)
+        repo = str(request.data.get("enterprise_repo", project.enterprise_repo)).strip()
+        branch = str(request.data.get("enterprise_branch", project.enterprise_branch)).strip()
+        if repo and not enterprise.SAFE_REPO.match(repo):
+            return Response({"error": {"code": "bad_repo", "message": "Use owner/name."}}, status=400)
+        if branch and not enterprise.SAFE_BRANCH.match(branch):
+            return Response({"error": {"code": "bad_branch", "message": "That branch name is not valid."}}, status=400)
+        project.enterprise_repo, project.enterprise_branch = repo, branch
+        token = str(request.data.get("enterprise_token", "")).strip()
+        if token:
+            project.enterprise_token = token
+        if not repo:
+            project.enterprise_token = ""
+        project.save(update_fields=["enterprise_repo", "enterprise_branch", "enterprise_token"])
+        record("project.enterprise_changed", project, actor=request.user)
+        return Response(self._data(project))
+
+
+class EnterpriseAvailabilityView(APIView):
+    """GET /projects/enterprise-availability/ -- can the platform serve Odoo Enterprise, and may a customer bring their own repository."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from infrastructure import enterprise
+
+        return Response(enterprise.availability())

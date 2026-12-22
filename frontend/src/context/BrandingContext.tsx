@@ -1,6 +1,7 @@
 // docs/dev/11-branding-and-white-label.md: fetched once at root, applied
 // as CSS custom properties -- "Runcify" in this codebase is only the
 // engineering codename, this is what actually renders for the customer.
+import { authorPerson } from "../author";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { branding } from "../api/endpoints";
 import type { Brand } from "../api/types";
@@ -16,6 +17,12 @@ const FALLBACK_BRAND: Brand = {
   google_oauth_client_id: "",
   currency_code: "USD",
   trial_days: 7,
+  github_login_enabled: false,
+  hero_title: "",
+  hero_subtitle: "",
+  faqs: [],
+  features: [],
+  comparison: { names: [], rows: [] },
   seo_title: "Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker",
   seo_description:
     "Deploy Odoo, Node.js, Django, FastAPI, and Docker apps with git-push simplicity. Isolated production & staging environments, automated grandfather-father-son backups with one-click staging refresh, real-time metrics, and restricted SSH access.",
@@ -23,6 +30,11 @@ const FALLBACK_BRAND: Brand = {
     "odoo hosting, odoo sh alternative, nodejs paas, django cloud deployment, fastapi hosting, docker paas, git push deploy, automated staging refresh",
   seo_og_image_url: "",
   social_links: [],
+  footer_links: [],
+  footer_tagline: "",
+  copyright_name: "",
+  show_creator_credit: true,
+  seo_twitter_handle: "",
   team_members: [],
   terms_of_service: "",
   privacy_policy: "",
@@ -60,6 +72,7 @@ function updateStructuredData(brand: Brand) {
             "lowPrice": "0",
             "offerCount": "3",
           },
+          "creator": authorPerson(),
           "featureList": [
             "Git-push zero downtime deployments",
             "Multi-stack support for Odoo, Node.js, Django, FastAPI, Flask, Dockerfile",
@@ -76,6 +89,7 @@ function updateStructuredData(brand: Brand) {
           "name": brand.product_name,
           "url": typeof window !== "undefined" ? window.location.origin : "/",
           "logo": brand.logo_url || (typeof window !== "undefined" ? `${window.location.origin}/favicon.svg` : "/favicon.svg"),
+          ...(brand.social_links?.length ? { "sameAs": brand.social_links.map((l) => l.url) } : {}),
           "contactPoint": {
             "@type": "ContactPoint",
             "contactType": "technical support",
@@ -108,7 +122,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (brand.primary_color) {
+    // The old built-in indigo counts as "not chosen": the theme's own accent shows unless the operator picked another colour.
+    if (brand.primary_color && brand.primary_color.toLowerCase() !== "#4f46e5") {
       document.documentElement.style.setProperty("--brand", brand.primary_color);
       document.documentElement.style.setProperty(
         "--brand-light",
@@ -139,12 +154,18 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     setMetaTag("name", "title", dynamicTitle);
     setMetaTag("name", "description", brand.seo_description || FALLBACK_BRAND.seo_description);
     setMetaTag("name", "keywords", brand.seo_keywords || FALLBACK_BRAND.seo_keywords);
+    setMetaTag("name", "author", brand.product_name);
     setMetaTag("property", "og:site_name", brand.product_name);
+    // The built page ships with the original project's address; point it at whoever is actually serving it.
+    const canonical = document.getElementById("canonical-url");
+    if (canonical) canonical.setAttribute("href", window.location.origin + window.location.pathname);
+    setMetaTag("property", "og:url", window.location.origin + window.location.pathname);
     setMetaTag("property", "og:title", dynamicTitle);
     setMetaTag("property", "og:description", brand.seo_description || FALLBACK_BRAND.seo_description);
     if (brand.seo_og_image_url || brand.logo_url) {
       setMetaTag("property", "og:image", brand.seo_og_image_url || brand.logo_url);
     }
+    if (brand.seo_twitter_handle) setMetaTag("name", "twitter:site", `@${brand.seo_twitter_handle.replace(/^@/, "")}`);
     setMetaTag("name", "twitter:title", dynamicTitle);
     setMetaTag("name", "twitter:description", brand.seo_description || FALLBACK_BRAND.seo_description);
     if (brand.seo_og_image_url || brand.logo_url) {

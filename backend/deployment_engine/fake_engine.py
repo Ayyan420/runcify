@@ -175,6 +175,12 @@ class FakeEngine:
     def stop(self, environment) -> None:
         _set_state(environment, running=False)
 
+    def resume(self, environment) -> None:
+        _set_state(environment, running=True)
+
+    def net_bytes(self, environment):
+        return None  # the simulator has no traffic, so nothing is ever put to sleep
+
     def inspect(self, environment) -> EnvironmentStatus:
         state = _get_state(environment)
         return EnvironmentStatus(

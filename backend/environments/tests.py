@@ -1667,7 +1667,13 @@ class ScheduledBackupPruningTests(_ProjectFixtureTestCase):
         self.assertTrue(backup.is_weekly_marker)
 
         # A second backup later the same ISO week must NOT also be marked.
-        BackupRecord.objects.filter(id=backup.id).update(created_at=datetime.now(timezone.utc) - timedelta(days=1))
-        run_scheduled_backups()
+        # Fixed dates (Wed -> Thu of one ISO week) so the result never
+        # depends on which weekday the suite happens to run on.
+        from unittest import mock
+
+        wed = datetime(2026, 1, 7, 12, 0, tzinfo=timezone.utc)
+        BackupRecord.objects.filter(id=backup.id).update(created_at=wed)
+        with mock.patch("django.utils.timezone.now", return_value=wed + timedelta(hours=25)):
+            run_scheduled_backups()
         backups = BackupRecord.objects.filter(environment=self.production, kind="scheduled").order_by("created_at")
         self.assertEqual(list(backups.values_list("is_weekly_marker", flat=True)), [True, False])

@@ -1,3 +1,4 @@
+from django.conf import settings
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -27,6 +28,12 @@ class BrandingView(APIView):
             return Response(
                 {
                     "product_name": "Runcify",
+                    "hero_title": "",
+                    "hero_subtitle": "",
+                    "faqs": [],
+                    "features": [],
+                    "comparison": {"names": [], "rows": []},
+                    "github_login_enabled": bool(settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET),
                     "logo_url": "",
                     "favicon_url": "",
                     "primary_color": "#4F46E5",
@@ -41,6 +48,11 @@ class BrandingView(APIView):
                     "seo_keywords": "odoo hosting, odoo sh alternative, nodejs paas, django hosting, fastapi cloud, docker deployment platform, git push deploy, automated backups",
                     "seo_og_image_url": "",
                     "social_links": [],
+                    "footer_links": [],
+                    "footer_tagline": "",
+                    "copyright_name": "",
+                    "show_creator_credit": True,
+                    "seo_twitter_handle": "",
                     "team_members": [],
                     "terms_of_service": "",
                     "privacy_policy": "",
@@ -65,7 +77,7 @@ class StackCatalogView(APIView):
             {
                 "results": [
                     {"stack": "node", "label": "Node.js", "subtitle": "Any modern JS app", "versions": ["22", "20", "18"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "none", "is_active": True},
-                    {"stack": "odoo", "label": "Odoo", "subtitle": "Community", "versions": ["17", "18", "19", "20"], "allowed_database_keys": ["postgres"], "default_database_key": "postgres", "is_active": True},
+                    {"stack": "odoo", "label": "Odoo", "subtitle": "Community and Enterprise", "versions": ["17", "18", "19", "20"], "allowed_database_keys": ["postgres"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_django", "label": "Django", "subtitle": "Python web framework", "versions": ["5.2", "5.1", "5.0", "4.2"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_fastapi", "label": "FastAPI", "subtitle": "Python async API", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_flask", "label": "Flask", "subtitle": "Python microframework", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},

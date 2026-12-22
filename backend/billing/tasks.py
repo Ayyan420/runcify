@@ -30,6 +30,12 @@ def nightly_reconciliation():
     _escalate_past_due()
     _bill_extra_usage()
     _reminder_emails()
+    from billing.manual import run_manual_lifecycle
+
+    run_manual_lifecycle()
+    from billing.custom_invoices import send_reminders
+
+    send_reminders()
 
 
 def _expire_overdue_trials():

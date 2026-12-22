@@ -13,7 +13,9 @@ from django.urls import reverse_lazy
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = config("DJANGO_SECRET_KEY", default="dev-insecure-key-change-me")
+_DEV_SECRET_KEY = "dev-insecure-key-change-me"
+_DEV_FIELD_KEY = "_e8NqiTTalZXE_8ysHvUoMMMhJx03EvOvC7Pvs0uSIA="
+SECRET_KEY = config("DJANGO_SECRET_KEY", default=_DEV_SECRET_KEY)
 # Defaulting to True here would mean a deploy that forgets to set DEBUG
 # explicitly silently runs in debug mode in production (stack traces with
 # secrets/source to any visitor) -- the safe default is off, and local dev
@@ -23,9 +25,26 @@ ALLOWED_HOSTS = config("DJANGO_ALLOWED_HOSTS", default="localhost,127.0.0.1", ca
 
 # encrypted_model_fields requires a urlsafe base64 Fernet key --
 # generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-FIELD_ENCRYPTION_KEY = config(
-    "FIELD_ENCRYPTION_KEY", default="_e8NqiTTalZXE_8ysHvUoMMMhJx03EvOvC7Pvs0uSIA="
-)
+FIELD_ENCRYPTION_KEY = config("FIELD_ENCRYPTION_KEY", default=_DEV_FIELD_KEY)
+
+# Secure by default: the development fallbacks above are public (they are in
+# this repository), so a deployment running with DEBUG off must supply its own.
+if not DEBUG:
+    from django.core.exceptions import ImproperlyConfigured
+
+    _missing = [
+        name
+        for name, value, dev in (
+            ("DJANGO_SECRET_KEY", SECRET_KEY, _DEV_SECRET_KEY),
+            ("FIELD_ENCRYPTION_KEY", FIELD_ENCRYPTION_KEY, _DEV_FIELD_KEY),
+        )
+        if value == dev
+    ]
+    if _missing:
+        raise ImproperlyConfigured(
+            "Refusing to start with DEBUG off: set " + " and ".join(_missing) + " to your own secret value(s). "
+            "Generate a Fernet key with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
 
 # Django's production checklist (manage.py check --deploy) items that have
 # a safe code-level default: off in local dev (DEBUG=True over plain
@@ -66,9 +85,11 @@ INSTALLED_APPS = [
     "audit",
     "infrastructure",
     "notifications",
+    "support",
 ]
 
 MIDDLEWARE = [
+    "environments.waker.WakeOnVisitMiddleware",  # no-op unless WAKE_ON_VISIT=True
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -139,6 +160,8 @@ USE_TZ = True
 STATIC_URL = "static/"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+# Payment receipts: never served publicly, only through an authenticated view.
+PRIVATE_MEDIA_ROOT = config("PRIVATE_MEDIA_ROOT", default=str(BASE_DIR / "private_media"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
@@ -170,6 +193,8 @@ REST_FRAMEWORK = {
         "otp_verify": "10/hour",
         "auth": "10/minute",
         "contact_form": "5/hour",
+        "payment_submit": "20/hour",
+        "support_write": "40/hour",
     },
 }
 
@@ -219,6 +244,12 @@ CELERY_TIMEZONE = "UTC"
 
 # Deployment engine -- docs/dev/05-deployment-engine-adapter.md
 DEPLOYMENT_ENGINE = config("DEPLOYMENT_ENGINE", default="fake")
+if not DEBUG and DEPLOYMENT_ENGINE == "fake" and not config("ALLOW_FAKE_ENGINE", default=False, cast=bool):
+    from django.core.exceptions import ImproperlyConfigured
+
+    raise ImproperlyConfigured(
+        "DEPLOYMENT_ENGINE=fake only simulates deploys. Set a real engine, or ALLOW_FAKE_ENGINE=True for a demo."
+    )
 
 # Restricted SSH shell gateway -- docs/dev/19-restricted-shell.md.
 # 127.0.0.1 by default deliberately: this is the address the dashboard
@@ -233,6 +264,10 @@ SSH_GATEWAY_PORT = config("SSH_GATEWAY_PORT", default=2222, cast=int)
 # Same 127.0.0.1-by-default reasoning as SSH_GATEWAY_HOST above.
 TERM_GATEWAY_HOST = config("TERM_GATEWAY_HOST", default="127.0.0.1")
 TERM_GATEWAY_PORT = config("TERM_GATEWAY_PORT", default=2223, cast=int)
+# Address the BROWSER uses to reach the shell gateway. Empty = ws://TERM_GATEWAY_HOST:PORT, which only works
+# when the browser runs on the same machine (local development). In production set it to a wss:// URL
+# routed to the gateway, for example wss://paas.example.com/ws/term/ (docker-compose.prod.yml does).
+TERM_GATEWAY_PUBLIC_URL = config("TERM_GATEWAY_PUBLIC_URL", default="")
 
 # GitHub App -- docs/install/07-secrets-and-integrations.md
 GITHUB_APP_ID = config("GITHUB_APP_ID", default="")
@@ -241,6 +276,25 @@ GITHUB_APP_PRIVATE_KEY = config("GITHUB_APP_PRIVATE_KEY", default="")
 GITHUB_APP_WEBHOOK_SECRET = config("GITHUB_APP_WEBHOOK_SECRET", default="")
 GITHUB_APP_CLIENT_ID = config("GITHUB_APP_CLIENT_ID", default="")
 GITHUB_APP_CLIENT_SECRET = config("GITHUB_APP_CLIENT_SECRET", default="")
+# Backups are AES-256-GCM encrypted. Defaults to a key derived from FIELD_ENCRYPTION_KEY; set your own to separate the two.
+BACKUP_ENCRYPTION_KEY = config("BACKUP_ENCRYPTION_KEY", default="")
+# Traefik JSON access log the worker reads for request rate and slow routes (environments/accesslog.py). Empty = off.
+# Start a sleeping site when someone opens its address (docs/dev/24-wake-on-visit.md).
+WAKE_ON_VISIT = config("WAKE_ON_VISIT", default=False, cast=bool)
+TRAEFIK_ACCESS_LOG = config("TRAEFIK_ACCESS_LOG", default="")
+BACKUP_LOCAL_DIR = config("BACKUP_LOCAL_DIR", default=str(BASE_DIR / "backups"))
+
+# Cloud server provisioning spends real money, so it is off until an operator switches it on.
+ALLOW_CLOUD_PROVISIONING = config("ALLOW_CLOUD_PROVISIONING", default=False, cast=bool)
+# Weekly whole-server snapshots of cloud-provisioned servers (costs provider storage); keeps the newest AUTO_SNAPSHOT_KEEP per server.
+AUTO_SERVER_SNAPSHOTS = config("AUTO_SERVER_SNAPSHOTS", default=False, cast=bool)
+AUTO_SNAPSHOT_KEEP = config("AUTO_SNAPSHOT_KEEP", default=3, cast=int)
+PROVISION_SSH_KEY_PATH = config("PROVISION_SSH_KEY_PATH", default="")  # private key; its .pub is installed on new servers
+
+# Free environment addresses are <name>.<this domain> unless Branding sets its own.
+DEFAULT_ENVIRONMENT_DOMAIN = config("DEFAULT_ENVIRONMENT_DOMAIN", default="apps.example.com")
+# Direct visits to /admin/login/ carry no ?next=, so without this staff land on a 404 (/accounts/profile/).
+LOGIN_REDIRECT_URL = "/admin/"
 FRONTEND_URL = config("FRONTEND_URL", default="http://localhost:5173")
 
 # environments/odoo_tasks.py builds each Odoo project's Dockerfile
@@ -280,6 +334,8 @@ def _nav(title, icon, viewname):
     return {"title": title, "icon": icon, "link": reverse_lazy(viewname)}
 
 
+from django.templatetags.static import static  # noqa: E402
+
 UNFOLD = {
     "SITE_TITLE": "Runcify Ops",
     "SITE_HEADER": "Runcify Ops Panel",
@@ -287,12 +343,16 @@ UNFOLD = {
     "SHOW_HISTORY": True,
     "SHOW_VIEW_ON_SITE": True,
     "THEME": "light",
+    # Search anything from one box (Ctrl/Cmd+K): pages and, with search_models, the records of every model that has search_fields.
+    "COMMAND": {"search_models": True, "show_history": True},
+    "STYLES": [lambda request: static("admin-theme.css")],
+    "LOGIN": {"image": lambda request: static("admin-login.svg")},
     "COLORS": {
         "primary": {
-            "50": "236 253 245", "100": "209 250 229", "200": "167 243 208",
-            "300": "110 231 183", "400": "52 211 153", "500": "16 185 129",
-            "600": "5 150 105", "700": "4 120 87", "800": "6 95 70",
-            "900": "6 78 59", "950": "2 44 34",
+            "50": "254 242 236", "100": "253 228 214", "200": "251 200 174",
+            "300": "248 161 120", "400": "240 119 72", "500": "228 73 27",
+            "600": "193 55 17", "700": "156 44 16", "800": "125 40 18",
+            "900": "104 36 18", "950": "57 17 7",
         },
     },
     # core/dashboard.py: replaces the default flat app/model list with a
@@ -329,11 +389,14 @@ UNFOLD = {
                     _nav("Projects", "deployed_code", "admin:projects_project_changelist"),
                     _nav("Project members", "groups", "admin:projects_projectmember_changelist"),
                     _nav("Project invitations", "mail", "admin:projects_projectinvitation_changelist"),
+                    _nav("Custom roles", "admin_panel_settings", "admin:projects_customrole_changelist"),
                     _nav("Environments", "layers", "admin:environments_environment_changelist"),
                     _nav("Deployments", "rocket_launch", "admin:environments_deployment_changelist"),
                     _nav("Domains", "public", "admin:environments_domain_changelist"),
                     _nav("Secrets", "lock", "admin:environments_secret_changelist"),
                     _nav("Backups", "backup", "admin:environments_backuprecord_changelist"),
+                    _nav("Backup access grants", "key", "admin:environments_backupgrant_changelist"),
+                    _nav("Backup access requests", "lock_open", "admin:environments_backupaccessrequest_changelist"),
                 ],
             },
             {
@@ -344,6 +407,9 @@ UNFOLD = {
                     _nav("Pricing rules", "price_change", "admin:billing_pricingrule_changelist"),
                     _nav("Subscriptions", "receipt_long", "admin:billing_subscription_changelist"),
                     _nav("Invoices", "payments", "admin:billing_invoice_changelist"),
+                    _nav("Invoices from us", "request_quote", "admin:billing_custominvoice_changelist"),
+                    _nav("Bank transfer methods", "account_balance", "admin:billing_manualpaymentmethod_changelist"),
+                    _nav("Bank transfer payments", "price_check", "admin:billing_manualpayment_changelist"),
                 ],
             },
             {
@@ -351,9 +417,14 @@ UNFOLD = {
                 "collapsible": True,
                 "items": [
                     _nav("Servers", "dns", "admin:infrastructure_server_changelist"),
+                    _nav("Server snapshots", "photo_camera", "admin:infrastructure_serversnapshot_changelist"),
+                    _nav("Server requests (cloud)", "add_to_queue", "admin:infrastructure_serverprovisionrequest_changelist"),
                     _nav("Cloud provider accounts", "cloud", "admin:infrastructure_cloudprovideraccount_changelist"),
                     _nav("Deployment regions", "map", "admin:infrastructure_deploymentregion_changelist"),
                     _nav("Integration credentials", "vpn_key", "admin:infrastructure_integrationcredential_changelist"),
+                    _nav("DNS provider", "language", "admin:infrastructure_dnsprovider_changelist"),
+                    _nav("DNS records", "travel_explore", "admin:infrastructure_manageddnsrecord_changelist"),
+                    _nav("Odoo Enterprise source", "workspace_premium", "admin:infrastructure_enterprisesource_changelist"),
                 ],
             },
             {
@@ -375,6 +446,10 @@ UNFOLD = {
                     _nav("Social links", "share", "admin:branding_sociallink_changelist"),
                     _nav("Team members", "badge", "admin:branding_teammember_changelist"),
                     _nav("Contact messages", "forum", "admin:branding_contactmessage_changelist"),
+                    _nav("Home page FAQ", "quiz", "admin:branding_faqitem_changelist"),
+                    _nav("Home page feature cards", "view_module", "admin:branding_featurecard_changelist"),
+                    _nav("Comparison table", "compare", "admin:branding_comparisonrow_changelist"),
+                    _nav("Support tickets", "support_agent", "admin:support_ticket_changelist"),
                     _nav("Platform backups", "backup", "admin:branding_platformbackuprecord_changelist"),
                 ],
             },
@@ -384,6 +459,8 @@ UNFOLD = {
                 "items": [
                     _nav("Notifications", "notifications", "admin:notifications_notification_changelist"),
                     _nav("Audit events", "fact_check", "admin:audit_auditevent_changelist"),
+                    _nav("E-mail log", "outgoing_mail", "admin:notifications_emaillog_changelist"),
+                    _nav("Job heartbeats", "monitor_heart", "admin:core_jobheartbeat_changelist"),
                 ],
             },
         ],

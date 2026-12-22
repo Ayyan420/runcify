@@ -11,6 +11,8 @@ import {
   FileText,
   Gauge,
   GitBranch,
+  ChevronDown,
+  Copy,
   Globe,
   HardDrive,
   History,
@@ -33,8 +35,9 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { billing, environments as environmentsApi, projects as projectsApi } from "../api/endpoints";
+import type { CustomRole, EnterpriseInfo } from "../api/types";
 import type {
   Backup,
   DateRange,
@@ -59,6 +62,7 @@ import { ApiError } from "../api/client";
 import { BarChart } from "../components/BarChart";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { DateRangeSelector } from "../components/DateRangeSelector";
+import { BackupAccessCard } from "../components/BackupAccessCard";
 import { EmbeddedTerminal } from "../components/EmbeddedTerminal";
 import { EmptyState } from "../components/EmptyState";
 import { AsyncButton } from "../components/AsyncButton";
@@ -66,6 +70,10 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Skeleton } from "../components/Skeleton";
 import { StackIcon, stackLabel } from "../components/StackIcon";
 import { StatusPill } from "../components/StatusPill";
+import { UptimeCard } from "../components/UptimeCard";
+import { DangerZone } from "../components/DangerZone";
+import { BuildLogPanel } from "../components/BuildLogPanel";
+import { CloneDialog } from "../components/CloneDialog";
 import { useToast } from "../context/ToastContext";
 
 type Tab = "overview" | "monitor" | "deployments" | "logs" | "shell" | "backups" | "domains" | "settings" | "team";
@@ -90,15 +98,38 @@ function OverviewTab({
   deploying,
   onRefreshStaging,
   refreshingStaging,
+  onChanged,
+  onGo,
 }: {
   env: Environment;
+  onChanged: () => void;
+  onGo?: (tab: Tab) => void;
   onRedeploy: () => void;
   deploying: boolean;
   onRefreshStaging: () => void;
   refreshingStaging: boolean;
 }) {
   const domain = primaryDomain(env);
+  const toast = useToast();
   const [confirmRefresh, setConfirmRefresh] = useState(false);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [latest, setLatest] = useState<Deployment | null | undefined>(undefined);
+  useEffect(() => {
+    setLatest(undefined);
+    environmentsApi.deployments(env.id).then((r) => setLatest(r.results[0] ?? null)).catch(() => setLatest(null));
+  }, [env.id, env.status]);
+  const power = async (action: "sleep" | "wake") => {
+    setPowerBusy(true);
+    try {
+      await environmentsApi[action](env.id);
+      toast(action === "wake" ? "Environment is starting." : "Environment is asleep.", "success");
+      onChanged();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : `Could not ${action} the environment.`, "error");
+    } finally {
+      setPowerBusy(false);
+    }
+  };
 
   return (
     <div className="card card-pad">
@@ -134,6 +165,16 @@ function OverviewTab({
               {refreshingStaging ? "Rebuilding…" : confirmRefresh ? "Confirm rebuild?" : "Refresh from production"}
             </button>
           )}
+          {env.status === "sleeping" && (
+            <button className="btn" onClick={() => power("wake")} disabled={powerBusy}>
+              {powerBusy ? "Waking…" : "Wake"}
+            </button>
+          )}
+          {env.kind !== "production" && env.status === "running" && (
+            <button className="btn btn-secondary" onClick={() => power("sleep")} disabled={powerBusy} title="Stop it to save resources. Data is kept.">
+              Sleep
+            </button>
+          )}
           <button className="btn btn-secondary" onClick={onRedeploy} disabled={deploying}>
             <RefreshCw size={14} className={deploying ? "spin" : ""} />
             {deploying ? "Deploying…" : "Redeploy"}
@@ -144,23 +185,41 @@ function OverviewTab({
       {env.kind === "staging" && (
         <p className="muted" style={{ marginBottom: 16 }}>
           Rebuilds this environment from production's latest backup and neutralizes outbound
-          integrations (mail, cron jobs, payment keys, webhooks) so nothing fires for real. See
-          docs/dev/06-odoo-pipeline.md.
+          integrations (mail, cron jobs, payment keys, webhooks) so nothing fires for real. Staging
+          goes to sleep after a quiet period to save resources; press Wake to start it again.
         </p>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
-        <div>
-          <div className="faint" style={{ marginBottom: 2 }}>Region</div>
-          <div style={{ fontWeight: 600 }}>{env.region ?? "—"}</div>
+      <div className="meta-tiles">
+        <div className="meta-tile"><Globe size={16} /><div><div className="faint">Region</div><strong>{env.region ?? "—"}</strong></div></div>
+        <div className="meta-tile"><ShieldCheck size={16} /><div><div className="faint">SSL</div><strong style={{ textTransform: "capitalize" }}>{domain?.ssl_status ?? "—"}</strong></div></div>
+        <div className="meta-tile"><History size={16} /><div><div className="faint">Created</div><strong>{timeAgo(env.created_at)}</strong></div></div>
+        {domain?.hostname && (
+          <button type="button" className="meta-tile meta-copy" title="Copy the address" onClick={() => { navigator.clipboard?.writeText(`https://${domain.hostname}`); }}>
+            <Copy size={16} /><div><div className="faint">Address</div><strong>Copy link</strong></div>
+          </button>
+        )}
+      </div>
+      <div className="overview-grid">
+        <div className="card card-pad">
+          <h3 style={{ marginTop: 0 }}>Latest deployment</h3>
+          {latest === undefined && <p className="faint">Loading…</p>}
+          {latest === null && <p className="muted">Nothing has been deployed here yet. Press Redeploy, or push to the {env.branch} branch.</p>}
+          {latest && (
+            <div className="latest-deploy">
+              <StatusPill status={latest.status} />
+              <div>
+                <div style={{ fontWeight: 700 }}>{latest.commit_message || "Manual deploy"}</div>
+                <div className="faint">{latest.git_commit_sha.slice(0, 7)} · {latest.triggered_by}{latest.commit_author ? ` · ${latest.commit_author}` : ""} · {timeAgo(latest.created_at)}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onGo?.("deployments")}>History</button>
+            </div>
+          )}
         </div>
-        <div>
-          <div className="faint" style={{ marginBottom: 2 }}>SSL</div>
-          <div style={{ fontWeight: 600, textTransform: "capitalize" }}>{domain?.ssl_status ?? "—"}</div>
-        </div>
-        <div>
-          <div className="faint" style={{ marginBottom: 2 }}>Created</div>
-          <div style={{ fontWeight: 600 }}>{timeAgo(env.created_at)}</div>
+        <div className="quick-grid" aria-label="Jump to">
+          {([["logs", FileText, "Read the logs"], ["backups", Archive, "Backups"], ["shell", Terminal, "Open a shell"], ["domains", Globe, "Domains"]] as const).map(([k, Icon, label]) => (
+            <button key={k} type="button" className="quick-tile" onClick={() => onGo?.(k as Tab)}><Icon size={18} /><span>{label}</span></button>
+          ))}
         </div>
       </div>
     </div>
@@ -427,10 +486,17 @@ function DeploymentsTab({ environmentId }: { environmentId: string }) {
 
   if (!deployments) return <Skeleton height={120} />;
   if (deployments.length === 0) {
-    return <EmptyState icon={History} title="No deployments yet" description="Push a commit or trigger a redeploy to see history here." />;
+    return (
+      <>
+        <BuildLogPanel environmentId={environmentId} />
+        <EmptyState icon={History} title="No deployments yet" description="Push a commit or trigger a redeploy to see history here." />
+      </>
+    );
   }
 
   return (
+    <>
+    <BuildLogPanel environmentId={environmentId} />
     <div className="card">
       <table>
         <thead>
@@ -472,6 +538,7 @@ function DeploymentsTab({ environmentId }: { environmentId: string }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
@@ -483,6 +550,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
   const [range, setRange] = useState<DateRange>("24h");
   const [level, setLevel] = useState<string | undefined>(undefined);
   const [live, setLive] = useState(false);
+  const [logError, setLogError] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef(false);
 
@@ -491,6 +559,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
       const el = scrollRef.current;
       const wasNearBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight < 40 : true;
       return environmentsApi.logs(environmentId, range, level).then((res) => {
+        setLogError("");
         const sorted = [...res.lines].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
         setLines(sorted);
         // docs from the user's report: a live-updating log view that
@@ -503,7 +572,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
             el.scrollTop = el.scrollHeight;
           }
         });
-      });
+      }).catch((err) => setLogError(err instanceof Error ? err.message : "Logs are not available right now."));
     },
     [environmentId, range, level]
   );
@@ -526,6 +595,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
   };
 
   const canLoadOlder = LOG_RANGE_ORDER.indexOf(range) < LOG_RANGE_ORDER.length - 1;
+  const logErrorNote = logError ? <p className="muted" role="status">{logError}</p> : null;
   const onLoadOlder = () => {
     const next = LOG_RANGE_ORDER[LOG_RANGE_ORDER.indexOf(range) + 1];
     if (next) setRange(next);
@@ -533,6 +603,7 @@ function LogsTab({ environmentId }: { environmentId: string }) {
 
   return (
     <div>
+      {logErrorNote}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <DateRangeSelector value={range} onChange={setRange} />
@@ -724,6 +795,7 @@ function ShellTab({ environmentId }: { environmentId: string }) {
 }
 
 function BackupsTab({
+  projectId,
   environmentId,
   isProduction,
   canManageBackups,
@@ -732,6 +804,7 @@ function BackupsTab({
   allEnvironments = [],
   onRestored,
 }: {
+  projectId: string;
   environmentId: string;
   isProduction: boolean;
   canManageBackups: boolean;
@@ -742,6 +815,7 @@ function BackupsTab({
 }) {
   const toast = useToast();
   const [backups, setBackups] = useState<Backup[] | null>(null);
+  const [accessLevel, setAccessLevel] = useState("all");
   const [creating, setCreating] = useState(false);
 
   // Staging Restore Confirmation Modal State
@@ -951,6 +1025,7 @@ function BackupsTab({
 
   return (
     <div>
+      {accessLevel === "all" && (
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 12 }}>
         <button className="btn btn-secondary btn-sm" onClick={onCreate} disabled={creating}>
           <Archive size={13} />
@@ -961,10 +1036,13 @@ function BackupsTab({
           Import database
         </button>
       </div>
+      )}
+
+      <BackupAccessCard projectId={projectId} onChange={(l) => setAccessLevel(l)} />
 
       {!backups ? (
         <Skeleton height={120} />
-      ) : backups.length === 0 ? (
+      ) : backups.length === 0 && accessLevel !== "all" ? null : backups.length === 0 ? (
         <EmptyState
           icon={Archive}
           title="No backups yet"
@@ -1971,9 +2049,106 @@ function ProjectRuntimeSettings({ project }: { project: Project }) {
   );
 }
 
+function EnterpriseCard({ project }: { project: Project }) {
+  const toast = useToast();
+  const [info, setInfo] = useState<EnterpriseInfo | null>(null);
+  const [form, setForm] = useState({ repo: "", branch: "", token: "" });
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    projectsApi.enterprise(project.id).then((d) => { setInfo(d); setForm({ repo: d.repo, branch: d.branch, token: "" }); }).catch(() => setInfo(null));
+  }, [project.id]);
+  if (!info) return null;
+  const canEdit = project.current_user_role === "owner" || project.current_user_role === "admin";
+  return (
+    <div className="card card-pad" style={{ marginBottom: 18 }}>
+      <h3 style={{ marginTop: 0 }}>Odoo Enterprise</h3>
+      <p className="muted">The Enterprise addons for your Odoo version are added to your app each time it is built. The subscription is yours to hold with Odoo.</p>
+      <p>{info.platform_source ? "The platform provides the Enterprise addons." : "The platform does not provide the addons."}{info.repo ? ` Building from ${info.repo}${info.branch ? ` (${info.branch})` : ""}.` : ""}</p>
+      {info.own_source_allowed ? (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            try {
+              const d = await projectsApi.saveEnterprise(project.id, { enterprise_repo: form.repo.trim(), enterprise_branch: form.branch.trim(), ...(form.token.trim() ? { enterprise_token: form.token.trim() } : {}) });
+              setInfo(d);
+              setForm({ repo: d.repo, branch: d.branch, token: "" });
+              toast("Enterprise settings saved. They apply from the next deploy.", "success");
+            } catch (err) {
+              toast(err instanceof Error ? err.message : "Could not save", "error");
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <div className="runtime-grid">
+            <div className="form-field"><label>Your Enterprise repository</label><input className="input mono" disabled={!canEdit} placeholder="owner/name (empty = the platform's)" value={form.repo} onChange={(e) => setForm({ ...form, repo: e.target.value })} /></div>
+            <div className="form-field"><label>Branch</label><input className="input mono" disabled={!canEdit} placeholder="blank = Odoo version" value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} /></div>
+            <div className="form-field"><label>Access token {info.has_token ? "(saved, type to replace)" : ""}</label><input className="input mono" type="password" autoComplete="off" disabled={!canEdit} value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} /></div>
+          </div>
+          {canEdit && <button className="btn btn-sm" disabled={saving}>{saving ? "Saving…" : "Save Enterprise settings"}</button>}
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+function ProjectAdvancedCard({ project, env }: { project: Project; env: Environment }) {
+  const toast = useToast();
+  const [ver, setVer] = useState<{ options: string[]; version: string; locked: string } | null>(null);
+  const [pick, setPick] = useState("");
+  const [label, setLabel] = useState("");
+  const [gh, setGh] = useState<Awaited<ReturnType<typeof projectsApi.githubStatus>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    projectsApi.versionInfo(project.id).then((v) => { setVer(v); setPick(v.version); }).catch(() => {});
+    projectsApi.githubStatus(project.id).then(setGh).catch(() => {});
+  }, [project.id]);
+  const act = async (fn: () => Promise<{ message: string }>) => {
+    setBusy(true);
+    try { toast((await fn()).message, "success"); } catch (e) { toast(e instanceof Error ? e.message : "Could not save", "error"); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 18 }}>
+      <h3 style={{ marginTop: 0 }}>Version, address and GitHub</h3>
+      <div className="runtime-grid">
+        <div className="form-field">
+          <label>{project.stack === "odoo" ? "Odoo" : "Runtime"} version</label>
+          {ver?.locked ? <p className="muted">{ver.locked}</p> : (
+            <div style={{ display: "flex", gap: 8 }}>
+              <select className="input" value={pick} onChange={(e) => setPick(e.target.value)}>{(ver?.options.length ? ver.options : [ver?.version ?? ""]).map((o) => <option key={o}>{o}</option>)}</select>
+              <button className="btn btn-sm" disabled={busy || !ver || pick === ver.version} onClick={() => act(() => projectsApi.setVersion(project.id, pick))}>Save</button>
+            </div>
+          )}
+        </div>
+        <div className="form-field">
+          <label>Public address (the part before the platform domain)</label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input className="input mono" placeholder="my-shop" value={label} onChange={(e) => setLabel(e.target.value.toLowerCase())} />
+            <button className="btn btn-sm" disabled={busy || label.length < 3} onClick={() => act(() => projectsApi.setAddress(project.id, env.id, label))}>Rename</button>
+          </div>
+          <span className="faint">Redeploy afterwards. Your own domains are under Domains.</span>
+        </div>
+        <div className="form-field">
+          <label>GitHub connection</label>
+          {!gh ? <span className="faint">Checking…</span> : !gh.connected ? <span className="muted">Not connected.</span> : (
+            <div>
+              <div><span className={`pill pill-${gh.access === "ok" ? "success" : gh.access === "failed" ? "danger" : "neutral"}`}>{gh.access === "ok" ? "Repository reachable" : gh.access === "failed" ? "Cannot reach it" : "Manual connection"}</span> {gh.repo}</div>
+              {gh.detail && <div className="faint">{gh.detail}</div>}
+              <div className="faint">{gh.last_webhook_at ? `GitHub last pushed us an event ${new Date(gh.last_webhook_at).toLocaleString()}.` : "No push event from GitHub received yet."}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProjectSettingsTab({ project, env }: { project: Project; env: Environment }) {
   return (
     <div>
+      <ProjectAdvancedCard project={project} env={env} />
+      {project.edition === "enterprise" && <EnterpriseCard project={project} />}
       <ProjectRuntimeSettings project={project} />
       <EnvironmentSettingsTab env={env} />
     </div>
@@ -1986,7 +2161,23 @@ function TeamTab({ projectId }: { projectId: string }) {
   const [invitations, setInvitations] = useState<ProjectInvitation[] | null>(null);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ProjectInvitation["role"]>("developer");
+  const [github, setGithub] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [roles, setRoles] = useState<CustomRole[]>([]);
+  const [roleForm, setRoleForm] = useState({ name: "", base_role: "developer", production_access: true });
+  const loadRoles = useCallback(() => { projectsApi.roles().then(setRoles).catch(() => setRoles([])); }, []);
+  useEffect(() => { loadRoles(); }, [loadRoles]);
+
+  const removeMember = async (m: ProjectMember) => {
+    if (!window.confirm(`Remove ${m.email} from this project?${m.github_username ? " They will also be taken off the GitHub repository." : ""}`)) return;
+    try {
+      await projectsApi.removeMember(projectId, m.id);
+      toast(`${m.email} was removed`, "success");
+      load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Could not remove this person.", "error");
+    }
+  };
 
   const load = useCallback(() => {
     projectsApi.members(projectId).then((res) => setMembers(res.results));
@@ -2001,8 +2192,9 @@ function TeamTab({ projectId }: { projectId: string }) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await projectsApi.invite(projectId, { email: email.trim(), role });
+      await projectsApi.invite(projectId, { email: email.trim(), role, github_username: github.trim() || undefined });
       setEmail("");
+      setGithub("");
       toast("Invitation created for this project", "success");
       load();
     } catch (err) {
@@ -2020,7 +2212,8 @@ function TeamTab({ projectId }: { projectId: string }) {
           <p className="muted">The invited user will only see this project and the features allowed by their role.</p>
         </div>
         <input className="input" type="email" placeholder="developer@company.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <select className="input" value={role} onChange={(e) => setRole(e.target.value as ProjectInvitation["role"])}>
+        <input className="input" placeholder="GitHub username (optional)" aria-label="GitHub username" value={github} onChange={(e) => setGithub(e.target.value)} />
+        <select className="input" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as ProjectInvitation["role"])}>
           <option value="admin">Admin</option>
           <option value="developer">Developer</option>
           <option value="tester">Tester</option>
@@ -2031,6 +2224,28 @@ function TeamTab({ projectId }: { projectId: string }) {
           {submitting ? "Inviting…" : "Invite"}
         </button>
       </form>
+
+      <div className="card card-pad" style={{ margin: "16px 0" }}>
+        <h3 style={{ marginTop: 0 }}>Your named roles</h3>
+        <p className="muted">Build a role on a built-in one, for example a contractor who can work on staging but never touch production. Give it to people in the table above.</p>
+        {roles.length > 0 && (
+          <ul className="role-chips">
+            {roles.map((r) => (
+              <li key={r.id}><strong>{r.name}</strong> <span className="faint">{r.base_role.replace("_", " ")}{r.production_access ? "" : ", no production"} · {r.members} {r.members === 1 ? "person" : "people"}</span>
+                <button className="btn btn-ghost btn-sm" aria-label={`Delete role ${r.name}`} onClick={async () => { if (window.confirm(`Delete the role ${r.name}? People keep their built-in role.`)) { await projectsApi.deleteRole(r.id); loadRoles(); load(); } }}>Delete</button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form className="invite-card" onSubmit={async (e) => { e.preventDefault(); try { await projectsApi.createRole(roleForm); setRoleForm({ ...roleForm, name: "" }); toast("Role created", "success"); loadRoles(); } catch (err) { toast(err instanceof Error ? err.message : "Could not create the role", "error"); } }}>
+          <input className="input" required minLength={2} maxLength={40} placeholder="Role name, e.g. Contractor" aria-label="Role name" value={roleForm.name} onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })} />
+          <select className="input" aria-label="Built on" value={roleForm.base_role} onChange={(e) => setRoleForm({ ...roleForm, base_role: e.target.value })}>
+            <option value="admin">Built on Admin</option><option value="developer">Built on Developer</option><option value="tester">Built on Tester</option><option value="billing_viewer">Built on Billing viewer</option>
+          </select>
+          <label className="check-row"><input type="checkbox" checked={roleForm.production_access} onChange={(e) => setRoleForm({ ...roleForm, production_access: e.target.checked })} /> May touch production</label>
+          <button className="btn btn-sm">Create role</button>
+        </form>
+      </div>
 
       <div className="role-help-grid">
         <div><strong>Admin</strong><span>Deploy, shell, manage staging/development branches, domains, variables, backups, and invites.</span></div>
@@ -2046,19 +2261,36 @@ function TeamTab({ projectId }: { projectId: string }) {
               <tr>
                 <th>Member</th>
                 <th>Role</th>
+                <th>GitHub</th>
                 <th>Joined</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
               {!members ? (
-                <tr><td colSpan={3}><Skeleton height={32} /></td></tr>
+                <tr><td colSpan={5}><Skeleton height={32} /></td></tr>
               ) : members.length === 0 ? (
-                <tr><td colSpan={3} className="muted">No members yet.</td></tr>
+                <tr><td colSpan={5} className="muted">No members yet.</td></tr>
               ) : members.map((m) => (
                 <tr key={m.id}>
                   <td>{m.email}</td>
-                  <td style={{ textTransform: "capitalize" }}>{m.role.replace("_", " ")}</td>
+                  <td style={{ textTransform: "capitalize" }}>
+                    {m.role === "owner" || roles.length === 0 ? (m.custom_role_name || m.role.replace("_", " ")) : (
+                      <select className="input" aria-label={`Role of ${m.email}`} value={m.custom_role_id ?? ""} onChange={async (e) => { try { await projectsApi.setMemberRole(projectId, m.id, e.target.value || null); toast("Role updated", "success"); load(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change the role", "error"); } }}>
+                        <option value="">{m.role.replace("_", " ")} (built in)</option>
+                        {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                      </select>
+                    )}
+                  </td>
+                  <td className="muted" title="GitHub emails the person an invitation to accept; we cannot see whether they did.">
+                    {m.github_username ? `${m.github_username} · ${m.github_state === "failed" ? "GitHub failed" : m.github_state === "added" ? "has access" : "invited"}` : "—"}
+                  </td>
                   <td className="muted">{timeAgo(m.created_at)}</td>
+                  <td>
+                    {m.role !== "owner" && (
+                      <button className="btn btn-secondary btn-sm" onClick={() => removeMember(m)} aria-label={`Remove ${m.email}`}>Remove</button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -2269,6 +2501,9 @@ function AddOnStepper({
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
+  const navigate = useNavigate();
+  const [cloning, setCloning] = useState(false);
+  const [cloneOpen, setCloneOpen] = useState(false);
   const [project, setProject] = useState<Project | null>(null);
   const [envs, setEnvs] = useState<Environment[] | null>(null);
   const [selectedEnvId, setSelectedEnvId] = useState<string | null>(null);
@@ -2277,6 +2512,18 @@ export function ProjectDetailPage() {
   const [deploying, setDeploying] = useState(false);
   const [refreshingStaging, setRefreshingStaging] = useState(false);
   const [addingDev, setAddingDev] = useState(false);
+  const [devOpen, setDevOpen] = useState(false);
+  const [devQuery, setDevQuery] = useState("");
+  const devMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { setDevOpen(false); }, [selectedEnvId]);
+  useEffect(() => {
+    if (!devOpen) return;
+    const close = (e: MouseEvent) => { if (!devMenuRef.current?.contains(e.target as Node)) setDevOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setDevOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [devOpen]);
   const [addingStaging, setAddingStaging] = useState(false);
   const [draggedEnvId, setDraggedEnvId] = useState<string | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<"staging" | "development" | null>(null);
@@ -2631,7 +2878,7 @@ export function ProjectDetailPage() {
           </button>
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 4 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 4, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div style={{ height: 36, width: 36, borderRadius: 9, background: "var(--surface-sunken)", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <StackIcon stack={project.stack} size={18} />
@@ -2639,12 +2886,22 @@ export function ProjectDetailPage() {
           <h1>{project.name}</h1>
           {project.subscription && <StatusPill status={project.subscription.status} />}
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {project.github_repo_url && (
             <a className="btn btn-secondary btn-sm" href={project.github_repo_url} target="_blank" rel="noreferrer">
               <GitBranch size={14} />
               GitHub
             </a>
+          )}
+          {project.subscription && (project.current_user_role === "owner" || project.current_user_role === "admin") && (
+            <button
+              className="btn btn-secondary btn-sm"
+              disabled={cloning}
+              title="New project with the same repo, stack and settings. Data and secrets are not copied."
+              onClick={() => setCloneOpen(true)}
+            >
+              Clone
+            </button>
           )}
           {project.subscription && (project.current_user_role === "owner" || project.current_user_role === "admin") && (
             <button className="btn btn-secondary btn-sm" onClick={openPlanPicker}>
@@ -2666,9 +2923,8 @@ export function ProjectDetailPage() {
         )}
       </p>
 
-      <div style={{ display: "flex", gap: 24 }}>
-        <div style={{ width: 210, flexShrink: 0 }}>
-          <div className="env-tree">
+      <div className="env-bar-wrap">
+          <div className="env-tree env-bar">
             {production.length > 0 && (
               <>
                 <div className="env-tree-group">Production</div>
@@ -2676,7 +2932,7 @@ export function ProjectDetailPage() {
               </>
             )}
             <div
-              className={`env-tree-drop-zone ${dragOverGroup === "staging" ? "drag-over" : ""}`}
+              className={`env-tree-drop-zone stg-zone ${dragOverGroup === "staging" ? "drag-over" : ""}`}
               onDragOver={(e) => {
                 if (!draggedEnvId) return;
                 const dragged = envs.find((en) => en.id === draggedEnvId);
@@ -2708,7 +2964,13 @@ export function ProjectDetailPage() {
                 )}
               </div>
               {staging.map(renderEnvItem)}
-              {addingStaging && <AddStagingEnvironmentForm onAdd={onAddStaging} onCancel={() => setAddingStaging(false)} />}
+              {addingStaging && (
+                <div className="dev-pop add-pop" role="dialog" aria-label="Add a staging environment">
+                  <div style={{ padding: 12 }}>
+                    <AddStagingEnvironmentForm onAdd={onAddStaging} onCancel={() => setAddingStaging(false)} />
+                  </div>
+                </div>
+              )}
               {staging.length === 0 && !addingStaging && (
                 <div className="env-tree-item-sub" style={{ padding: "6px 8px 10px" }}>
                   {dragOverGroup === "staging" ? "Drop to promote to staging" : "No staging environments"}
@@ -2716,7 +2978,7 @@ export function ProjectDetailPage() {
               )}
             </div>
             <div
-              className={`env-tree-drop-zone ${dragOverGroup === "development" ? "drag-over" : ""}`}
+              className={`env-tree-drop-zone dev-zone ${dragOverGroup === "development" ? "drag-over" : ""}`}
               onDragOver={(e) => {
                 if (!draggedEnvId) return;
                 const dragged = envs.find((en) => en.id === draggedEnvId);
@@ -2732,26 +2994,62 @@ export function ProjectDetailPage() {
                 if (dragged && dragged.kind === "staging") onMoveEnvironment(dragged, "development");
               }}
             >
-              <div className="env-tree-group" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                Development
-                {!addingDev && (
-                  <button className="btn-ghost btn-sm" style={{ padding: 2 }} onClick={() => setAddingDev(true)} title="Add development environment">
-                    <Plus size={12} />
-                  </button>
+              <div className="dev-menu" ref={devMenuRef}>
+                <button type="button" className={`dev-menu-btn${selectedEnv?.kind === "development" ? " selected" : ""}`} aria-expanded={devOpen} aria-haspopup="listbox" onClick={() => setDevOpen((v) => !v)}>
+                  <span className="env-tree-group" style={{ margin: 0 }}>Development</span>
+                  <span className="dev-count">{development.length}</span>
+                  {selectedEnv?.kind === "development" && <strong className="dev-current">{selectedEnv.branch}</strong>}
+                  <ChevronDown size={14} />
+                </button>
+                {devOpen && (
+                  <div className="dev-pop" role="dialog" aria-label="Development branches">
+                    <div className="dev-pop-head">
+                      <input className="input" autoFocus placeholder={`Search ${development.length} branch${development.length === 1 ? "" : "es"}…`} aria-label="Search development branches" value={devQuery} onChange={(e) => setDevQuery(e.target.value)} />
+                      {!addingDev && (
+                        <button type="button" className="btn btn-sm" onClick={() => setAddingDev(true)} title="Add development environment"><Plus size={13} /> New</button>
+                      )}
+                    </div>
+                    {addingDev && <AddDevelopmentEnvironmentForm sourceBranches={sourceBranches} onAdd={onAddDevelopment} onCancel={() => setAddingDev(false)} />}
+                    <div className="dev-pop-list">
+                      {development.filter((d) => d.branch.toLowerCase().includes(devQuery.trim().toLowerCase())).map(renderEnvItem)}
+                    </div>
+                    {development.length === 0 && !addingDev && (
+                      <div className="env-tree-item-sub" style={{ padding: "10px 12px" }}>
+                        {dragOverGroup === "development" ? "Drop to move to development" : "No development branches yet"}
+                      </div>
+                    )}
+                    {development.length > 0 && development.filter((d) => d.branch.toLowerCase().includes(devQuery.trim().toLowerCase())).length === 0 && (
+                      <div className="env-tree-item-sub" style={{ padding: "10px 12px" }}>No branch matches "{devQuery}".</div>
+                    )}
+                  </div>
                 )}
               </div>
-              {development.map(renderEnvItem)}
-              {addingDev && <AddDevelopmentEnvironmentForm sourceBranches={sourceBranches} onAdd={onAddDevelopment} onCancel={() => setAddingDev(false)} />}
-              {development.length === 0 && !addingDev && (
-                <div className="env-tree-item-sub" style={{ padding: "6px 8px 10px" }}>
-                  {dragOverGroup === "development" ? "Drop to move to development" : "No development branches yet"}
-                </div>
-              )}
             </div>
           </div>
+      </div>
+      <div className="project-layout">
+        <div className="project-side">
+          {selectedEnv && (
+            <nav className="tab-menu" aria-label="Project sections">
+              {([
+                ["Run", [["overview", Rocket, "Overview"], ["deployments", History, "Deployments"], ["logs", FileText, "Logs"], ["monitor", Activity, "Monitor"]]],
+                ["Data", [["backups", Archive, "Backups"], ["domains", Globe, "Domains"]]],
+                ["Control", [["shell", Terminal, "Shell"], ["settings", Settings, "Settings"], ["team", Users, "Team"]]],
+              ] as const).map(([group, items]) => (
+                <div key={group} className="tab-menu-group">
+                  <div className="tab-menu-label">{group}</div>
+                  {items.map(([key, Icon, label]) => (
+                    <button key={key} type="button" className={`tab-menu-item${tab === key ? " active" : ""}`} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key as Tab)}>
+                      <Icon size={15} /> {label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          )}
         </div>
 
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="project-main">
           {selectedEnv ? (
             <>
               <div className="tabs">
@@ -2791,14 +3089,22 @@ export function ProjectDetailPage() {
                   deploying={deploying}
                   onRefreshStaging={onRefreshStaging}
                   refreshingStaging={refreshingStaging}
+                  onChanged={loadEnvironments}
+                  onGo={setTab}
                 />
               )}
-              {tab === "monitor" && <MonitorTab environmentId={selectedEnv.id} status={selectedEnv.status} />}
+              {tab === "monitor" && (
+                <>
+                  <MonitorTab environmentId={selectedEnv.id} status={selectedEnv.status} />
+                  <UptimeCard environmentId={selectedEnv.id} />
+                </>
+              )}
               {tab === "deployments" && <DeploymentsTab environmentId={selectedEnv.id} />}
               {tab === "logs" && <LogsTab environmentId={selectedEnv.id} />}
               {tab === "shell" && <ShellTab environmentId={selectedEnv.id} />}
               {tab === "backups" && (
                 <BackupsTab
+                  projectId={project.id}
                   environmentId={selectedEnv.id}
                   isProduction={selectedEnv.kind === "production"}
                   canManageBackups={project.current_user_role === "owner" || project.current_user_role === "admin"}
@@ -2809,7 +3115,12 @@ export function ProjectDetailPage() {
                 />
               )}
               {tab === "domains" && <DomainsTab environmentId={selectedEnv.id} onChanged={loadEnvironments} />}
-              {tab === "settings" && <ProjectSettingsTab project={project} env={selectedEnv} />}
+              {tab === "settings" && (
+                <>
+                  <ProjectSettingsTab project={project} env={selectedEnv} />
+                  <DangerZone project={project} />
+                </>
+              )}
               {tab === "team" && <TeamTab projectId={project.id} />}
             </>
           ) : (
@@ -2817,6 +3128,25 @@ export function ProjectDetailPage() {
           )}
         </div>
       </div>
+      <CloneDialog
+        open={cloneOpen}
+        defaultName={`${project.name} copy`}
+        busy={cloning}
+        onCancel={() => setCloneOpen(false)}
+        onSubmit={async (name) => {
+          setCloning(true);
+          try {
+            const copy = await projectsApi.clone(project.id, name);
+            toast("Project cloned. It starts with its own trial.", "success");
+            setCloneOpen(false);
+            navigate(`/projects/${copy.id}`);
+          } catch (err) {
+            toast(err instanceof ApiError ? err.message : "Could not clone the project.", "error");
+          } finally {
+            setCloning(false);
+          }
+        }}
+      />
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={`Delete ${deleteTarget?.kind ?? ""} branch?`}

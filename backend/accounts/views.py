@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.impersonation import consume_impersonation_code
+from accounts import devices, twofactor
 from accounts.models import SSHPublicKey, User
 from accounts.serializers import ChangePasswordSerializer, SSHPublicKeySerializer, SignupSerializer
 from audit.models import record
@@ -27,6 +28,52 @@ from workspaces.models import Workspace
 EMAIL_OTP_PURPOSE = "email_login"
 
 
+def _two_factor_block(user, request):
+    """
+    None when the sign-in may continue; otherwise the 401 to return. A
+    customer with 2FA on must send `totp_code` (an authenticator code or an
+    unused recovery code) together with their first factor.
+    """
+    if not user or not twofactor.has_two_factor(user):
+        return None
+    code = request.data.get("totp_code")
+    if not code:
+        return Response({"error": {"code": "two_factor_required", "message": "Enter the code from your authenticator app."}}, status=401)
+    if twofactor.is_locked(user):
+        return Response({"error": {"code": "two_factor_locked", "message": "Too many wrong codes. Try again in 15 minutes."}}, status=429)
+    if not twofactor.verify(user, code):
+        return Response({"error": {"code": "invalid_two_factor", "message": "That code is not valid."}}, status=401)
+    return None
+
+
+def _sso_finish(request, user, created: bool, provider: str):
+    """
+    Shared tail of every "sign in with X" flow. The provider proved the email, but a
+    customer who turned on two-factor still needs their authenticator: instead of
+    tokens they get a short-lived pending token to exchange, with the code, at
+    /auth/sso/2fa/. Nothing is issued until that succeeds.
+    """
+    ip = client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", ""))
+    if twofactor.has_two_factor(user):
+        pending = uuid.uuid4().hex
+        cache.set(f"sso-pending:{pending}", {"user": str(user.id), "provider": provider, "tries": 0}, timeout=300)
+        return Response({"error": {"code": "two_factor_required", "message": "Enter the code from your authenticator app."}, "pending_token": pending}, status=401)
+    record(f"user.{provider}_{'signup' if created else 'login'}", user, actor=user, ip=ip)
+    devices.check(user, request)
+    refresh = RefreshToken.for_user(user)
+    return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
+
+
+def _sso_user(email: str):
+    user, created = User.objects.get_or_create(email=email.lower(), defaults={"email_verified_at": timezone.now()})
+    if not user.email_verified_at:
+        user.email_verified_at = timezone.now()
+        user.save(update_fields=["email_verified_at"])
+    if created:
+        Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
+    return user, created
+
+
 class LoginView(TokenObtainPairView):
     throttle_scope = "auth"
 
@@ -35,8 +82,12 @@ class LoginView(TokenObtainPairView):
         if response.status_code == 200:
             email = (request.data.get("email") or "").strip().lower()
             user = User.objects.filter(email__iexact=email).first()
+            blocked = _two_factor_block(user, request)
+            if blocked is not None:
+                return blocked
             if user:
                 record("user.login", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
+                devices.check(user, request)
         return response
 
 
@@ -203,22 +254,8 @@ class GoogleLoginView(APIView):
         if res.status_code >= 400 or data.get("aud") != client_id or not data.get("email"):
             return Response({"error": {"code": "invalid_google_token", "message": "Google token could not be verified."}}, status=400)
 
-        email = data["email"].lower()
-        user, created = User.objects.get_or_create(
-            email=email,
-            defaults={"email_verified_at": timezone.now()},
-        )
-        if not user.email_verified_at:
-            user.email_verified_at = timezone.now()
-            user.save(update_fields=["email_verified_at"])
-        if created:
-            Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
-            record("user.google_signup", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
-        else:
-            record("user.google_login", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
-
-        refresh = RefreshToken.for_user(user)
-        return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
+        user, created = _sso_user(data["email"])
+        return _sso_finish(request, user, created, "google")
 
 
 class EmailOTPRequestView(APIView):
@@ -273,8 +310,18 @@ class EmailOTPVerifyView(APIView):
         if not email or not code:
             return Response({"error": {"code": "missing_fields", "message": "Email and code are required."}}, status=400)
 
+        existing = User.objects.filter(email__iexact=email).first()
+        # Checked before the emailed code is consumed, so asking for the
+        # authenticator code does not burn the one-time email code.
+        if existing and twofactor.has_two_factor(existing) and not request.data.get("totp_code"):
+            return _two_factor_block(existing, request)
+
         if not verify_otp(EMAIL_OTP_PURPOSE, email, code):
             return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
+
+        blocked = _two_factor_block(existing, request)
+        if blocked is not None:
+            return blocked
 
         user, created = User.objects.get_or_create(email=email, defaults={"email_verified_at": timezone.now()})
         if not user.email_verified_at:
@@ -285,6 +332,7 @@ class EmailOTPVerifyView(APIView):
             record("user.email_otp_signup", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
         else:
             record("user.email_otp_login", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
+            devices.check(user, request)
 
         refresh = RefreshToken.for_user(user)
         return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
@@ -356,3 +404,139 @@ class SSHKeyDeleteView(generics.DestroyAPIView):
     def perform_destroy(self, instance):
         record("user.ssh_key_removed", instance, actor=self.request.user, label=instance.label, fingerprint=instance.fingerprint)
         instance.delete()
+
+
+class TwoFactorStatusView(APIView):
+    """GET /auth/2fa/ -- is two-factor sign-in on, and how many recovery codes are left."""
+
+    def get(self, request):
+        tf = getattr(request.user, "two_factor", None) if twofactor.has_two_factor(request.user) else None
+        return Response({"enabled": bool(tf), "recovery_codes_left": len(tf.recovery_hashes) if tf else 0})
+
+
+class TwoFactorSetupView(APIView):
+    """POST /auth/2fa/setup/ -- starts enrolment; nothing is on until /confirm/ proves the app works."""
+
+    throttle_scope = "auth"
+
+    def post(self, request):
+        if twofactor.has_two_factor(request.user):
+            return Response({"error": {"code": "already_enabled", "message": "Two-factor sign-in is already on. Turn it off first to enrol again."}}, status=409)
+        secret = twofactor.new_secret()
+        cache.set(f"2fa-setup:{request.user.id}", secret, timeout=600)
+        brand = BrandConfig.objects.first()
+        uri = twofactor.provisioning_uri(request.user, secret, brand.product_name if brand else "Runcify")
+        return Response({"secret": secret, "uri": uri, "qr_code": twofactor.qr_data_url(uri)})
+
+
+class TwoFactorConfirmView(APIView):
+    """POST /auth/2fa/confirm/ {code} -- turns 2FA on and returns the recovery codes, once."""
+
+    throttle_scope = "auth"
+
+    def post(self, request):
+        secret = cache.get(f"2fa-setup:{request.user.id}")
+        if not secret:
+            return Response({"error": {"code": "setup_expired", "message": "Setup expired. Start again."}}, status=400)
+        import pyotp
+
+        if not pyotp.TOTP(secret).verify(str(request.data.get("code", "")).strip(), valid_window=1):
+            return Response({"error": {"code": "invalid_two_factor", "message": "That code is not valid. Check your phone's clock and try again."}}, status=400)
+        codes = twofactor.enable(request.user, secret)
+        cache.delete(f"2fa-setup:{request.user.id}")
+        record("user.2fa_enabled", request.user, actor=request.user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
+        return Response({"enabled": True, "recovery_codes": codes})
+
+
+class TwoFactorDisableView(APIView):
+    """POST /auth/2fa/disable/ {password, code} -- needs the password and a current code."""
+
+    throttle_scope = "auth"
+
+    def post(self, request):
+        if not request.user.check_password(str(request.data.get("password", ""))):
+            return Response({"error": {"code": "wrong_password", "message": "Wrong password."}}, status=403)
+        if not twofactor.verify(request.user, request.data.get("code")):
+            return Response({"error": {"code": "invalid_two_factor", "message": "That code is not valid."}}, status=403)
+        twofactor.disable(request.user)
+        record("user.2fa_disabled", request.user, actor=request.user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
+        return Response({"enabled": False})
+
+
+class SSOTwoFactorView(APIView):
+    """POST /auth/sso/2fa/ {pending_token, totp_code} -- second step of Google/GitHub sign-in for accounts with 2FA."""
+
+    permission_classes = [AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        key = f"sso-pending:{request.data.get('pending_token', '')}"
+        pending = cache.get(key)
+        if not pending:
+            return Response({"error": {"code": "expired", "message": "That sign-in expired. Start again."}}, status=400)
+        user = generics.get_object_or_404(User, id=pending["user"])
+        if not twofactor.verify(user, request.data.get("totp_code")):
+            pending["tries"] += 1
+            if pending["tries"] >= 5:
+                cache.delete(key)
+            else:
+                cache.set(key, pending, timeout=300)
+            return Response({"error": {"code": "invalid_two_factor", "message": "That code is not valid."}}, status=401)
+        cache.delete(key)
+        record(f"user.{pending['provider']}_login", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
+        devices.check(user, request)
+        refresh = RefreshToken.for_user(user)
+        return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
+
+
+class GitHubLoginUrlView(APIView):
+    """GET /auth/github/url/ -- where to send the browser. The state value is single use."""
+
+    permission_classes = [AllowAny]
+    throttle_scope = "auth"
+
+    def get(self, request):
+        import secrets
+        from urllib.parse import urlencode
+
+        if not (settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET):
+            return Response({"error": {"code": "github_not_configured", "message": "GitHub sign-in is not set up."}}, status=503)
+        state = secrets.token_urlsafe(24)
+        cache.set(f"gh-login-state:{state}", 1, timeout=600)
+        params = urlencode({
+            "client_id": settings.GITHUB_APP_CLIENT_ID, "scope": "read:user user:email", "state": state,
+            "redirect_uri": f"{settings.FRONTEND_URL}/auth/github/callback",
+        })
+        return Response({"url": f"https://github.com/login/oauth/authorize?{params}"})
+
+
+class GitHubLoginView(APIView):
+    """
+    POST /auth/github/ {code, state}. Only a primary, verified GitHub email is
+    trusted, because the account is matched to a Runcify user by that email.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        from github_integration.client import GitHubIntegrationError, exchange_oauth_code
+
+        state = str(request.data.get("state", ""))
+        if not state or not cache.get(f"gh-login-state:{state}"):
+            return Response({"error": {"code": "bad_state", "message": "This sign-in link expired or was already used. Start again."}}, status=400)
+        cache.delete(f"gh-login-state:{state}")
+        try:
+            token = exchange_oauth_code(str(request.data.get("code", "")))
+            res = requests.get(
+                "https://api.github.com/user/emails",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, timeout=15,
+            )
+            emails = res.json() if res.status_code == 200 else []
+        except (GitHubIntegrationError, requests.RequestException) as exc:
+            return Response({"error": {"code": "github_api_error", "message": str(exc)[:200]}}, status=503)
+        primary = next((e["email"] for e in emails if isinstance(e, dict) and e.get("primary") and e.get("verified")), None)
+        if not primary:
+            return Response({"error": {"code": "no_verified_email", "message": "Your GitHub account has no verified primary email we can read."}}, status=400)
+        user, created = _sso_user(primary)
+        return _sso_finish(request, user, created, "github")

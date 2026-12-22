@@ -35,7 +35,13 @@ class PlanSerializer(serializers.ModelSerializer):
             "extra_staging_monthly_cents", "extra_staging_annual_cents",
             "extra_storage_gb_monthly_cents", "extra_ram_gb_monthly_cents",
             "stripe_price_monthly_id", "stripe_price_annual_id",
+            "is_featured", "features_text", "allow_trial", "dev_instances_allowed", "region_codes",
         ]
+
+    region_codes = serializers.SerializerMethodField()
+
+    def get_region_codes(self, obj):
+        return list(obj.regions.values_list("code", flat=True))
 
     def get_currency_code(self, obj):
         platform = PlatformConfig.objects.first()
@@ -86,8 +92,14 @@ class AddOnUpdateSerializer(serializers.Serializer):
 
 class InvoiceSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="subscription.project.name", read_only=True)
+    number = serializers.SerializerMethodField()
+
+    def get_number(self, obj):
+        from billing.pdf import invoice_number
+
+        return invoice_number(obj)
 
     class Meta:
         model = Invoice
-        fields = ["id", "project_name", "amount_cents", "status", "created_at"]
+        fields = ["id", "number", "project_name", "amount_cents", "status", "created_at"]
         read_only_fields = fields

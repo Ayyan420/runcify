@@ -19,4 +19,4 @@ def alert_operator(subject: str, body: str) -> bool:
     brand = BrandConfig.objects.first()
     if not brand or not brand.support_email:
         return False
-    return send_platform_email(brand.support_email, f"[Runcify alert] {subject}", body)
+    return send_platform_email(brand.support_email, f"[{brand.product_name or 'Runcify'} alert] {subject}", body)

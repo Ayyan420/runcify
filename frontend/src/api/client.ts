@@ -42,10 +42,13 @@ function firstFieldError(body: unknown): string | undefined {
 export class ApiError extends Error {
   status: number;
   code?: string;
-  constructor(status: number, message: string, code?: string) {
+  /** The parsed JSON error body, for extra fields such as a pending sign-in token. */
+  data?: Record<string, unknown>;
+  constructor(status: number, message: string, code?: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -90,16 +93,40 @@ export async function apiFetch<T>(
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     let code: string | undefined;
+    let data: Record<string, unknown> | undefined;
     try {
       const body = await res.json();
+      data = body && typeof body === "object" ? body : undefined;
       message = body?.error?.message || body?.detail || firstFieldError(body) || JSON.stringify(body);
       code = body?.error?.code;
     } catch {
       // non-JSON error body -- keep the generic message
     }
-    throw new ApiError(res.status, message, code);
+    throw new ApiError(res.status, message, code, data);
   }
 
   if (res.status === 204) return undefined as T;
   return res.json();
+}
+
+/** Downloads an authenticated file (the browser cannot attach the bearer token to a plain link). */
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const token = getAccessToken();
+  const res = await fetch(`${API_URL}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let message = `Download failed (${res.status})`;
+    try {
+      message = (await res.json())?.error?.message || message;
+    } catch {
+      // keep the generic message
+    }
+    throw new ApiError(res.status, message);
+  }
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "");
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = match?.[1] || fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
 }

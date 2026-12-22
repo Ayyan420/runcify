@@ -99,3 +99,17 @@ deploy process separate in your head from the *customer* deploy pipeline in
 Compose; customer apps go through Coolify.
 
 Next: `install/06-monitoring-stack-setup.md`.
+
+
+## Where data lives
+
+`docker-compose.prod.yml` keeps these on named Docker volumes, so they survive redeploys:
+
+| Volume | Holds |
+|---|---|
+| `runcify_postgres_data` | the database |
+| `runcify_private` | payment receipts and support attachments |
+| `runcify_backups` | customer backups, when the backup target is "Local directory" (the default) |
+| `runcify_media`, `runcify_static` | uploaded logos and collected static files |
+
+Back up the volumes with your normal server backups. A local backup folder is on the same machine as the apps, so it does not protect against losing the server: in the admin, under Branding & platform, point backups at S3-compatible storage or Google Drive. The admin home shows a reminder until you do.

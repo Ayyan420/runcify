@@ -33,6 +33,9 @@ class Environment(TimestampedModel):
         ("stopped", "Stopped"),
         ("failed", "Failed"),
         ("deleting", "Deleting"),
+        # environments/maintenance.py: a staging or development environment
+        # stopped for lack of traffic. Its data is kept; Wake (or a deploy) starts it.
+        ("sleeping", "Sleeping"),
         # environments/dedicated_migration_tasks.py: set for the real
         # backup -> teardown -> redeploy-on-new-server -> restore -> health
         # check window while an environment moves from shared hosting onto
@@ -50,6 +53,9 @@ class Environment(TimestampedModel):
     branch = models.CharField(max_length=255)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="provisioning")
     container_ref = models.CharField(max_length=255, blank=True)
+    # environments/maintenance.py: idle detection for staging/development sleep.
+    last_active_at = models.DateTimeField(null=True, blank=True)
+    last_net_bytes = models.BigIntegerField(default=0)
     db_ref = models.CharField(max_length=255, blank=True)
     db_url = EncryptedCharField(
         max_length=2000,
@@ -235,3 +241,130 @@ class BackupRecord(TimestampedModel):
 
     def __str__(self):
         return f"{self.environment} backup {self.created_at:%Y-%m-%d}"
+
+
+class UptimeCheck(TimestampedModel):
+    """One HTTP probe of an environment's public address (environments/monitoring.py)."""
+
+    environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="uptime_checks")
+    ok = models.BooleanField()
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    response_ms = models.PositiveIntegerField(default=0)
+    error = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["environment", "-created_at"])]
+        ordering = ["-created_at"]
+
+
+class AlertRule(TimestampedModel):
+    """
+    A customer-set threshold. `down` fires after `threshold` failed probes in a
+    row; `cpu` and `memory` fire when usage stays at or above `threshold` percent
+    for `threshold`-independent `minutes` of consecutive samples. Alerts go to
+    the project's notification bell, once per incident.
+    """
+
+    METRIC_CHOICES = [("down", "Site is down"), ("cpu", "CPU percent"), ("memory", "Memory percent")]
+
+    environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="alert_rules")
+    metric = models.CharField(max_length=10, choices=METRIC_CHOICES)
+    threshold = models.PositiveSmallIntegerField(help_text="Down: consecutive failed checks. CPU/memory: percent.")
+    enabled = models.BooleanField(default=True)
+    firing = models.BooleanField(default=False, editable=False)
+    last_fired_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [("environment", "metric")]
+
+
+class MetricSample(TimestampedModel):
+    """One CPU/memory reading of a running environment, taken every minute (environments/monitoring.py)."""
+
+    environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="metric_samples")
+    cpu_percent = models.FloatField()
+    ram_used_mb = models.PositiveIntegerField()
+
+    class Meta:
+        indexes = [models.Index(fields=["environment", "-created_at"])]
+        ordering = ["-created_at"]
+
+
+class RequestStat(TimestampedModel):
+    """One minute of traffic for an environment, summed from the proxy access log (environments/accesslog.py)."""
+
+    environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="request_stats")
+    minute = models.DateTimeField()
+    requests = models.PositiveIntegerField(default=0)
+    errors = models.PositiveIntegerField(default=0)  # 5xx answers
+    total_ms = models.BigIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["environment", "minute"], name="uniq_requeststat_env_minute")]
+        indexes = [models.Index(fields=["environment", "-minute"])]
+        ordering = ["-minute"]
+
+
+class RouteStat(TimestampedModel):
+    """One hour of one URL path (ids folded to :id) for an environment: powers the slow-routes list."""
+
+    environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="route_stats")
+    hour = models.DateTimeField()
+    path = models.CharField(max_length=120)
+    requests = models.PositiveIntegerField(default=0)
+    total_ms = models.BigIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["environment", "hour", "path"], name="uniq_routestat_env_hour_path")]
+        indexes = [models.Index(fields=["environment", "-hour"])]
+
+
+class LogCursor(models.Model):
+    """Where the access-log reader stopped, so each run only reads new lines."""
+
+    path = models.CharField(max_length=500, unique=True)
+    inode = models.BigIntegerField(default=0)
+    offset = models.BigIntegerField(default=0)
+
+
+class BackupGrant(TimestampedModel):
+    """Access to a project's backups for one person while the project's backups are hidden. No backup = every backup of the project; with a backup = that one only."""
+
+    project = models.ForeignKey("projects.Project", on_delete=models.CASCADE, related_name="backup_grants")
+    user = models.ForeignKey("accounts.User", on_delete=models.CASCADE, related_name="backup_grants")
+    backup = models.ForeignKey(BackupRecord, null=True, blank=True, on_delete=models.CASCADE, related_name="grants", help_text="Leave empty to allow every backup of the project.")
+    granted_by = models.ForeignKey("accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    note = models.CharField(max_length=200, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True, help_text="Empty = until revoked.")
+    revoked = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def active(self) -> bool:
+        from django.utils import timezone
+        return not self.revoked and (self.expires_at is None or self.expires_at > timezone.now())
+
+    def __str__(self):
+        return f"{self.user} -> {self.project} ({'one backup' if self.backup_id else 'all backups'})"
+
+
+class BackupAccessRequest(TimestampedModel):
+    """A customer asking to see the backups of a project whose backups are hidden. Staff answer it in the admin."""
+
+    STATUS_CHOICES = [("pending", "Waiting"), ("granted", "Access given"), ("replied", "Answered"), ("denied", "Refused")]
+
+    project = models.ForeignKey("projects.Project", on_delete=models.CASCADE, related_name="backup_requests")
+    requested_by = models.ForeignKey("accounts.User", on_delete=models.CASCADE, related_name="backup_requests")
+    message = models.TextField(max_length=2000)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="pending")
+    reply = models.TextField(blank=True, max_length=3000)
+    handled_by = models.ForeignKey("accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    handled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.requested_by} for {self.project} ({self.status})"

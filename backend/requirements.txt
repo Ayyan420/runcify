@@ -42,3 +42,7 @@ urllib3==2.7.0
 vine==5.1.0
 wcwidth==0.8.3
 websockets==17.1
+pyotp==2.12.5
+qrcode==8.3.1
+pillow==12.3.0
+reportlab==5.1.3

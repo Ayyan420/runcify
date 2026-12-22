@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from core.files import receipt_upload_to
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from core.models import SoftDeleteModel, SoftDeleteQuerySet, TimestampedModel, WorkspaceScopedQuerySet
@@ -91,6 +93,15 @@ class Plan(TimestampedModel):
     # get a whole Server to themselves rather than sharing a pooled one.
     requires_dedicated_server = models.BooleanField(default=False)
 
+    staging_ram_percent = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(90)], help_text="OPTIONAL. Give each staging this percent of production RAM instead of the exact MB above (rounded down to 64 MB, never under the platform minimum).")
+    staging_cpu_percent = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(90)], help_text="OPTIONAL. Give each staging this percent of production CPU instead of the exact cores above.")
+    staging_sleep_hours = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Staging and development environments idle this many hours are put to sleep on THIS plan. Empty = the platform value. 0 = never sleep.")
+    allow_trial = models.BooleanField(default=True, help_text="Offer the free trial on this plan. Untick for plans that must be paid first (for example a dedicated server): the project is only created as paid.")
+    dev_instances_allowed = models.BooleanField(default=True, help_text="Development branches may be built as running environments on this plan. Off = listed as branches only.")
+    is_featured = models.BooleanField(default=False, help_text="Highlight this plan as the recommended one on the pricing table.")
+    features_text = models.TextField(blank=True, help_text="Bullet points for the pricing table, one per line. Empty = the list is written from the plan's numbers.")
+    regions = models.ManyToManyField("infrastructure.DeploymentRegion", blank=True, related_name="plans", help_text="Where this plan can be bought. Empty = every region.")
+
     # billing/views.py's SubscriptionAddOnView: the ceiling a customer can
     # dial extra RAM/storage up to *on this plan*, on top of
     # production_ram_mb/storage_gb above -- not a separate plan tier. 0
@@ -130,6 +141,30 @@ class Plan(TimestampedModel):
 
     def __str__(self):
         return f"{self.name} ({self.get_stack_display()})"
+
+    def apply_percent_sizing(self):
+        """When a staging percent is set, derive the exact staging size from production (see billing/sizing.py)."""
+        from billing import sizing
+
+        ram, cpu = sizing.staging_from_percent(self.production_ram_mb, self.production_cpu, self.staging_ram_percent, self.staging_cpu_percent)
+        if ram is not None:
+            self.staging_ram_mb = ram
+        if cpu is not None:
+            self.staging_cpu = cpu
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        from billing import sizing
+
+        self.apply_percent_sizing()
+        found = sizing.problems(self)
+        if found:
+            raise ValidationError(found)
+
+    def save(self, *args, **kwargs):
+        self.apply_percent_sizing()
+        super().save(*args, **kwargs)
 
     def meets_minimum_for(self, stack: str) -> bool:
         """
@@ -299,3 +334,101 @@ class ProcessedWebhookEvent(models.Model):
 
     event_key = models.CharField(max_length=255, primary_key=True)
     processed_at = models.DateTimeField(auto_now_add=True)
+
+
+def _private_storage():
+    from django.conf import settings
+    from django.core.files.storage import FileSystemStorage
+
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+class ManualPaymentMethod(TimestampedModel):
+    """Bank details a customer pays into. Edited by the operator in the admin."""
+
+    title = models.CharField(max_length=100, help_text="e.g. Bank transfer (USD)")
+    instructions = models.TextField(help_text="Account name, IBAN or number, bank, and what to write as the reference.")
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.title
+
+
+class ManualPayment(TimestampedModel):
+    """A customer's claim that they paid by transfer; staff approve or reject it after checking the receipt."""
+
+    STATUS_CHOICES = [("pending", "Pending"), ("approved", "Approved"), ("rejected", "Rejected"), ("cancelled", "Cancelled")]
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.CASCADE, related_name="manual_payments")
+    method = models.ForeignKey(ManualPaymentMethod, on_delete=models.PROTECT, related_name="payments")
+    submitted_by = models.ForeignKey("accounts.User", on_delete=models.SET_NULL, null=True, related_name="+")
+    months = models.PositiveSmallIntegerField()
+    amount_cents = models.PositiveIntegerField()
+    reference = models.CharField(max_length=120, blank=True, help_text="The transfer reference or bank transaction id.")
+    receipt = models.FileField(upload_to=receipt_upload_to, storage=_private_storage)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="pending")
+    reviewer_note = models.CharField(max_length=300, blank=True, help_text="Shown to the customer, e.g. why it was rejected.")
+    reviewed_by = models.ForeignKey("accounts.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.subscription.project} {self.months}mo {self.amount_cents}c ({self.status})"
+
+
+class CustomInvoice(TimestampedModel):
+    """An invoice written by staff: any lines and amounts, for one customer workspace (optionally about one project).
+
+    issued (pending) -> the customer is emailed the PDF and sees it in Settings > Billing -> staff mark it paid when the money arrives
+    (bank transfer, cash, anything) -> the customer can download the receipt. A pending invoice can be voided. Never deleted."""
+
+    STATUS_CHOICES = [("pending", "Waiting for payment"), ("paid", "Paid"), ("void", "Cancelled")]
+
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.PROTECT, related_name="custom_invoices")
+    project = models.ForeignKey("projects.Project", null=True, blank=True, on_delete=models.SET_NULL, related_name="custom_invoices", help_text="Optional: the project this is about. Must belong to the customer.")
+    number = models.CharField(max_length=40, unique=True, editable=False)
+    title = models.CharField(max_length=140, help_text="Shown as the heading, for example 'Odoo setup and training'.")
+    note = models.TextField(max_length=2000, blank=True, help_text="Shown on the invoice: payment terms, bank reference, thanks.")
+    currency = models.CharField(max_length=3, editable=False, default="USD")
+    amount_cents = models.PositiveBigIntegerField(default=0, editable=False)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="pending")
+    due_date = models.DateField(null=True, blank=True)
+    send_to_customer = models.BooleanField(default=True, help_text="Email the invoice to the customer when you save it for the first time.")
+    sent_at = models.DateTimeField(null=True, blank=True, editable=False)
+    paid_at = models.DateTimeField(null=True, blank=True, editable=False)
+    reminders_sent = models.PositiveSmallIntegerField(default=0, editable=False)
+    issued_by = models.ForeignKey("accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+", editable=False)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.number} {self.title}"
+
+    def save(self, *args, **kwargs):
+        if not self.number:
+            from billing.custom_invoices import currency, next_number
+
+            self.number, self.currency = next_number(), currency()
+        super().save(*args, **kwargs)
+
+    @property
+    def amount(self):
+        return self.amount_cents / 100
+
+
+class CustomInvoiceLine(models.Model):
+    invoice = models.ForeignKey(CustomInvoice, on_delete=models.CASCADE, related_name="lines")
+    description = models.CharField(max_length=200)
+    quantity = models.DecimalField(max_digits=9, decimal_places=2, default=1)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, help_text="In the platform currency.")
+
+    class Meta:
+        ordering = ["id"]
+
+    @property
+    def amount_cents(self) -> int:
+        from decimal import ROUND_HALF_UP, Decimal
+        return int((self.quantity * self.unit_price * 100).quantize(Decimal("1"), ROUND_HALF_UP))

@@ -10,21 +10,7 @@ customers see — the actual display name, logo, and colors are configured
 in the database and read at runtime. See `dev/11-branding-and-white-
 label.md` before assuming any brand-facing string here is fixed.
 
-This documentation set originally scoped the Phase 0/1 MVP:
-
-> Signup → connect GitHub → deploy one Odoo version + one other stack (Node.js)
-> → production + staging → git push deploys → live logs → default subdomain
-> with SSL → basic backup/restore.
-
-That MVP is done, and the platform has grown past it: team roles/invites,
-a restricted live web shell, multiple stacks (Odoo/Node/Django/Flask/
-FastAPI/Dockerfile) and database engines, custom domains, usage-based
-overage billing, real monitoring/alerting, and customer-facing
-notifications are all real and tested today — see the root
-[`README.md`](../README.md#whats-real-vs-stubbed-right-now) for the
-current, accurate list of what's built vs. still open. Still genuinely
-out of scope: cloud auto-provisioning, automatic multi-region failover,
-and full-server/VM snapshots — see that same section for details.
+The platform has grown well past that first scope: teams and custom roles, a browser and SSH shell, six stacks plus Odoo Enterprise, many database engines, custom domains, bank-transfer and card billing, monitoring, cloud server provisioning, DNS automation and snapshots. The root [`README.md`](../README.md) has the current feature list and its [known limits](../README.md#known-limits).
 
 ## Structure
 
@@ -33,8 +19,17 @@ and full-server/VM snapshots — see that same section for details.
 - **[`dev/`](dev/)** — how Runcify is built internally: architecture, data
   model, APIs, the deployment pipeline, security model. For you and anyone
   who joins you.
+- **[`admin/`](admin/)** — how an operator configures and customizes the platform: the admin panel, every setting, stacks and Dockerfiles, plans and sizing, theming.
 - **[`install/`](install/)** — step by step, bare server to a running
   platform. Follow in order; each file assumes the previous one is done.
+
+## Operator guides (start here)
+
+1. [Admin panel guide](admin/01-admin-panel-guide.md)
+2. [Configuration reference](admin/02-configuration-reference.md)
+3. [Stacks, presets and Dockerfiles](admin/03-stacks-presets-and-dockerfiles.md)
+4. [Plans, pricing and sizing](admin/04-plans-pricing-and-sizing.md)
+5. [Customizing the look](admin/05-customizing-theme-and-ui.md)
 
 ## Reading order
 
@@ -47,7 +42,4 @@ If you're starting from zero, read in this order:
 
 ## Keeping this accurate
 
-These docs describe the MVP as designed, not yet as built. As you implement
-each piece, update the corresponding file in the same commit — a doc that
-drifts from the code is worse than no doc, because it actively misleads the
-next person (including future you).
+Update the matching file in the same pull request as the code. A doc that drifts from the code misleads the next person.

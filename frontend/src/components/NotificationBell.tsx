@@ -145,6 +145,7 @@ export function NotificationBell() {
         <div className="notif-empty">You're all caught up.</div>
       ) : (
         <div className="notif-list">
+          <Link to="/inbox" className="notif-see-all">See everything in your inbox</Link>
           {items.map((n) => (
             <Link
               key={n.id}

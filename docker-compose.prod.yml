@@ -38,6 +38,8 @@ services:
     volumes:
       - runcify_media:/app/media
       - runcify_static:/app/static
+      - runcify_private:/app/private_media  # payment receipts and ticket attachments
+      - runcify_backups:/app/backups  # backups when the target is "Local directory" (the default)
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,10 +50,12 @@ services:
       - traefik-public
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`))"
+      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`))"
       - "traefik.http.routers.runcify-api.entrypoints=websecure"
       - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-api.loadbalancer.server.port=8000"
+    environment:
+      TERM_GATEWAY_PUBLIC_URL: wss://${DOMAIN}/ws/term/
 
   celery-worker:
     build:
@@ -60,8 +64,16 @@ services:
     command: celery -A runcify worker -l info --concurrency=4
     restart: always
     env_file: ./backend/.env
+    environment:
+      # The built-in Docker engine (DEPLOYMENT_ENGINE=docker) starts customer
+      # containers through the host's Docker daemon and routes them via Traefik.
+      DOCKER_PROXY_NETWORK: traefik-public
     volumes:
       - runcify_media:/app/media
+      - runcify_private:/app/private_media
+      - runcify_backups:/app/backups
+      # Gives this worker control of the host's Docker. Only the worker gets it, never the web API.
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       backend:
         condition: service_started
@@ -69,6 +81,34 @@ services:
         condition: service_healthy
     networks:
       - runcify-internal
+      - traefik-public
+
+  # Browser shell (the Shell tab). It starts a sandbox container per session through the host's Docker,
+  # so like the worker it gets the Docker socket. Visitors reach it only through the proxy route below,
+  # and every connection needs a one-time ticket issued to a signed-in user who may open a shell.
+  termd:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py runtermd --host 0.0.0.0
+    restart: always
+    env_file: ./backend/.env
+    environment:
+      DOCKER_PROXY_NETWORK: traefik-public
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      valkey:
+        condition: service_healthy
+    networks:
+      - runcify-internal
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.runcify-term.rule=Host(`${DOMAIN}`) && PathPrefix(`/ws/term`)"
+      - "traefik.http.routers.runcify-term.entrypoints=websecure"
+      - "traefik.http.routers.runcify-term.tls.certresolver=letsencrypt"
+      - "traefik.http.services.runcify-term.loadbalancer.server.port=2223"
 
   celery-beat:
     build:
@@ -106,6 +146,8 @@ volumes:
   runcify_valkey_data:
   runcify_media:
   runcify_static:
+  runcify_private:
+  runcify_backups:
 
 networks:
   runcify-internal:

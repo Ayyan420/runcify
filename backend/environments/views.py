@@ -5,6 +5,7 @@ from pathlib import Path
 from django.conf import settings
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from core.pagination import LargeListPagination
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -116,6 +117,24 @@ def _subscription_locked_response():
     return Response({"error": {"code": "subscription_locked", "message": _SUBSCRIPTION_LOCKED_MESSAGE}}, status=402)
 
 
+def _storage_message(exc) -> str:
+    """What a customer sees when the platform's backup storage is broken: plain words, with the real
+    detail (which credential is missing, and where to add it) emailed to the operator instead."""
+    import logging
+
+    from django.core.cache import cache
+
+    logging.getLogger(__name__).error("backup storage unavailable: %s", exc)
+    if cache.add("alert:backup-storage", 1, 3600):  # one email an hour, not one per click
+        try:
+            from branding.alerts import alert_operator
+
+            alert_operator("Backup storage is not working", f"A customer could not use backups.\n\n{exc}")
+        except Exception:
+            pass
+    return "Backups are not available right now. The platform operator has been told. Please try again later or contact support."
+
+
 def _raise_subscription_locked():
     """
     Same lock as _subscription_locked_response(), for the handful of
@@ -215,7 +234,16 @@ def _seed_environment_from_production(target, actor):
     return pre_migration_backup
 
 
+def _no_production(user, env) -> bool:
+    """True when this person's custom role is kept away from production and env is production."""
+    if env.kind != "production" or user.is_superuser or env.project.workspace.owner_id == user.id:
+        return False
+    return env.project.members.filter(user=user, custom_role__isnull=False, custom_role__production_access=False).exists()
+
+
 def _can_operate(user, env):
+    if _no_production(user, env):
+        return False
     role = _project_role(user, env.project)
     if role in ["owner", "admin"]:
         return True
@@ -225,6 +253,12 @@ def _can_operate(user, env):
 
 
 def _can_shell(user, env):
+    if _no_production(user, env):
+        return False
+    return _can_shell_by_role(user, env)
+
+
+def _can_shell_by_role(user, env):
     """
     The one real authorization check shared by all three shell surfaces:
     EnvironmentShellTicketView (browser terminal), EnvironmentShellConnectView
@@ -252,6 +286,7 @@ class ProjectEnvironmentListView(generics.ListAPIView):
 
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = EnvironmentSerializer
+    pagination_class = LargeListPagination
 
     def get_queryset(self):
         # get_object_or_404, not a raw .get() -- a project outside this
@@ -339,11 +374,17 @@ class EnvironmentLogsView(APIView):
         since = datetime.now(timezone.utc) - timedelta(hours=hours)
         level = request.query_params.get("level")
 
-        lines = [
-            {"timestamp": line.timestamp.isoformat(), "text": line.text, "level": line.level}
-            for line in get_engine().stream_logs(env, since=since)
-            if not level or line.level == level
-        ]
+        try:
+            lines = [
+                {"timestamp": line.timestamp.isoformat(), "text": line.text, "level": line.level}
+                for line in get_engine().stream_logs(env, since=since)
+                if not level or line.level == level
+            ]
+        except Exception as exc:  # noqa: BLE001  (an engine or network problem must not be a 500 for the customer)
+            import logging
+
+            logging.getLogger("runcify.environments").warning("logs unavailable: %s", exc)
+            return _unavailable("logs_unavailable", "Logs are not available right now. Try again in a moment.")
         lines.sort(key=lambda l: l["timestamp"], reverse=True)
         return Response({"lines": lines})
 
@@ -502,7 +543,7 @@ class EnvironmentShellTicketView(APIView):
         return Response(
             {
                 "ticket": ticket,
-                "ws_url": f"ws://{settings.TERM_GATEWAY_HOST}:{settings.TERM_GATEWAY_PORT}/",
+                "ws_url": settings.TERM_GATEWAY_PUBLIC_URL or f"ws://{settings.TERM_GATEWAY_HOST}:{settings.TERM_GATEWAY_PORT}/",
             }
         )
 
@@ -532,6 +573,12 @@ class EnvironmentConnectView(APIView):
         return Response({"url": f"https://{domain.hostname}", "sso": False})
 
 
+def _require_backup_access(user, project):
+    from environments import backup_access
+
+    backup_access.require_all(user, project)
+
+
 class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
     """docs/dev/04-api-reference.md: GET/POST /environments/{id}/backups/"""
 
@@ -544,10 +591,16 @@ class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
         )
 
     def get_queryset(self):
-        return self._get_environment().backups.all()
+        from environments import backup_access
+
+        env = self._get_environment()
+        return backup_access.visible_backups(self.request.user, env.project, env.backups.all())
 
     def perform_create(self, serializer):
+        from environments import backup_access
+
         env = self._get_environment()
+        backup_access.require_all(self.request.user, env.project)
         if not _can_operate(self.request.user, env):
             from rest_framework.exceptions import PermissionDenied
 
@@ -562,7 +615,7 @@ class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
         except BackupStorageError as exc:
             from rest_framework.exceptions import ValidationError
 
-            raise ValidationError({"error": {"code": "backup_storage_unavailable", "message": str(exc)}})
+            raise ValidationError({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}})
         except (NotImplementedError, RuntimeError) as exc:
             from rest_framework.exceptions import ValidationError
 
@@ -581,6 +634,12 @@ class BackupDownloadView(APIView):
     def get(self, request, backup_id):
         env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
         backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        from environments import backup_access
+
+        if not backup_access.may_download(request.user, backup):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(backup_access.HIDDEN_MESSAGE)
         record("backup.download_requested", backup, actor=request.user)
         if not backup.storage_key:
             return Response(
@@ -601,7 +660,7 @@ class BackupDownloadView(APIView):
             # instead of a redirect, same as the local-directory path above.
             data = storage.read(backup.storage_key)
         except BackupStorageError as exc:
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         return FileResponse(BytesIO(data), as_attachment=True, filename=f"{backup.id}.dump")
 
 
@@ -667,6 +726,7 @@ class BackupRestoreToStagingView(APIView):
     def post(self, request, backup_id):
         env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
         backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        _require_backup_access(request.user, backup.environment.project)
         target_id = request.data.get("target_environment_id")
         target = get_object_or_404(
             Environment.objects.for_user(request.user),
@@ -689,7 +749,7 @@ class BackupRestoreToStagingView(APIView):
         except BackupStorageError as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
@@ -716,6 +776,7 @@ class BackupRestoreToProductionRequestView(APIView):
     def post(self, request, backup_id):
         env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
         backup = get_object_or_404(BackupRecord.objects.select_related("environment__project__workspace"), pk=backup_id, environment_id__in=env_ids)
+        _require_backup_access(request.user, backup.environment.project)
         serializer = RestoreOTPRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         target = get_object_or_404(
@@ -766,6 +827,7 @@ class BackupRestoreToProductionConfirmView(APIView):
     def post(self, request, backup_id):
         env_ids = Environment.objects.for_user(request.user).values_list("id", flat=True)
         backup = get_object_or_404(BackupRecord.objects.select_related("environment__project"), pk=backup_id, environment_id__in=env_ids)
+        _require_backup_access(request.user, backup.environment.project)
         serializer = RestoreOTPConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         target = get_object_or_404(
@@ -795,7 +857,7 @@ class BackupRestoreToProductionConfirmView(APIView):
         except BackupStorageError as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
             target.status = "failed"
             target.save(update_fields=["status"])
@@ -823,6 +885,7 @@ class BackupInspectImportView(APIView):
             Environment.objects.for_user(request.user).select_related("project__workspace"),
             pk=environment_id,
         )
+        _require_backup_access(request.user, env.project)
         if not _can_operate(request.user, env):
             return _deny("You do not have permission to import backups for this environment.")
         if _subscription_locked(env.project):
@@ -882,6 +945,7 @@ class BackupImportToProductionRequestView(APIView):
             Environment.objects.for_user(request.user).select_related("project__workspace"),
             pk=environment_id,
         )
+        _require_backup_access(request.user, env.project)
         serializer = BackupImportOTPRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -946,6 +1010,7 @@ class BackupImportExecuteView(APIView):
             Environment.objects.for_user(request.user).select_related("project__workspace"),
             pk=environment_id,
         )
+        _require_backup_access(request.user, env.project)
         serializer = BackupImportExecuteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -982,6 +1047,12 @@ class BackupImportExecuteView(APIView):
             if not verify_otp(IMPORT_TO_PRODUCTION_PURPOSE, identifier, code):
                 return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
 
+        from environments import editions
+
+        blocked = editions.mismatch_message(inspection.get("edition") or editions.sniff(file_path), target.project)
+        if blocked:
+            return Response({"error": {"code": "edition_mismatch", "message": blocked}}, status=409)
+
         try:
             payload = prepare_restore_payload(file_path, inspection, target.project)
         except Exception as exc:
@@ -992,7 +1063,7 @@ class BackupImportExecuteView(APIView):
             storage = get_backup_storage(platform)
             storage_key, size_bytes = storage.save(target, payload)
         except BackupStorageError as exc:
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
 
         backup = BackupRecord.objects.create(
             environment=target,
@@ -1235,6 +1306,9 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
             return _deny("Only owners/admins/developers can create development environments.")
         if _subscription_locked(project):
             return _subscription_locked_response()
+        plan = getattr(getattr(project, "subscription", None), "plan", None)
+        if plan is not None and not plan.dev_instances_allowed:
+            return Response({"error": {"code": "dev_not_offered", "message": "Your plan lists development branches but does not build them as running environments. Upgrade the plan to build them."}}, status=403)
         serializer = DevelopmentEnvironmentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         branch = serializer.validated_data["branch"]
@@ -1289,16 +1363,13 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
             try:
                 _seed_environment_from_production(env, request.user)
             except BackupStorageError as exc:
-                return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+                return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
             except (NotImplementedError, RuntimeError) as exc:
                 return _unavailable("backup_engine_unavailable", exc)
 
-        brand_domain = "apps.example.com"  # TODO: pull from BrandConfig, same as projects/serializers.py
-        from branding.models import BrandConfig
+        from branding.domains import default_environment_domain
 
-        brand = BrandConfig.objects.first()
-        if brand and brand.default_environment_domain:
-            brand_domain = brand.default_environment_domain
+        brand_domain = default_environment_domain()
         slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
         Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
 
@@ -1431,12 +1502,9 @@ class ProjectStagingEnvironmentCreateView(APIView):
 
         env = Environment.objects.create(project=project, kind="staging", branch=branch, server=server)
 
-        brand_domain = "apps.example.com"
-        from branding.models import BrandConfig
+        from branding.domains import default_environment_domain
 
-        brand = BrandConfig.objects.first()
-        if brand and brand.default_environment_domain:
-            brand_domain = brand.default_environment_domain
+        brand_domain = default_environment_domain()
         slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
         Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
 
@@ -1445,7 +1513,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
         try:
             _seed_environment_from_production(env, request.user)
         except BackupStorageError as exc:
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
             return _unavailable("backup_engine_unavailable", exc)
 
@@ -1538,7 +1606,7 @@ class EnvironmentRefreshFromProductionView(APIView):
         try:
             pre_refresh_backup = _seed_environment_from_production(staging, request.user)
         except BackupStorageError as exc:
-            return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
             return _unavailable("backup_engine_unavailable", exc)
 
@@ -1635,7 +1703,7 @@ class EnvironmentMoveView(APIView):
                 # Don't leave a half-promoted environment if seeding fails.
                 env.kind = previous_kind
                 env.save(update_fields=["kind"])
-                return Response({"error": {"code": "backup_storage_unavailable", "message": str(exc)}}, status=503)
+                return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
             except (NotImplementedError, RuntimeError) as exc:
                 env.kind = previous_kind
                 env.save(update_fields=["kind"])
@@ -1720,3 +1788,45 @@ class EnvironmentMergeView(APIView):
             deployment_id=str(deployment.id),
         )
         return Response({"merged": True, "strategy": strategy, "target_environment_id": str(target.id), "deployment_id": str(deployment.id)})
+
+
+class BackupAccessView(APIView):
+    """GET /environments/backup-access/{project_id}/ -- is the Backups tab open to me, and what happened to my requests.
+    POST the same URL with {message} -- ask the platform team for access (they are emailed)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _project(self, request, project_id):
+        from projects.models import Project
+
+        return get_object_or_404(Project.objects.for_user(request.user), pk=project_id)
+
+    def get(self, request, project_id):
+        from environments import backup_access
+        from environments.models import BackupAccessRequest
+
+        project = self._project(request, project_id)
+        reqs = BackupAccessRequest.objects.filter(project=project, requested_by=request.user)[:10]
+        return Response({
+            "level": backup_access.level(request.user, project),
+            "requests": [{"id": str(r.id), "message": r.message, "status": r.status, "status_label": r.get_status_display(),
+                          "reply": r.reply, "created_at": r.created_at.isoformat()} for r in reqs],
+        })
+
+    def post(self, request, project_id):
+        from branding.alerts import alert_operator
+        from environments import backup_access
+        from environments.models import BackupAccessRequest
+
+        project = self._project(request, project_id)
+        if backup_access.level(request.user, project) == "all":
+            return Response({"error": {"code": "already_open", "message": "Backups are already open to you."}}, status=409)
+        message = str(request.data.get("message") or "").strip()
+        if len(message) < 10:
+            return Response({"error": {"code": "message_too_short", "message": "Tell us what you need and why (at least a sentence)."}}, status=400)
+        if BackupAccessRequest.objects.filter(project=project, requested_by=request.user, status="pending").exists():
+            return Response({"error": {"code": "already_waiting", "message": "You already have a request waiting. We will answer it here and by email."}}, status=409)
+        req = BackupAccessRequest.objects.create(project=project, requested_by=request.user, message=message[:2000])
+        record("backup.access_requested", req, actor=request.user)
+        alert_operator(f"Backup access requested: {project.name}", f"{request.user.email} asks for access to the backups of {project.name}.\n\n{message[:600]}\n\nAnswer it in the admin: Backup access requests.")
+        return Response({"id": str(req.id), "status": req.status}, status=201)

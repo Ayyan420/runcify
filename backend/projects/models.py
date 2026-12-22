@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from encrypted_model_fields.fields import EncryptedCharField
 
 from core.models import SoftDeleteModel, SoftDeleteQuerySet, TimestampedModel, WorkspaceScopedQuerySet
 
@@ -33,6 +34,15 @@ class Project(SoftDeleteModel):
     name = models.CharField(max_length=255)
     stack = models.CharField(max_length=20, choices=STACK_CHOICES)
     stack_version = models.CharField(max_length=20, blank=True)
+    backups_open = models.BooleanField(
+        default=True,
+        help_text="Untick to hide this project's backups from its whole team, the owner included. A person can then ask for access, and you answer in Backup access requests. Staff always see backups. New projects start open.",
+    )
+    EDITION_CHOICES = [("community", "Community"), ("enterprise", "Enterprise")]
+    edition = models.CharField(max_length=12, choices=EDITION_CHOICES, default="community", help_text="Odoo only. Enterprise adds the Enterprise addons to the app when it is built.")
+    enterprise_repo = models.CharField(max_length=200, blank=True, help_text="Odoo Enterprise only: the customer's OWN private repository with the Enterprise addons (owner/name). Used only when the platform allows it.")
+    enterprise_branch = models.CharField(max_length=100, blank=True, help_text="Branch of that repository. Blank means the Odoo version, for example 18.0.")
+    enterprise_token = EncryptedCharField(max_length=300, blank=True, default="")
     database = models.CharField(
         max_length=40,
         default="postgres",
@@ -70,7 +80,8 @@ class GitHubInstallation(TimestampedModel):
     repo_source = models.CharField(
         max_length=20, choices=REPO_SOURCE_CHOICES, default="imported"
     )
-    webhook_secret = models.CharField(max_length=255)  # TODO: encrypt at rest, see security model doc
+    webhook_secret = EncryptedCharField(max_length=255, blank=True, default="")  # encrypted at rest
+    last_webhook_at = models.DateTimeField(null=True, blank=True, help_text="When GitHub last told us about a push to this repository.")
 
     def __str__(self):
         return self.repo_full_name
@@ -123,6 +134,26 @@ class ProjectRuntimeConfig(TimestampedModel):
         return f"{self.project} runtime"
 
 
+class CustomRole(TimestampedModel):
+    """A named role a workspace owner builds on one of the built-in roles ("Contractor" = developer without production, "Accountant" = billing viewer).
+    A member keeps the built-in role underneath (so every permission check works unchanged); this adds the name and the production switch."""
+
+    BASE_CHOICES = [("admin", "Admin"), ("developer", "Developer"), ("tester", "Tester"), ("billing_viewer", "Billing viewer")]
+
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="custom_roles")
+    name = models.CharField(max_length=40)
+    base_role = models.CharField(max_length=20, choices=BASE_CHOICES, default="developer")
+    production_access = models.BooleanField(default=True, help_text="Untick to keep this role away from production: no deploys, shell or restores there.")
+    description = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.UniqueConstraint(fields=["workspace", "name"], name="unique_role_name_per_workspace")]
+
+    def __str__(self):
+        return f"{self.name} (on {self.base_role})"
+
+
 class ProjectMember(TimestampedModel):
     ROLE_CHOICES = [
         ("owner", "Owner"),
@@ -135,6 +166,13 @@ class ProjectMember(TimestampedModel):
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="members")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="project_memberships")
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    custom_role = models.ForeignKey(CustomRole, null=True, blank=True, on_delete=models.SET_NULL, related_name="members", help_text="When set, this person has that named role; role above is its built-in base.")
+    github_username = models.CharField(max_length=39, blank=True, default="", help_text="Set when the person was also invited to the project's GitHub repository.")
+    github_state = models.CharField(
+        max_length=10, blank=True, default="",
+        choices=[("", "Not on GitHub"), ("invited", "Invited on GitHub"), ("added", "Has access on GitHub"), ("failed", "GitHub failed")],
+        help_text="What was last done for this person on GitHub. GitHub emails them an invitation to accept; we cannot see whether they did.",
+    )
 
     class Meta:
         unique_together = [("project", "user")]
@@ -151,6 +189,7 @@ class ProjectInvitation(TimestampedModel):
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
     invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sent_project_invitations")
     token = models.CharField(max_length=64, unique=True)
+    github_username = models.CharField(max_length=39, blank=True, default="", help_text="Optional: also invite this GitHub user to the project's repository when they join.")
     expires_at = models.DateTimeField()
     accepted_at = models.DateTimeField(null=True, blank=True)
 

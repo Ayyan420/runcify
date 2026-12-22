@@ -17,6 +17,35 @@ def _money(cents: int, currency_code: str) -> str:
     return f"{(cents or 0) / 100:,.2f} {currency_code}"
 
 
+def setup_checklist() -> list[dict]:
+    """First-run to-do list for the operator. Each item says what is missing and links to where to fix it.
+
+    The admin home shows it until everything is ticked, then hides it.
+    """
+    from django.conf import settings
+    from django.urls import reverse
+
+    from billing.models import ManualPaymentMethod, Plan
+    from branding.models import BrandConfig, EmailConfig, PlatformConfig
+    from infrastructure.models import DeploymentRegion, Server
+
+    brand = BrandConfig.objects.first()
+    email = EmailConfig.objects.first()
+    card = bool(settings.STRIPE_SECRET_KEY and settings.STRIPE_WEBHOOK_SECRET)
+    items = [
+        ("Name your product and set your support email", bool(brand and brand.product_name and brand.support_email), reverse("admin:branding_brandconfig_changelist")),
+        ("Set up outgoing email (sign-up codes, alerts)", bool(email and email.enabled and email.provider != "console"), reverse("admin:branding_emailconfig_changelist")),
+        ("Have at least one plan", Plan.objects.filter(is_active=True).exists(), reverse("admin:billing_plan_changelist")),
+        ("Have at least one region", DeploymentRegion.objects.filter(is_active=True).exists(), reverse("admin:infrastructure_deploymentregion_changelist")),
+        ("Have at least one server to run apps on", Server.objects.filter(status="active").exists(), reverse("admin:infrastructure_server_changelist")),
+        ("Accept payments (Stripe keys, or a bank-transfer method)", card or ManualPaymentMethod.objects.filter(is_active=True).exists(), reverse("admin:billing_manualpaymentmethod_changelist")),
+        ("Write your Terms of Service and Privacy Policy", bool(brand and brand.terms_of_service and brand.privacy_policy), reverse("admin:branding_brandconfig_changelist")),
+        ("Send backups off this server (S3 or Google Drive); a local folder is lost with the server", getattr(PlatformConfig.objects.first(), "backup_target", "local_directory") != "local_directory", reverse("admin:branding_platformconfig_changelist")),
+        ("Connect the GitHub App (lets customers import repositories)", bool(settings.GITHUB_APP_ID), None),
+    ]
+    return [{"label": label, "done": done, "url": url} for label, done, url in items]
+
+
 def dashboard_callback(request, context):
     from accounts.models import User
     from billing.models import Invoice, Subscription
@@ -93,8 +122,28 @@ def dashboard_callback(request, context):
         .order_by("-created_at")[:6]
     )
 
+    from django.urls import reverse
+
+    from billing.models import ManualPayment
+    from environments.models import AlertRule
+    from support.models import Ticket
+
+    # Each item: (count, label, admin link). Only non-zero ones are shown.
+    candidates = [
+        (ManualPayment.objects.filter(status="pending").count(), "bank transfers waiting for approval", reverse("admin:billing_manualpayment_changelist") + "?status__exact=pending"),
+        (Ticket.objects.filter(status="open").count(), "open support tickets", reverse("admin:support_ticket_changelist") + "?status__exact=open"),
+        (AlertRule.objects.filter(firing=True).count(), "customer alerts firing right now", reverse("admin:environments_environment_changelist")),
+        (Deployment.objects.filter(status="failed", created_at__gte=now - timedelta(hours=24)).count(), "failed deployments in the last 24 hours", reverse("admin:environments_deployment_changelist") + "?status__exact=failed"),
+        (Subscription.objects.filter(status="suspended").count(), "suspended projects", reverse("admin:billing_subscription_changelist") + "?status__exact=suspended"),
+    ]
+    needs_action = [{"count": c, "label": label, "url": url} for c, label, url in candidates if c]
+
+    checklist = setup_checklist()
     context.update(
         {
+            "needs_action": needs_action,
+            "setup_checklist": checklist if not all(i["done"] for i in checklist) else [],
+            "setup_done": sum(i["done"] for i in checklist),
             "kpi_active_projects": active_projects,
             "kpi_revenue_this_month": _money(revenue_this_month_cents, currency_code),
             "kpi_capacity_pct": capacity_pct,

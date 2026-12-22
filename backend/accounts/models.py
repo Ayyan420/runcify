@@ -3,6 +3,7 @@ import uuid
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
+from encrypted_model_fields.fields import EncryptedCharField
 
 
 class UserManager(BaseUserManager):
@@ -70,3 +71,35 @@ class SSHPublicKey(models.Model):
 
     def __str__(self):
         return f"{self.user_id}:{self.label}"
+
+
+class TwoFactor(models.Model):
+    """
+    TOTP second factor for a customer account. The secret is encrypted at
+    rest and recovery codes are kept only as hashes (each usable once).
+    """
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="two_factor")
+    secret = EncryptedCharField(max_length=64)
+    recovery_hashes = models.JSONField(default=list)
+    enabled_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"2FA for {self.user}"
+
+
+class KnownDevice(models.Model):
+    """A browser this person has signed in with before. A sign-in from one we have not seen tells them by email (a stolen password shows up as a new device)."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="known_devices")
+    fingerprint = models.CharField(max_length=64, help_text="A hash of the browser and system name. Never the network address.")
+    label = models.CharField(max_length=120, blank=True)
+    first_seen = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("user", "fingerprint")
+        ordering = ["-last_seen"]
+
+    def __str__(self):
+        return f"{self.user_id}: {self.label}"

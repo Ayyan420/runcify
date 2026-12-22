@@ -1,4 +1,4 @@
-import { LayoutGrid, LifeBuoy, LogOut, Menu, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, LayoutGrid, LifeBuoy, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth, projects as projectsApi } from "../api/endpoints";
@@ -41,10 +41,12 @@ export function Layout({ children }: { children: ReactNode }) {
   // Auth pages always render full-bleed, no sidebar chrome -- based on the
   // route, not token presence, so a stale/expired token sitting in
   // localStorage can never make /login render with the app shell around it.
+  const authed = isAuthenticated();
+  // /help is for everyone: inside the app shell when signed in, plain when not.
   const isPublicRoute =
     PUBLIC_ROUTES.includes(location.pathname) ||
-    PUBLIC_ROUTE_PREFIXES.some((prefix) => location.pathname.startsWith(prefix));
-  const authed = isAuthenticated();
+    PUBLIC_ROUTE_PREFIXES.some((prefix) => location.pathname.startsWith(prefix)) ||
+    (location.pathname === "/help" && !authed);
   const [email, setEmail] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -53,6 +55,20 @@ export function Layout({ children }: { children: ReactNode }) {
   // nothing replacing it, so a phone visitor had no way to reach
   // Projects/Settings/Deploy/Logout at all once logged in.
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // The desktop sidebar can fold down to an icon rail (remembered, Ctrl+B).
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem("sidebar-collapsed") === "1"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("sidebar-collapsed", collapsed ? "1" : "0"); } catch { /* not remembered */ }
+  }, [collapsed]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); setCollapsed((v) => !v); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;
@@ -80,7 +96,7 @@ export function Layout({ children }: { children: ReactNode }) {
     theme === "dark" || (theme === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${collapsed ? " collapsed" : ""}`}>
       <div className="app-mobile-topbar">
         <button className="app-mobile-menu-btn" aria-label="Open menu" onClick={() => setMobileNavOpen(true)}>
           <Menu size={20} />
@@ -106,9 +122,9 @@ export function Layout({ children }: { children: ReactNode }) {
             ) : (
               <span className="logo-fallback">{brand.product_name.slice(0, 1)}</span>
             )}
-            {brand.product_name}
+            <span className="lbl">{brand.product_name}</span>
           </Link>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="sidebar-brand-tools" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <NotificationBell />
             <button
               className="theme-toggle"
@@ -123,23 +139,35 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
 
+        <button type="button" className="palette-trigger" onClick={() => window.dispatchEvent(new Event("open-palette"))} aria-label="Open quick jump">
+          <Search size={15} /><span className="lbl" style={{ flex: 1, textAlign: "left", marginLeft: 8 }}>Jump to…</span><kbd className="lbl">Ctrl K</kbd>
+        </button>
         <nav className="app-nav">
-          <Link to="/dashboard" className={`app-nav-link ${location.pathname === "/dashboard" ? "active" : ""}`}>
+          <Link to="/dashboard" className={`app-nav-link ${location.pathname === "/dashboard" ? "active" : ""}`} title="Projects">
             <LayoutGrid size={16} />
-            Projects
+            <span className="lbl">Projects</span>
+          </Link>
+          <Link to="/support" className={`app-nav-link ${location.pathname === "/support" ? "active" : ""}`} title="Support">
+            <LifeBuoy size={16} />
+            <span className="lbl">Support</span>
+          </Link>
+          <Link to="/help" className={`app-nav-link ${location.pathname === "/help" ? "active" : ""}`} title="Help">
+            <BookOpen size={16} />
+            <span className="lbl">Help</span>
           </Link>
           <Link
             to="/settings"
             className={`app-nav-link ${location.pathname === "/settings" ? "active" : ""}`}
+            title="Settings"
           >
             <Settings size={16} />
-            Settings
+            <span className="lbl">Settings</span>
           </Link>
         </nav>
 
-        <Link to="/projects/new" className="btn btn-sm" style={{ width: "100%", justifyContent: "center", marginBottom: 20 }}>
+        <Link to="/projects/new" title="Deploy a project" className="btn btn-sm" style={{ width: "100%", justifyContent: "center", marginBottom: 20 }}>
           <Plus size={15} />
-          Deploy a project
+          <span className="lbl">Deploy a project</span>
         </Link>
 
         {projects && projects.length > 0 && (
@@ -193,7 +221,7 @@ export function Layout({ children }: { children: ReactNode }) {
           {brand.support_email && (
             <a className="sidebar-support-link" href={`mailto:${brand.support_email}`}>
               <LifeBuoy size={15} />
-              Help &amp; support
+              <span className="lbl">Help &amp; support</span>
             </a>
           )}
           <div className="user-chip">
@@ -202,10 +230,13 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
           <button className="app-nav-link" style={{ width: "100%", border: "none", background: "none", cursor: "pointer" }} onClick={() => setConfirmLogout(true)}>
             <LogOut size={16} />
-            Log out
+            <span className="lbl">Log out</span>
           </button>
         </div>
       </aside>
+      <button type="button" className="sidebar-edge-toggle" title={collapsed ? "Expand the sidebar (Ctrl+B)" : "Collapse the sidebar (Ctrl+B)"} aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar"} aria-pressed={collapsed} onClick={() => setCollapsed((v) => !v)}>
+        {collapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+      </button>
       <main className="app-main">{children}</main>
       <ConfirmDialog
         open={confirmLogout}

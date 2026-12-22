@@ -203,8 +203,12 @@ class PlatformBackupTests(TestCase):
             record = backup_platform_database()
 
         self.assertEqual(record.size_bytes, len(b"fake-dump-bytes"))
+        from environments.backup_storage import decrypt_backup
+
         with open(record.storage_key, "rb") as f:
-            self.assertEqual(f.read(), b"fake-dump-bytes")
+            on_disk = f.read()
+        self.assertNotIn(b"fake-dump-bytes", on_disk)  # encrypted at rest
+        self.assertEqual(decrypt_backup(on_disk), b"fake-dump-bytes")
 
     def test_prune_keeps_only_the_most_recent_n(self):
         from branding.models import PlatformBackupRecord
@@ -286,3 +290,88 @@ class PlatformBackupTests(TestCase):
         args = mock_alert.call_args[0]
         self.assertIn("backup", args[0].lower())
         self.assertIn("disk full", args[1])
+
+
+class LandingContentTests(TestCase):
+    def test_defaults_are_empty_so_the_built_in_page_is_used(self):
+        data = self.client.get("/api/branding/").json()
+        self.assertEqual((data["hero_title"], data["faqs"]), ("", []))
+
+    def test_operator_edits_reach_the_public_api_and_inactive_ones_do_not(self):
+        from branding.models import BrandConfig, FaqItem
+
+        BrandConfig.objects.create(product_name="Acme Cloud", support_email="s@x.test", hero_title="Ship faster", hero_subtitle="Sub")
+        FaqItem.objects.create(question="Q2?", answer="A2", sort_order=2)
+        FaqItem.objects.create(question="Q1?", answer="A1", sort_order=1)
+        FaqItem.objects.create(question="Hidden?", answer="no", is_active=False)
+        data = self.client.get("/api/branding/").json()
+        self.assertEqual((data["hero_title"], data["hero_subtitle"]), ("Ship faster", "Sub"))
+        self.assertEqual([f["q"] for f in data["faqs"]], ["Q1?", "Q2?"])
+
+
+class FeatureCardTests(TestCase):
+    def test_cards_reach_the_public_api_in_order_and_hidden_ones_do_not(self):
+        from branding.models import BrandConfig, FeatureCard
+
+        BrandConfig.objects.create(product_name="Acme Cloud", support_email="s@x.test")
+        FeatureCard.objects.create(title="Second", text="b", sort_order=2, icon="rocket")
+        FeatureCard.objects.create(title="First", text="a", sort_order=1, wide=True, tags="Fast, Safe ,")
+        FeatureCard.objects.create(title="Hidden", text="c", is_active=False)
+        cards = self.client.get("/api/branding/").json()["features"]
+        self.assertEqual([c["title"] for c in cards], ["First", "Second"])
+        self.assertEqual((cards[0]["wide"], cards[0]["tags"]), (True, ["Fast", "Safe"]))
+
+    def test_no_cards_means_the_built_in_ones(self):
+        self.assertEqual(self.client.get("/api/branding/").json()["features"], [])
+
+
+class ComparisonRowTests(TestCase):
+    def setUp(self):
+        from branding.models import BrandConfig
+
+        BrandConfig.objects.create(product_name="Acme")
+
+    def test_seeded_rows_are_served_and_editable(self):
+        from branding.models import ComparisonRow
+
+        self.assertTrue(ComparisonRow.objects.exists())
+        data = self.client.get("/api/branding/").json()
+        self.assertEqual(len(data["comparison"]["names"]), 3)
+        self.assertEqual(data["comparison"]["rows"][0]["ours"], True)
+
+    def test_no_rows_hides_the_table(self):
+        from branding.models import ComparisonRow
+
+        ComparisonRow.objects.all().delete()
+        self.assertEqual(self.client.get("/api/branding/").json()["comparison"], {"names": [], "rows": []})
+
+    def test_yes_no_become_booleans_and_text_stays(self):
+        from branding.models import ComparisonRow
+
+        ComparisonRow.objects.all().delete()
+        ComparisonRow.objects.create(feature="X", ours="Yes", other_1="no", other_2="Partial", other_3="")
+        row = self.client.get("/api/branding/").json()["comparison"]["rows"][0]
+        self.assertEqual((row["ours"], row["others"]), (True, [False, "Partial", ""]))
+
+
+class FooterAndSeoTests(TestCase):
+    def setUp(self):
+        BrandConfig.objects.create(product_name="Acme", support_email="a@b.test", footer_tagline="Hosting by Acme", copyright_name="Acme Ltd", seo_twitter_handle="acme")
+
+    def test_branding_api_has_footer_links_credit_and_seo_fields(self):
+        from branding.models import FooterLink
+        FooterLink.objects.create(group="Company", label="About", url="/about", sort_order=1)
+        FooterLink.objects.create(group="Company", label="Hidden", url="/x", is_active=False)
+        FooterLink.objects.create(group="Docs", label="Guide", url="https://example.test/docs", new_tab=True)
+        data = self.client.get("/api/branding/").json()
+        self.assertEqual([(l["group"], l["label"]) for l in data["footer_links"]], [("Company", "About"), ("Docs", "Guide")])
+        self.assertEqual((data["footer_tagline"], data["copyright_name"], data["show_creator_credit"], data["seo_twitter_handle"]), ("Hosting by Acme", "Acme Ltd", True, "acme"))
+
+    def test_credit_can_be_switched_off(self):
+        BrandConfig.objects.update(show_creator_credit=False)
+        self.assertFalse(self.client.get("/api/branding/").json()["show_creator_credit"])
+
+    def test_footer_links_are_editable_in_the_admin(self):
+        from django.contrib import admin
+        from branding.models import FooterLink
+        self.assertIn(FooterLink, admin.site._registry)

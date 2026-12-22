@@ -27,11 +27,22 @@ export interface Brand {
   google_oauth_client_id: string;
   currency_code: string;
   trial_days: number;
+  github_login_enabled: boolean;
+  hero_title: string;
+  hero_subtitle: string;
+  faqs: { q: string; a: string }[];
+  features: { icon: string; title: string; text: string; wide: boolean; tags: string[] }[];
+  comparison: { names: string[]; rows: { feature: string; detail: string; ours: boolean | string; others: (boolean | string)[] }[] };
   seo_title: string;
   seo_description: string;
   seo_keywords: string;
   seo_og_image_url: string;
   social_links: SocialLink[];
+  footer_links: { group: string; label: string; url: string; new_tab: boolean }[];
+  footer_tagline: string;
+  copyright_name: string;
+  show_creator_credit: boolean;
+  seo_twitter_handle: string;
   team_members: TeamMember[];
   terms_of_service: string;
   privacy_policy: string;
@@ -58,6 +69,11 @@ export interface DatabaseOption {
 export interface Plan {
   id: string;
   name: string;
+  is_featured?: boolean;
+  features_text?: string;
+  allow_trial?: boolean;
+  dev_instances_allowed?: boolean;
+  region_codes?: string[];
   stack: "any" | Stack;
   production_cpu: string;
   production_ram_mb: number;
@@ -72,6 +88,7 @@ export interface Plan {
   requires_dedicated_server: boolean;
   max_extra_ram_gb: number;
   max_extra_storage_gb: number;
+  max_extra_staging_count: number;
   price_monthly_cents: number;
   price_annual_cents: number;
   currency_code: string;
@@ -109,6 +126,7 @@ export interface Project {
   name: string;
   stack: Stack;
   stack_version: string;
+  edition?: "community" | "enterprise";
   database: DatabaseOption["key"];
   created_at: string;
   subscription: Subscription | null;
@@ -147,7 +165,7 @@ export interface Domain {
   created_at: string;
 }
 
-export type EnvironmentStatus = "provisioning" | "running" | "stopped" | "failed" | "deleting";
+export type EnvironmentStatus = "provisioning" | "running" | "stopped" | "failed" | "deleting" | "sleeping" | "migrating";
 
 export interface Environment {
   id: string;
@@ -279,10 +297,24 @@ export interface EnvironmentSecret {
 
 export interface Invoice {
   id: string;
+  number: string;
   project_name: string;
   amount_cents: number;
   status: "paid" | "failed";
   created_at: string;
+}
+
+export interface CustomInvoice {
+  id: string;
+  number: string;
+  title: string;
+  project_name: string;
+  amount_cents: number;
+  currency: string;
+  status: "pending" | "paid" | "void";
+  due_date: string | null;
+  created_at: string;
+  note: string;
 }
 
 export interface DeploymentRegion {
@@ -302,6 +334,19 @@ export interface ProjectMember {
   email: string;
   role: "owner" | "admin" | "developer" | "tester" | "billing_viewer";
   created_at: string;
+  github_username?: string;
+  github_state?: "" | "invited" | "added" | "failed";
+  custom_role_id?: string | null;
+  custom_role_name?: string;
+}
+
+export interface CustomRole {
+  id: string;
+  name: string;
+  base_role: "admin" | "developer" | "tester" | "billing_viewer";
+  production_access: boolean;
+  description: string;
+  members: number;
 }
 
 export interface ProjectInvitation {
@@ -371,4 +416,79 @@ export interface AppNotification {
   message: string;
   read_at: string | null;
   created_at: string;
+}
+
+export interface SupportAttachment {
+  id: string;
+  name: string;
+  size: number;
+  content_type: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  is_staff_reply: boolean;
+  body: string;
+  created_at: string;
+  attachments: SupportAttachment[];
+}
+
+export interface SupportTicket {
+  id: string;
+  subject: string;
+  status: "open" | "answered" | "closed";
+  priority: "low" | "normal" | "high" | "urgent";
+  project: string | null;
+  project_name: string | null;
+  rating: number | null;
+  rating_comment?: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+  messages?: SupportMessage[];
+}
+
+export interface UptimeSummary {
+  uptime_percent: number | null;
+  avg_response_ms: number | null;
+  checks: number;
+  last_check: { at: string; ok: boolean; status_code: number | null } | null;
+  buckets: { at: string; ok: boolean; ms: number }[];
+}
+
+export interface AlertRule {
+  id: string;
+  metric: "down" | "cpu" | "memory";
+  threshold: number;
+  enabled: boolean;
+  firing: boolean;
+  last_fired_at: string | null;
+}
+
+export interface ManualMethod {
+  id: string;
+  title: string;
+  instructions: string;
+}
+
+export interface ManualPayment {
+  id: string;
+  project_name: string;
+  method_title: string;
+  months: number;
+  amount_cents: number;
+  reference: string;
+  status: "pending" | "approved" | "rejected" | "cancelled";
+  reviewer_note: string;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface EnterpriseInfo {
+  edition: "community" | "enterprise";
+  repo: string;
+  branch: string;
+  has_token: boolean;
+  platform_source: boolean;
+  own_source_allowed: boolean;
 }

@@ -81,6 +81,41 @@ class InvoiceListView(generics.ListAPIView):
         return Invoice.objects.for_user(self.request.user).select_related("subscription__project")
 
 
+class _InvoicePdfView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    receipt = False
+
+    def get(self, request, invoice_id):
+        from django.http import HttpResponse
+
+        from billing import pdf
+
+        # for_user() scopes to the requester's own workspaces, so another customer's id is a 404.
+        invoice = generics.get_object_or_404(
+            Invoice.objects.for_user(request.user).select_related("subscription__plan", "subscription__project__workspace__owner"),
+            id=invoice_id,
+        )
+        if self.receipt:
+            if invoice.status != "paid":
+                return Response({"error": {"code": "not_paid", "message": "A receipt exists only for a paid invoice."}}, status=409)
+            data, name = pdf.receipt_pdf(invoice), f"receipt-{pdf.receipt_number(invoice)}.pdf"
+        else:
+            data, name = pdf.invoice_pdf(invoice), f"invoice-{pdf.invoice_number(invoice)}.pdf"
+        response = HttpResponse(data, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{name}"'
+        return response
+
+
+class InvoicePdfView(_InvoicePdfView):
+    """GET /billing/invoices/<id>/pdf/"""
+
+
+class ReceiptPdfView(_InvoicePdfView):
+    """GET /billing/invoices/<id>/receipt/ -- paid invoices only."""
+
+    receipt = True
+
+
 class SubscriptionCheckoutView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -514,3 +549,46 @@ class SubscriptionAddOnView(APIView):
                 "charged_cents": increase_cents,
             }
         )
+
+
+def _my_custom_invoices(user):
+    from billing.models import CustomInvoice
+
+    return CustomInvoice.objects.filter(workspace__owner=user).exclude(status="void").select_related("workspace__owner", "project")
+
+
+class CustomInvoiceListView(APIView):
+    """GET /billing/custom-invoices/ -- invoices staff wrote for the requester's workspace (only the workspace owner sees them)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        return Response({"results": [{
+            "id": str(i.id), "number": i.number, "title": i.title, "project_name": i.project.name if i.project_id else "",
+            "amount_cents": i.amount_cents, "currency": i.currency, "status": i.status, "due_date": i.due_date.isoformat() if i.due_date else None,
+            "created_at": i.created_at.isoformat(), "note": i.note,
+        } for i in _my_custom_invoices(request.user)]})
+
+
+class CustomInvoicePdfView(APIView):
+    """GET /billing/custom-invoices/<id>/pdf/ and .../receipt/ (paid only). Another customer's id is a 404."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    receipt = False
+
+    def get(self, request, invoice_id):
+        from django.http import HttpResponse
+
+        from billing import pdf
+
+        inv = generics.get_object_or_404(_my_custom_invoices(request.user), id=invoice_id)
+        if self.receipt and inv.status != "paid":
+            return Response({"error": {"code": "not_paid", "message": "A receipt exists only for a paid invoice."}}, status=409)
+        name = inv.number.replace("CINV-", "RCT-", 1) if self.receipt else inv.number
+        response = HttpResponse(pdf.custom_invoice_pdf(inv, receipt=self.receipt), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{name}.pdf"'
+        return response
+
+
+class CustomReceiptPdfView(CustomInvoicePdfView):
+    receipt = True

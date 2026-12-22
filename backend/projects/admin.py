@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from projects.models import GitHubInstallation, Project, ProjectInvitation, ProjectMember, ProjectRuntimeConfig
+from projects.models import CustomRole, GitHubInstallation, Project, ProjectInvitation, ProjectMember, ProjectRuntimeConfig
 
 
 class GitHubInstallationInline(admin.StackedInline):
@@ -21,10 +21,17 @@ class ProjectRuntimeConfigInline(admin.StackedInline):
 
 @admin.register(Project)
 class ProjectAdmin(admin.ModelAdmin):
-    list_display = ["name", "workspace", "stack", "stack_version", "database", "created_at", "deleted_at"]
-    list_filter = ["stack", "database", "deleted_at"]
+    list_display = ["name", "workspace", "stack", "stack_version", "edition", "database", "created_at", "deleted_at"]
+    list_filter = ["stack", "edition", "database", "deleted_at"]
     search_fields = ["name", "workspace__name"]
     inlines = [GitHubInstallationInline, ProjectRuntimeConfigInline]
+
+
+@admin.register(CustomRole)
+class CustomRoleAdmin(admin.ModelAdmin):
+    list_display = ["name", "workspace", "base_role", "production_access"]
+    list_filter = ["base_role", "production_access"]
+    search_fields = ["name", "workspace__name", "description"]
 
 
 @admin.register(ProjectMember)

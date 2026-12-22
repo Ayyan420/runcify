@@ -4,7 +4,7 @@
 
 Runcify currently supports:
 
-- **Odoo** (Community) — one supported version at launch; more versions are
+- **Odoo** (Community or Enterprise; Enterprise needs your own Odoo subscription) — one supported version at launch; more versions are
   coming
 - **Node.js**
 

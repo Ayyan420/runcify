@@ -12,6 +12,12 @@ class BrandConfig(TimestampedModel):
     """
 
     product_name = models.CharField(max_length=100)
+    hero_title = models.CharField(max_length=200, blank=True, help_text="Home page headline. Blank uses the built-in headline.")
+    hero_subtitle = models.TextField(max_length=600, blank=True, help_text="Text under the headline. Blank uses the built-in text.")
+    comparison_names = models.CharField(
+        max_length=200, blank=True, default="Odoo.sh, Heroku / Render, Manual VPS",
+        help_text="Names of the other products in the home page comparison table, separated by commas (up to 3). The rows are edited under Comparison rows.",
+    )
     # Uploaded file wins over logo_url when both are set -- logo_url stays
     # only as a fallback for operators who'd rather point at an
     # already-hosted image than upload one through Django Admin.
@@ -34,6 +40,10 @@ class BrandConfig(TimestampedModel):
     seo_description = models.CharField(max_length=200, blank=True)
     seo_keywords = models.CharField(max_length=255, blank=True)
     seo_og_image = models.ImageField(upload_to="branding/og/", blank=True)
+    seo_twitter_handle = models.CharField(max_length=30, blank=True, help_text="Your X/Twitter handle without the @, used for link previews. Optional.")
+    footer_tagline = models.TextField(max_length=300, blank=True, help_text="Short text under the logo in the page footer. Blank uses the built-in text.")
+    copyright_name = models.CharField(max_length=100, blank=True, help_text="Name shown after the copyright sign in the footer. Blank uses the product name.")
+    show_creator_credit = models.BooleanField(default=True, help_text="Show a small 'open-source platform by ...' line in the footer. The creator's details are also in the page's search-engine data. Switch off if you prefer not to show it.")
 
     # Real, operator-editable legal content (Markdown-ish plain text,
     # rendered as paragraphs by the frontend) -- these used to be a
@@ -227,6 +237,16 @@ class PlatformConfig(TimestampedModel):
     that the Ops Panel can safely display and edit.
     """
 
+    staging_sleep_hours = models.PositiveSmallIntegerField(
+        default=24,
+        help_text="Staging and development environments with no network traffic for this many hours are put to sleep. 0 turns sleeping off.",
+    )
+
+    min_staging_ram_mb = models.PositiveIntegerField(default=256, help_text="Sizing rules: no plan may give a staging less RAM than this (MB).")
+    min_staging_cpu = models.DecimalField(max_digits=3, decimal_places=2, default=0.20, help_text="Sizing rules: the least CPU a staging may get (cores).")
+    min_production_ram_mb = models.PositiveIntegerField(default=512, help_text="Sizing rules: no plan may give production less RAM than this (MB).")
+    min_production_cpu = models.DecimalField(max_digits=3, decimal_places=2, default=0.50, help_text="Sizing rules: the least CPU production may get (cores).")
+
     DEPLOYMENT_MODE_CHOICES = [
         ("single_docker_host", "Single Docker host"),
         ("regional_docker_hosts", "Regional Docker hosts"),
@@ -255,7 +275,7 @@ class PlatformConfig(TimestampedModel):
         default=7, help_text="How long a new project's free trial lasts before payment is required."
     )
     backups_enabled = models.BooleanField(default=True)
-    backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="s3")
+    backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="local_directory")
     backup_local_directory = models.CharField(max_length=500, blank=True)
     backup_times_utc = models.JSONField(default=list, blank=True)
     customer_downloads_enabled = models.BooleanField(default=True)
@@ -399,3 +419,75 @@ class PlatformBackupRecord(TimestampedModel):
 
     def __str__(self):
         return f"Platform backup {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class FaqItem(TimestampedModel):
+    """A question on the home page. With none active, the built-in questions are shown."""
+
+    question = models.CharField(max_length=250)
+    answer = models.TextField(max_length=2000)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "created_at"]
+
+    def __str__(self):
+        return self.question
+
+
+class FeatureCard(TimestampedModel):
+    """A feature card in the home page grid. With none active, the built-in cards are shown."""
+
+    ICON_CHOICES = [(k, k.title()) for k in ["git", "backup", "terminal", "globe", "shield", "rocket", "server", "gauge", "database", "users", "lock", "layers", "sparkles"]]
+
+    title = models.CharField(max_length=120)
+    text = models.TextField(max_length=600)
+    icon = models.CharField(max_length=20, choices=ICON_CHOICES, default="sparkles")
+    tags = models.CharField(max_length=250, blank=True, help_text="Small labels under the text, separated by commas. Optional.")
+    wide = models.BooleanField(default=False, help_text="Takes two columns. Use for one or two cards.")
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "created_at"]
+
+    def __str__(self):
+        return self.title
+
+
+class ComparisonRow(TimestampedModel):
+    """A row of the home page comparison table. Cells: 'yes' shows a tick, 'no' a cross, anything else is shown as text.
+    With no active rows the whole table is hidden. Be fair and accurate about other products: you are responsible for these claims."""
+
+    feature = models.CharField(max_length=120)
+    detail = models.CharField(max_length=240, blank=True)
+    ours = models.CharField(max_length=60, default="yes", help_text="Your product: yes, no, or a short text.")
+    other_1 = models.CharField(max_length=60, blank=True, help_text="First product named in Brand config > Comparison names.")
+    other_2 = models.CharField(max_length=60, blank=True)
+    other_3 = models.CharField(max_length=60, blank=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "created_at"]
+
+    def __str__(self):
+        return self.feature
+
+
+class FooterLink(TimestampedModel):
+    """A link in the public page footer. With none active, the built-in footer columns are shown. Group them by the column title you type."""
+
+    group = models.CharField(max_length=40, default="Resources", help_text="The column title, for example Product, Developers, Company. Links with the same title share a column.")
+    label = models.CharField(max_length=80)
+    url = models.CharField(max_length=500, help_text="A full address (https://...), a page on this site (/terms) or a section (#pricing).")
+    new_tab = models.BooleanField(default=False, help_text="Open in a new tab. Use for other websites.")
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["group", "sort_order", "label"]
+
+    def __str__(self):
+        return f"{self.group}: {self.label}"

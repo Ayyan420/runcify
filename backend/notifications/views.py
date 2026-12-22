@@ -66,3 +66,25 @@ class NotificationMarkAllReadView(APIView):
             qs = qs.filter(project_id=project_id)
         qs.update(read_at=timezone.now())
         return Response({"marked": True})
+
+
+class NotificationPreferencesView(APIView):
+    """GET /notifications/preferences/ lists every kind with my email choice; PUT {kind, email} changes one."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from notifications.utils import emailable_kinds, wants_email
+
+        prefs = dict(request.user.notification_preferences.values_list("kind", "email"))
+        return Response([{"kind": k, "label": label, "email": wants_email(request.user, k, prefs)} for k, label in emailable_kinds()])
+
+    def put(self, request):
+        from notifications.models import NotificationPreference
+        from notifications.utils import emailable_kinds
+
+        kind = request.data.get("kind")
+        if kind not in {k for k, _ in emailable_kinds()} or not isinstance(request.data.get("email"), bool):
+            return Response({"error": {"code": "invalid", "message": "Send a known kind and email true or false."}}, status=400)
+        NotificationPreference.objects.update_or_create(user=request.user, kind=kind, defaults={"email": request.data["email"]})
+        return self.get(request)

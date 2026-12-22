@@ -9,6 +9,7 @@ import hashlib
 import hmac
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -96,6 +97,8 @@ class GitHubWebhookView(APIView):
         installation = _find_installation(payload)
         if not installation:
             return Response({"ignored": "no matching installation"}, status=200)
+        installation.last_webhook_at = timezone.now()
+        installation.save(update_fields=["last_webhook_at"])
 
         environment = Environment.objects.filter(project=installation.project, branch=branch).first()
         if not environment:
@@ -146,7 +149,9 @@ class GitHubWebhookView(APIView):
             env.db_ref = "none"
             env.save(update_fields=["db_ref"])
         brand = BrandConfig.objects.first()
-        brand_domain = brand.default_environment_domain if brand and brand.default_environment_domain else "apps.example.com"
+        from branding.domains import default_environment_domain
+
+        brand_domain = default_environment_domain()
         slug = f"{project.name.lower().replace(' ', '-')}-{str(project.id)[:8]}-{branch.lower().replace('/', '-')}"
         Domain.objects.create(environment=env, hostname=f"{slug}.{brand_domain}")
         record(

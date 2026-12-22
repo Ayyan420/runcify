@@ -10,6 +10,7 @@ per session before a staff user can use anything under /admin/.
 """
 
 from django import forms
+from django.conf import settings
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from unfold.widgets import UnfoldAdminTextInputWidget
@@ -34,6 +35,14 @@ class StaffMFACodeForm(forms.Form):
     )
 
 
+def email_is_set_up() -> bool:
+    """False when no real e-mail delivery is configured (codes are only printed to the server log)."""
+    from branding.models import EmailConfig
+
+    cfg = EmailConfig.objects.first()
+    return bool(cfg and cfg.enabled and cfg.provider != "console" and (cfg.host or cfg.provider in ("gmail_oauth", "microsoft_oauth")))
+
+
 def _send_code(user):
     code = generate_otp(STAFF_MFA_PURPOSE, str(user.id))
     brand = BrandConfig.objects.first()
@@ -44,6 +53,7 @@ def _send_code(user):
         f"Your verification code is {code}. It expires in 10 minutes.\n\n"
         "If you didn't just try to log in to the Ops Panel, change your password immediately.",
     )
+    return code
 
 
 class StaffMFAMiddleware:
@@ -63,8 +73,10 @@ class StaffMFAMiddleware:
             if user is not None and user.is_authenticated and user.is_staff:
                 if not request.session.get(SESSION_VERIFIED_KEY):
                     if not request.session.get(SESSION_CODE_SENT_KEY):
-                        _send_code(user)
+                        code = _send_code(user)
                         request.session[SESSION_CODE_SENT_KEY] = True
+                        if settings.DEBUG and not email_is_set_up():
+                            request.session["staff_mfa_dev_code"] = code  # shown on the code page in dev only
                     next_url = request.get_full_path()
                     return redirect(f"{reverse('staff_mfa')}?next={next_url}")
         return self.get_response(request)
@@ -95,21 +107,25 @@ def staff_mfa_view(request):
 
     next_url = request.GET.get("next") or reverse("admin:index")
 
+    ctx = {"next": next_url, "email_ready": email_is_set_up(), "debug": settings.DEBUG}
     if request.method == "POST" and "resend" in request.POST:
-        _send_code(user)
-        return render(request, "admin/staff_mfa.html", {"form": StaffMFACodeForm(), "next": next_url, "resent": True})
+        code = _send_code(user)
+        return render(request, "admin/staff_mfa.html", {**ctx, "form": StaffMFACodeForm(), "resent": True, "dev_code": code if settings.DEBUG and not ctx["email_ready"] else ""})
 
     if request.method == "POST":
         form = StaffMFACodeForm(request.POST)
         if form.is_valid() and verify_otp(STAFF_MFA_PURPOSE, str(user.id), form.cleaned_data["code"]):
             request.session[SESSION_VERIFIED_KEY] = True
             request.session.pop(SESSION_CODE_SENT_KEY, None)
+            request.session.pop("staff_mfa_dev_code", None)
             return redirect(next_url)
         form.add_error("code", "That code is invalid or has expired.")
     else:
         form = StaffMFACodeForm()
         if not request.session.get(SESSION_CODE_SENT_KEY):
-            _send_code(user)
+            code = _send_code(user)
             request.session[SESSION_CODE_SENT_KEY] = True
-
-    return render(request, "admin/staff_mfa.html", {"form": form, "next": next_url})
+            if settings.DEBUG and not ctx["email_ready"]:
+                request.session["staff_mfa_dev_code"] = code
+    ctx["dev_code"] = request.session.get("staff_mfa_dev_code", "") if settings.DEBUG and not ctx["email_ready"] else ""
+    return render(request, "admin/staff_mfa.html", {**ctx, "form": form})

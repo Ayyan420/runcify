@@ -1,0 +1,22 @@
+/* Admin console polish: the same ink-and-vermilion look as the customer app, plus small motions. */
+@keyframes admin-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes admin-pop { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+#main, main { animation: admin-rise 0.3s ease both; }
+.kpi-card, [class*="rounded-default"][class*="border"] { transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.kpi-card:hover { transform: translateY(-2px); box-shadow: 4px 4px 0 rgba(23, 20, 15, 0.85); }
+#result_list tbody tr { transition: background 0.1s ease; }
+#result_list tbody tr:hover { background: rgba(228, 73, 27, 0.06); }
+a, button { transition: color 0.12s ease, background 0.12s ease, transform 0.1s ease; }
+button:active { transform: translateY(1px); }
+h1, h2 { letter-spacing: -0.02em; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Login: ink and vermilion, matching the customer app */
+body.login, .login, main:has(form[action*="login"]) { background: #f6f1e7; }
+form[action*="login"] h1, .login h1, .login h2 { font-family: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif; letter-spacing: -0.02em; }
+form[action*="login"] input[type="text"], form[action*="login"] input[type="email"], form[action*="login"] input[type="password"] { border: 1.5px solid #17140f; border-radius: 4px; }
+form[action*="login"] input:focus { outline: 3px solid rgba(228, 73, 27, 0.28); border-color: #e4491b; }
+form[action*="login"] button[type="submit"], form[action*="login"] input[type="submit"] { background: #e4491b; border: 1.5px solid #17140f; border-radius: 4px; box-shadow: 3px 3px 0 #17140f; font-weight: 700; transition: transform 0.08s ease, box-shadow 0.08s ease; }
+form[action*="login"] button[type="submit"]:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 #17140f; }
+form[action*="login"] button[type="submit"]:active { transform: translate(2px, 2px); box-shadow: 0 0 0 #17140f; }
+body:has(form[action*="login"]), body:has(form[action*="login"]) main { background-color: #f6f1e7; }

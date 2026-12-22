@@ -9,9 +9,12 @@ import type {
   Deployment,
   Domain,
   Environment,
+  EnterpriseInfo,
+  CustomRole,
   EnvironmentMetrics,
   EnvironmentSecret,
   DeploymentRegion,
+  CustomInvoice,
   Invoice,
   LogLine,
   MetricPoint,
@@ -27,6 +30,11 @@ import type {
   SSHKey,
   Stack,
   StackConfig,
+  SupportTicket,
+  UptimeSummary,
+  AlertRule,
+  ManualMethod,
+  ManualPayment,
 } from "./types";
 
 export const auth = {
@@ -37,10 +45,10 @@ export const auth = {
       { auth: false }
     ),
 
-  login: async (email: string, password: string) => {
+  login: async (email: string, password: string, totp_code?: string) => {
     const data = await apiFetch<{ access: string; refresh: string }>(
       "/auth/login/",
-      { method: "POST", body: JSON.stringify({ email, password }) },
+      { method: "POST", body: JSON.stringify({ email, password, totp_code }) },
       { auth: false }
     );
     setTokens(data.access, data.refresh);
@@ -61,6 +69,29 @@ export const auth = {
     const data = await apiFetch<{ access: string; refresh: string }>(
       "/auth/google/",
       { method: "POST", body: JSON.stringify({ credential }) },
+      { auth: false }
+    );
+    setTokens(data.access, data.refresh);
+    return data;
+  },
+
+  githubUrl: () => apiFetch<{ url: string }>("/auth/github/url/", {}, { auth: false }),
+
+  github: async (code: string, state: string) => {
+    const data = await apiFetch<{ access: string; refresh: string }>(
+      "/auth/github/",
+      { method: "POST", body: JSON.stringify({ code, state }) },
+      { auth: false }
+    );
+    setTokens(data.access, data.refresh);
+    return data;
+  },
+
+  /** Second step of Google/GitHub sign-in for accounts with two-factor on. */
+  ssoTwoFactor: async (pending_token: string, totp_code: string) => {
+    const data = await apiFetch<{ access: string; refresh: string }>(
+      "/auth/sso/2fa/",
+      { method: "POST", body: JSON.stringify({ pending_token, totp_code }) },
       { auth: false }
     );
     setTokens(data.access, data.refresh);
@@ -106,15 +137,58 @@ export const auth = {
       { auth: false }
     ),
 
-  verifyEmailCode: async (email: string, code: string) => {
+  verifyEmailCode: async (email: string, code: string, totp_code?: string) => {
     const data = await apiFetch<{ access: string; refresh: string }>(
       "/auth/email-otp/verify/",
-      { method: "POST", body: JSON.stringify({ email, code }) },
+      { method: "POST", body: JSON.stringify({ email, code, totp_code }) },
       { auth: false }
     );
     setTokens(data.access, data.refresh);
     return data;
   },
+};
+
+export const bankTransfer = {
+  methods: () => apiFetch<ManualMethod[]>("/billing/manual/methods/"),
+  mine: () => apiFetch<ManualPayment[]>("/billing/manual/payments/"),
+  quote: (subscriptionId: string, months: number) =>
+    apiFetch<{ amount_cents: number }>(`/billing/subscriptions/${subscriptionId}/manual-quote/?months=${months}`),
+  submit: (subscriptionId: string, form: FormData) =>
+    apiFetch<ManualPayment>(`/billing/subscriptions/${subscriptionId}/manual-payment/`, { method: "POST", body: form }),
+  cancel: (id: string) => apiFetch<ManualPayment>(`/billing/manual/payments/${id}/cancel/`, { method: "POST" }),
+};
+
+export const support = {
+  list: () => apiFetch<Paginated<SupportTicket>>("/support/tickets/"),
+  get: (id: string) => apiFetch<SupportTicket>(`/support/tickets/${id}/`),
+  open: (payload: { subject: string; message: string; priority: string; project?: string | null }, files: File[] = []) => {
+    const form = new FormData();
+    Object.entries(payload).forEach(([k, v]) => v != null && form.set(k, String(v)));
+    files.forEach((f) => form.append("files", f));
+    return apiFetch<SupportTicket>("/support/tickets/", { method: "POST", body: form });
+  },
+  reply: (id: string, body: string, files: File[] = []) => {
+    const form = new FormData();
+    form.set("body", body);
+    files.forEach((f) => form.append("files", f));
+    return apiFetch<SupportTicket>(`/support/tickets/${id}/reply/`, { method: "POST", body: form });
+  },
+  rate: (id: string, rating: number, comment = "") =>
+    apiFetch<SupportTicket>(`/support/tickets/${id}/rate/`, { method: "POST", body: JSON.stringify({ rating, comment }) }),
+  close: (id: string, rating?: number) =>
+    apiFetch<SupportTicket>(`/support/tickets/${id}/close/`, { method: "POST", body: JSON.stringify({ rating }) }),
+};
+
+export const twoFactor = {
+  status: () => apiFetch<{ enabled: boolean; recovery_codes_left: number }>("/auth/2fa/"),
+  setup: () => apiFetch<{ secret: string; uri: string; qr_code: string }>("/auth/2fa/setup/", { method: "POST" }),
+  confirm: (code: string) =>
+    apiFetch<{ enabled: boolean; recovery_codes: string[] }>("/auth/2fa/confirm/", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  disable: (password: string, code: string) =>
+    apiFetch<{ enabled: boolean }>("/auth/2fa/disable/", { method: "POST", body: JSON.stringify({ password, code }) }),
 };
 
 export const sshKeys = {
@@ -142,6 +216,31 @@ export const projects = {
 
   get: (id: string) => apiFetch<Project>(`/projects/${id}/`),
 
+  roles: () => apiFetch<CustomRole[]>("/projects/roles/"),
+  createRole: (payload: { name: string; base_role: string; production_access: boolean; description?: string }) =>
+    apiFetch<CustomRole>("/projects/roles/", { method: "POST", body: JSON.stringify(payload) }),
+  deleteRole: (id: string) => apiFetch<void>(`/projects/roles/${id}/`, { method: "DELETE" }),
+  setMemberRole: (projectId: string, memberId: string, custom_role_id: string | null) =>
+    apiFetch<{ role: string }>(`/projects/${projectId}/members/${memberId}/`, { method: "PATCH", body: JSON.stringify({ custom_role_id }) }),
+  versionInfo: (id: string) => apiFetch<{ stack: string; version: string; options: string[]; locked: string }>(`/projects/${id}/version/`),
+  setVersion: (id: string, stack_version: string) => apiFetch<{ message: string }>(`/projects/${id}/version/`, { method: "PATCH", body: JSON.stringify({ stack_version }) }),
+  setAddress: (id: string, environment_id: string, label: string) =>
+    apiFetch<{ hostname: string; message: string }>(`/projects/${id}/address/`, { method: "POST", body: JSON.stringify({ environment_id, label }) }),
+  githubStatus: (id: string) =>
+    apiFetch<{ connected: boolean; repo?: string; branch?: string; manual?: boolean; access?: "ok" | "failed" | "unknown"; detail?: string; last_webhook_at?: string | null }>(`/projects/${id}/github-status/`),
+  enterpriseAvailability: () => apiFetch<{ platform: boolean; own_allowed: boolean }>("/projects/enterprise-availability/"),
+  enterprise: (id: string) => apiFetch<EnterpriseInfo>(`/projects/${id}/enterprise/`),
+  saveEnterprise: (id: string, payload: { enterprise_repo: string; enterprise_branch: string; enterprise_token?: string }) =>
+    apiFetch<EnterpriseInfo>(`/projects/${id}/enterprise/`, { method: "PATCH", body: JSON.stringify(payload) }),
+
+  requestDelete: (id: string) => apiFetch<{ sent: boolean }>(`/projects/${id}/delete-request/`, { method: "POST" }),
+  remove: (id: string, project_name: string, code: string) =>
+    apiFetch<void>(`/projects/${id}/`, { method: "DELETE", body: JSON.stringify({ project_name, code }) }),
+  leave: (id: string) => apiFetch<void>(`/projects/${id}/leave/`, { method: "POST", body: JSON.stringify({ confirm: "yes" }) }),
+
+  clone: (id: string, name?: string) =>
+    apiFetch<Project>(`/projects/${id}/clone/`, { method: "POST", body: JSON.stringify({ name }) }),
+
   create: (payload: {
     name: string;
     stack: string;
@@ -158,10 +257,24 @@ export const projects = {
     staging_branches?: string[];
     repo_source?: "imported" | "generated";
     runtime_config?: Partial<ProjectRuntimeConfig>;
+    edition?: "community" | "enterprise";
+    enterprise_confirmed?: boolean;
+    enterprise_repo?: string;
+    enterprise_branch?: string;
+    enterprise_token?: string;
   }) => apiFetch<Project>("/projects/", { method: "POST", body: JSON.stringify(payload) }),
 
-  environments: (projectId: string) =>
-    apiFetch<Paginated<Environment>>(`/projects/${projectId}/environments/`),
+  // Every environment of the project, following the cursor so 100+ development branches all arrive.
+  environments: async (projectId: string): Promise<Paginated<Environment>> => {
+    let page = await apiFetch<Paginated<Environment>>(`/projects/${projectId}/environments/?page_size=500`);
+    const all = [...page.results];
+    for (let guard = 0; page.next && guard < 20; guard++) {
+      const path = page.next.replace(/^https?:\/\/[^/]+(\/api)?/, "");
+      page = await apiFetch<Paginated<Environment>>(path);
+      all.push(...page.results);
+    }
+    return { ...page, results: all, next: null };
+  },
 
   createDevelopmentEnvironment: (projectId: string, payload: { branch: string; source_branch: string }) =>
     apiFetch<Environment>(`/projects/${projectId}/environments/development/`, {
@@ -179,7 +292,16 @@ export const projects = {
 
   invitations: (projectId: string) => apiFetch<Paginated<ProjectInvitation>>(`/projects/${projectId}/invitations/`),
 
-  invite: (projectId: string, payload: { email: string; role: ProjectInvitation["role"] }) =>
+  removeMember: (projectId: string, memberId: string) =>
+    apiFetch<{ removed: boolean; github: string }>(`/projects/${projectId}/members/${memberId}/`, { method: "DELETE" }),
+
+  setMemberGithub: (projectId: string, memberId: string, githubUsername: string) =>
+    apiFetch<{ github_username: string; github_state: string }>(`/projects/${projectId}/members/${memberId}/`, {
+      method: "PATCH",
+      body: JSON.stringify({ github_username: githubUsername }),
+    }),
+
+  invite: (projectId: string, payload: { email: string; role: ProjectInvitation["role"]; github_username?: string }) =>
     apiFetch<ProjectInvitation>(`/projects/${projectId}/invitations/`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -199,8 +321,32 @@ export const infrastructure = {
 };
 
 export const environments = {
+  backupAccess: (projectId: string) =>
+    apiFetch<{ level: "all" | "some" | "none"; requests: { id: string; message: string; status: string; status_label: string; reply: string; created_at: string }[] }>(
+      `/environments/backup-access/${projectId}/`
+    ),
+
+  requestBackupAccess: (projectId: string, message: string) =>
+    apiFetch<{ id: string; status: string }>(`/environments/backup-access/${projectId}/`, { method: "POST", body: JSON.stringify({ message }) }),
+
   deployments: (environmentId: string) =>
     apiFetch<Paginated<Deployment>>(`/environments/${environmentId}/deployments/`),
+
+  uptime: (environmentId: string, range = "24h") =>
+    apiFetch<UptimeSummary>(`/environments/${environmentId}/uptime/?range=${range}`),
+  alertRules: (environmentId: string) => apiFetch<AlertRule[]>(`/environments/${environmentId}/alert-rules/`),
+  saveAlertRule: (environmentId: string, rule: { metric: string; threshold: number; enabled?: boolean }) =>
+    apiFetch<AlertRule>(`/environments/${environmentId}/alert-rules/`, { method: "POST", body: JSON.stringify(rule) }),
+  deleteAlertRule: (environmentId: string, ruleId: string) =>
+    apiFetch<void>(`/environments/${environmentId}/alert-rules/${ruleId}/`, { method: "DELETE" }),
+
+  buildLog: (environmentId: string, offset = 0) =>
+    apiFetch<{ lines: string[]; next_offset: number; done: boolean; ok: boolean | null; active: boolean }>(
+      `/environments/${environmentId}/build-log/?offset=${offset}`
+    ),
+
+  sleep: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/sleep/`, { method: "POST" }),
+  wake: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/wake/`, { method: "POST" }),
 
   deploy: (environmentId: string) =>
     apiFetch<Deployment>(`/environments/${environmentId}/deploy/`, { method: "POST" }),
@@ -380,6 +526,8 @@ export const billing = {
 
   listInvoices: () => apiFetch<Paginated<Invoice>>("/billing/invoices/"),
 
+  listCustomInvoices: () => apiFetch<{ results: CustomInvoice[] }>("/billing/custom-invoices/"),
+
   checkout: (subscriptionId: string) =>
     apiFetch<{ checkout_url: string; provider_session_id: string }>(`/billing/subscriptions/${subscriptionId}/checkout/`, {
       method: "POST",
@@ -415,4 +563,9 @@ export const notifications = {
 
   markAllRead: (projectId?: string) =>
     apiFetch<{ marked: boolean }>(`/notifications/read-all/${projectId ? `?project_id=${projectId}` : ""}`, { method: "POST" }),
+
+  preferences: () => apiFetch<{ kind: string; label: string; email: boolean }[]>("/notifications/preferences/"),
+
+  setPreference: (kind: string, email: boolean) =>
+    apiFetch<{ kind: string; label: string; email: boolean }[]>("/notifications/preferences/", { method: "PUT", body: JSON.stringify({ kind, email }) }),
 };

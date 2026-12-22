@@ -126,7 +126,7 @@ class ProjectListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = [
-            "id", "name", "stack", "stack_version", "database", "created_at", "subscription",
+            "id", "name", "stack", "stack_version", "edition", "database", "created_at", "subscription",
             "runtime_config", "current_user_role", "github_repo_full_name", "github_repo_url",
         ]
         read_only_fields = fields
@@ -154,10 +154,12 @@ class ProjectListSerializer(serializers.ModelSerializer):
 
 class ProjectMemberSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email", read_only=True)
+    custom_role_id = serializers.UUIDField(read_only=True, allow_null=True)
+    custom_role_name = serializers.CharField(source="custom_role.name", read_only=True, default="")
 
     class Meta:
         model = ProjectMember
-        fields = ["id", "email", "role", "created_at"]
+        fields = ["id", "email", "role", "created_at", "github_username", "github_state", "custom_role_id", "custom_role_name"]
         read_only_fields = fields
 
 
@@ -166,13 +168,22 @@ class ProjectInvitationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProjectInvitation
-        fields = ["id", "email", "role", "invited_by_email", "expires_at", "accepted_at", "created_at"]
+        fields = ["id", "email", "role", "invited_by_email", "expires_at", "accepted_at", "created_at", "github_username"]
         read_only_fields = fields
 
 
 class ProjectInvitationCreateSerializer(serializers.Serializer):
     email = serializers.EmailField()
     role = serializers.ChoiceField(choices=[choice for choice in ProjectInvitation.ROLE_CHOICES if choice[0] != "owner"])
+    github_username = serializers.CharField(required=False, allow_blank=True, max_length=39)
+
+    def validate_github_username(self, value):
+        from github_integration.client import valid_username
+
+        value = (value or "").strip().lstrip("@")
+        if value and not valid_username(value):
+            raise serializers.ValidationError("That is not a valid GitHub username.")
+        return value
 
     def create(self, validated_data):
         project = self.context["project"]
@@ -186,6 +197,7 @@ class ProjectInvitationCreateSerializer(serializers.Serializer):
                 "token": secrets.token_urlsafe(32),
                 "expires_at": timezone.now() + timezone.timedelta(days=14),
                 "accepted_at": None,
+                "github_username": validated_data.get("github_username", ""),
             },
         )
         return invitation
@@ -219,6 +231,11 @@ class ProjectCreateSerializer(serializers.Serializer):
     repo_source = serializers.ChoiceField(
         choices=GitHubInstallation.REPO_SOURCE_CHOICES, default="imported"
     )
+    edition = serializers.ChoiceField(choices=Project.EDITION_CHOICES, default="community")
+    enterprise_confirmed = serializers.BooleanField(required=False, default=False)
+    enterprise_repo = serializers.CharField(required=False, allow_blank=True, default="", max_length=200)
+    enterprise_branch = serializers.CharField(required=False, allow_blank=True, default="", max_length=100)
+    enterprise_token = serializers.CharField(required=False, allow_blank=True, default="", max_length=300, write_only=True)
 
     def validate(self, data):
         # ProjectListCreateView.get_serializer_context() sets this to
@@ -235,6 +252,10 @@ class ProjectCreateSerializer(serializers.Serializer):
             plan = Plan.objects.get(id=data["plan_id"], is_active=True)
         except Plan.DoesNotExist:
             raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
+        if data.get("start_trial") and not plan.allow_trial:
+            raise serializers.ValidationError({"start_trial": "This plan has no free trial: it must be paid first."})
+        if plan.regions.exists() and data.get("region") and not plan.regions.filter(code=data["region"]).exists():
+            raise serializers.ValidationError({"region": "This plan is not sold in that region. Choose another region or plan."})
         if not plan.meets_minimum_for(data["stack"]):
             raise serializers.ValidationError(
                 {"plan_id": f"This plan does not meet the minimum resources for {data['stack']}."}
@@ -249,6 +270,21 @@ class ProjectCreateSerializer(serializers.Serializer):
         if data["stack"] == "odoo":
             database = "postgres"
             data["stack_version"] = normalize_odoo_version(data.get("stack_version") or "17")
+        if data["edition"] == "enterprise":
+            from infrastructure import enterprise
+
+            if data["stack"] != "odoo":
+                raise serializers.ValidationError({"edition": "Only Odoo has an Enterprise edition."})
+            if not data["enterprise_confirmed"]:
+                raise serializers.ValidationError({"enterprise_confirmed": "Confirm that you hold an Odoo Enterprise subscription."})
+            avail = enterprise.availability()
+            own = bool(data["enterprise_repo"] and data["enterprise_token"])
+            if own and not avail["own_allowed"]:
+                raise serializers.ValidationError({"enterprise_repo": "This platform does not accept your own Enterprise repository."})
+            if not own and not avail["platform"]:
+                raise serializers.ValidationError({"edition": "Odoo Enterprise is not available here yet." + (" Add your own Enterprise repository and token." if avail["own_allowed"] else " Ask the operator to set it up.")})
+            if own and not enterprise.SAFE_REPO.match(data["enterprise_repo"]):
+                raise serializers.ValidationError({"enterprise_repo": "Use owner/name."})
         if stack_config and stack_config.allowed_database_keys and database not in stack_config.allowed_database_keys:
             raise serializers.ValidationError({"database": "This database option is not available for the selected stack."})
         active_options = DatabaseOption.objects.filter(is_active=True)
@@ -298,6 +334,10 @@ class ProjectCreateSerializer(serializers.Serializer):
                 stack=validated_data["stack"],
                 stack_version=validated_data.get("stack_version", ""),
                 database=validated_data["database"],
+                edition=validated_data["edition"],
+                enterprise_repo=validated_data["enterprise_repo"] if validated_data["edition"] == "enterprise" else "",
+                enterprise_branch=validated_data["enterprise_branch"] if validated_data["edition"] == "enterprise" else "",
+                enterprise_token=validated_data["enterprise_token"] if validated_data["edition"] == "enterprise" else "",
             )
             runtime_data = runtime_defaults_for_stack(project.stack)
             runtime_data.update(validated_data.get("runtime_config") or {})

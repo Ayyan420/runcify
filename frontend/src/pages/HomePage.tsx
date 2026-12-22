@@ -1,3 +1,4 @@
+import { AUTHOR } from "../author";
 import {
   Activity,
   ArrowRight,
@@ -84,7 +85,7 @@ interface StackDetail {
 const STACK_DATA: Record<string, StackDetail> = {
   odoo: {
     id: "odoo",
-    name: "Odoo Community",
+    name: "Odoo Community & Enterprise",
     subtitle: "17 · 18 · 19 · 20",
     badge: "Specialized PaaS",
     icon: Blocks,
@@ -96,6 +97,7 @@ const STACK_DATA: Record<string, StackDetail> = {
       "Persistent filestore volumes with automated daily/weekly retention",
       "1-click staging refresh with automatic neutralization of emails & webhooks",
       "Dedicated or shared PostgreSQL 16 clusters with connection pooling",
+      "Odoo Enterprise: pick the edition per project, the Enterprise addons are added when your app is built (bring your own subscription)",
     ],
     archFlow: [
       { step: "01", label: "Git Push", desc: "Addons detected" },
@@ -214,56 +216,12 @@ const STACK_DATA: Record<string, StackDetail> = {
   },
 };
 
-const COMPARISON_ROWS = [
-  {
-    feature: "Multi-Stack Support",
-    detail: "Odoo, Node.js, Django, FastAPI, Flask, and custom Dockerfiles",
-    ours: true,
-    odooSh: "Odoo only",
-    heroku: "Generic only",
-    vps: "DIY manual",
-  },
-  {
-    feature: "Safe Staging Refresh",
-    detail: "1-click clone with automatic email & webhook neutralization",
-    ours: true,
-    odooSh: "Partial",
-    heroku: false,
-    vps: false,
-  },
-  {
-    feature: "On-Demand Branch Environments",
-    detail: "Every git branch gets an isolated container + DB + subdomain",
-    ours: true,
-    odooSh: true,
-    heroku: "Costly add-on",
-    vps: "Manual scripting",
-  },
-  {
-    feature: "Grandfather-Father-Son Backups",
-    detail: "Scheduled daily & weekly retention with 1-click restore",
-    ours: true,
-    odooSh: true,
-    heroku: "Basic snapshot",
-    vps: "Manual cron jobs",
-  },
-  {
-    feature: "Restricted Non-Root Audited SSH",
-    detail: "Direct container shell without sudo risk, full session logging",
-    ours: true,
-    odooSh: true,
-    heroku: "Ephemeral bash",
-    vps: "Unchecked root SSH",
-  },
-  {
-    feature: "Pricing Model",
-    detail: "Predictable server-based cost without per-user penalties",
-    ours: "Resource-based (Fair)",
-    odooSh: "Per user/worker",
-    heroku: "Per dyno hour",
-    vps: "Low hardware, high ops",
-  },
-];
+
+const FEATURE_ICONS: Record<string, typeof Sparkles> = {
+  git: GitBranch, backup: DatabaseBackup, terminal: Terminal, globe: Globe, shield: ShieldCheck, rocket: Rocket,
+  server: Server, gauge: Gauge, database: Database, users: Users, lock: Lock, layers: Layers, sparkles: Sparkles,
+};
+const FEATURE_TINTS = ["tint-primary", "tint-success", "tint-warning"];
 
 const FAQS = [
   {
@@ -276,7 +234,7 @@ const FAQS = [
   },
   {
     q: "What stacks and versions are supported?",
-    a: "We support Odoo Community (17, 18, 19, 20), Node.js (20, 22 LTS), Python (Django, FastAPI, Flask), and any application with a valid Dockerfile. Stacks, allowed database engines, and runtime parameters are managed dynamically from the platform configuration.",
+    a: "We support Odoo Community and Odoo Enterprise (17, 18, 19, 20; Enterprise needs your own Odoo subscription), Node.js (20, 22 LTS), Python (Django, FastAPI, Flask), and any application with a valid Dockerfile. Stacks, allowed database engines, and runtime parameters are managed dynamically from the platform configuration.",
   },
   {
     q: "How does the GitHub App integration work?",
@@ -319,9 +277,10 @@ export function HomePage() {
   const [refreshProgress, setRefreshProgress] = useState(0);
 
   // Dynamic Pricing Calculator State
+  const [calcPlanId, setCalcPlanId] = useState("");
   const [calcStaging, setCalcStaging] = useState(1);
   const [calcRam, setCalcRam] = useState(2);
-  const [calcStorage, setCalcStorage] = useState(40);
+  const [calcStorage, setCalcStorage] = useState(20);
 
   // Accordion & UI state
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -383,14 +342,36 @@ export function HomePage() {
     setTimeout(() => setDeployStep(4), 2800);
   };
 
-  // Pricing calculation
+  // Pricing calculation: every number comes from the plan the operator set up (and the unit prices behind it), nothing is hard-coded.
+  const calcPlan = useMemo(() => (plans && plans.length ? plans.find((p) => p.id === calcPlanId) ?? plans[0] : null), [plans, calcPlanId]);
+  const currencySymbol = useMemo(() => {
+    const code = calcPlan?.currency_code || "USD";
+    try {
+      return (0).toLocaleString("en", { style: "currency", currency: code, maximumFractionDigits: 0 }).replace(/[\d\s.,]/g, "") || code;
+    } catch {
+      return code;
+    }
+  }, [calcPlan]);
+  const calcMax = useMemo(
+    () => ({
+      staging: Math.min(5, calcPlan?.max_extra_staging_count ?? 0),
+      ram: Math.min(16, calcPlan?.max_extra_ram_gb ?? 0),
+      storage: Math.min(200, calcPlan?.max_extra_storage_gb ?? 0),
+    }),
+    [calcPlan]
+  );
   const calculatedTotal = useMemo(() => {
-    const basePlanCents = pricingPeriod === "monthly" ? 4900 : 4000;
-    const extraStagingCost = calcStaging * (pricingPeriod === "monthly" ? 1500 : 1200);
-    const extraRamCost = calcRam * (pricingPeriod === "monthly" ? 600 : 500);
-    const extraStorageCost = Math.max(0, calcStorage - 20) * (pricingPeriod === "monthly" ? 25 : 20);
-    return (basePlanCents + extraStagingCost + extraRamCost + extraStorageCost) / 100;
-  }, [pricingPeriod, calcStaging, calcRam, calcStorage]);
+    if (!calcPlan) return 0;
+    const annual = pricingPeriod === "annual";
+    // Yearly add-on prices follow the plan's own yearly/monthly ratio.
+    const ratio = calcPlan.price_monthly_cents > 0 ? calcPlan.price_annual_cents / calcPlan.price_monthly_cents : 1;
+    const scale = annual ? ratio : 1;
+    const base = annual ? calcPlan.price_annual_cents : calcPlan.price_monthly_cents;
+    const staging = Math.min(calcStaging, calcMax.staging) * calcPlan.extra_staging_monthly_cents * scale;
+    const ram = Math.min(calcRam, calcMax.ram) * calcPlan.extra_ram_gb_monthly_cents * scale;
+    const storage = Math.min(calcStorage, calcMax.storage) * calcPlan.extra_storage_gb_monthly_cents * scale;
+    return (base + staging + ram + storage) / 100;
+  }, [calcPlan, pricingPeriod, calcStaging, calcRam, calcStorage, calcMax]);
 
   const onContactSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -441,16 +422,12 @@ export function HomePage() {
             <a href="#stacks">Stacks</a>
             <a href="#staging-refresh">Staging Refresh</a>
             <a href="#features">Features</a>
-            <a href="#comparison">Compare</a>
+            {brand.comparison.rows.length > 0 && <a href="#comparison">Compare</a>}
             <a href="#pricing">Pricing</a>
             <a href="#faq">FAQ</a>
           </nav>
 
           <div className="public-actions">
-            <div className="system-status-indicator" title="All deployment clusters operational">
-              <span className="status-pulse-dot" />
-              <span className="status-text">Systems Operational</span>
-            </div>
             <button
               className="theme-toggle desktop-theme-toggle"
               title={isDark ? "Switch to light mode" : "Switch to dark mode"}
@@ -501,9 +478,11 @@ export function HomePage() {
             <a href="#features" onClick={() => setMobileNavOpen(false)}>
               Features
             </a>
-            <a href="#comparison" onClick={() => setMobileNavOpen(false)}>
-              Platform Comparison
-            </a>
+            {brand.comparison.rows.length > 0 && (
+              <a href="#comparison" onClick={() => setMobileNavOpen(false)}>
+                Platform Comparison
+              </a>
+            )}
             <a href="#pricing" onClick={() => setMobileNavOpen(false)}>
               Pricing &amp; Calculator
             </a>
@@ -541,13 +520,19 @@ export function HomePage() {
 
             <Reveal delay={60}>
               <h1 className="hero-headline">
-                Deploy <span className="text-gradient">Odoo, Node.js &amp; Python Apps</span> with Push-to-Git Simplicity
+                {brand.hero_title ? (
+                  brand.hero_title
+                ) : (
+                  <>
+                    Deploy <span className="text-gradient">Odoo, Node.js &amp; Python Apps</span> with Push-to-Git Simplicity
+                  </>
+                )}
               </h1>
             </Reveal>
 
             <Reveal delay={120}>
               <p className="hero-subtext">
-                Connect your GitHub repository and orchestrate <strong>Odoo (17·18·19·20)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, or <strong>Docker</strong> applications with automated backups, isolated staging environments with email neutralization, real-time telemetry, and zero DevOps friction.
+                {brand.hero_subtitle ? brand.hero_subtitle : <>Connect your GitHub repository and orchestrate <strong>Odoo (17·18·19·20)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, or <strong>Docker</strong> applications with automated backups, isolated staging environments with email neutralization, real-time telemetry, and zero DevOps friction.</>}
               </p>
             </Reveal>
 
@@ -575,12 +560,12 @@ export function HomePage() {
               </div>
               <div className="hero-stats-row">
                 <div className="hero-stat-box">
-                  <span className="stat-val">&lt; 45s</span>
-                  <span className="stat-lbl">Avg Deployment Time</span>
+                  <span className="stat-val">2 envs</span>
+                  <span className="stat-lbl">Production + Staging</span>
                 </div>
                 <div className="hero-stat-box">
-                  <span className="stat-val">99.99%</span>
-                  <span className="stat-lbl">Guaranteed Uptime</span>
+                  <span className="stat-val">Daily</span>
+                  <span className="stat-lbl">Automatic Backups</span>
                 </div>
                 <div className="hero-stat-box">
                   <span className="stat-val">1-Click</span>
@@ -806,7 +791,7 @@ export function HomePage() {
                       )}
                       {shellCommand === "version" && (
                         <div className="shell-result">
-                          Odoo Server 18.0-20260901 (Community Edition)
+                          Odoo Server 18.0-20260901 (Community or Enterprise)
                           <br />
                           Python 3.12.3 (main, Apr 10 2026, 02:45:00) [GCC 13.2.0]
                         </div>
@@ -1111,6 +1096,82 @@ export function HomePage() {
           </Reveal>
         </section>
 
+        {/* ================= ODOO EDITIONS ================= */}
+        <section id="odoo-editions" className="public-section">
+          <Reveal>
+            <div className="public-section-head">
+              <span className="public-kicker">Odoo</span>
+              <h2>Community or Enterprise. You choose per project.</h2>
+              <p>Both run the same way: Git in, a live ERP out, with staging and backups included.</p>
+            </div>
+          </Reveal>
+          <div className="edition-cards">
+            <Reveal className="edition-card">
+              <h3>Odoo Community</h3>
+              <p className="muted">The free edition.</p>
+              <ul>
+                <li>Versions 17, 18, 19 and 20</li>
+                <li>Your custom addons straight from Git</li>
+                <li>PostgreSQL, filestore and websockets set up for you</li>
+                <li>Staging copies with emails and scheduled jobs switched off</li>
+              </ul>
+            </Reveal>
+            <Reveal delay={90} className="edition-card featured">
+              <h3>Odoo Enterprise</h3>
+              <p className="muted">Everything in Community, plus the Enterprise addons.</p>
+              <ul>
+                <li>The Enterprise addons for your version are added when your app is built</li>
+                <li>Use our source, or bring your own private addons repository</li>
+                <li>You bring your own Odoo Enterprise subscription</li>
+                <li>Backups and restores are checked, so Community data can never land in an Enterprise project, or the reverse</li>
+              </ul>
+            </Reveal>
+          </div>
+        </section>
+
+        {/* ================= PYTHON, NODE AND YOUR OWN DOCKERFILE ================= */}
+        <section id="own-stack" className="public-section alt">
+          <Reveal>
+            <div className="public-section-head">
+              <span className="public-kicker">Your stack</span>
+              <h2>Django, Flask, FastAPI, Node, or your own Dockerfile.</h2>
+              <p>Pick a ready-made recipe, or take full control. Either way you get staging, backups, logs and a shell.</p>
+            </div>
+          </Reveal>
+          <div className="edition-cards three">
+            <Reveal className="edition-card">
+              <h3>Django, Flask and FastAPI</h3>
+              <p className="muted">Python 3.12 and 3.13, Django 4.2 to 5.2.</p>
+              <ul>
+                <li>Gunicorn or Uvicorn start command, ready to edit</li>
+                <li>Runs <code>manage.py migrate</code> on every deploy</li>
+                <li>Separate worker and scheduler commands, for Celery and beat</li>
+                <li>PostgreSQL, MySQL, MariaDB, MongoDB or Valkey next to the app</li>
+              </ul>
+            </Reveal>
+            <Reveal delay={80} className="edition-card">
+              <h3>Node.js</h3>
+              <p className="muted">Node 18, 20 and 22. React, Next, Express, Nest, any npm app.</p>
+              <ul>
+                <li>Install, build and start commands detected from your repo</li>
+                <li>Static sites are built and served on their own, no server code needed</li>
+                <li>Monorepo friendly: set the root directory</li>
+                <li>Environment variables and secrets, kept encrypted</li>
+              </ul>
+            </Reveal>
+            <Reveal delay={160} className="edition-card featured">
+              <h3>Your own Dockerfile</h3>
+              <p className="muted">Any Linux container, any language.</p>
+              <ul>
+                <li>Choose the Dockerfile path and the build context</li>
+                <li>Set the port and a health check path: a new version must answer before traffic moves</li>
+                <li>A persistent <code>/data</code> volume survives every deploy</li>
+                <li>Private repositories through the GitHub App, no keys to paste</li>
+              </ul>
+            </Reveal>
+          </div>
+        </section>
+
         {/* ================= 1-CLICK STAGING REFRESH (KILLER FEATURE) ================= */}
         <section id="staging-refresh" className="public-section alt">
           <Reveal>
@@ -1249,6 +1310,19 @@ export function HomePage() {
           </Reveal>
 
           <div className="bento-grid">
+            {brand.features.length > 0 ? brand.features.map((f, i) => {
+              const Icon = FEATURE_ICONS[f.icon] ?? Sparkles;
+              return (
+                <Reveal key={`${f.title}-${i}`} delay={Math.min(i, 5) * 60} className={`bento-card${f.wide ? " bento-wide" : ""}`}>
+                  <div className={`bento-icon ${FEATURE_TINTS[i % FEATURE_TINTS.length]}`}><Icon size={20} /></div>
+                  <div className="bento-content">
+                    <h3>{f.title}</h3>
+                    <p>{f.text}</p>
+                    {f.tags.length > 0 && <div className="bento-tags-row">{f.tags.map((t) => <span key={t} className="bento-tag">{t}</span>)}</div>}
+                  </div>
+                </Reveal>
+              );
+            }) : (<>
             {/* Bento Card 1: GitOps */}
             <Reveal className="bento-card bento-wide">
               <div className="bento-icon tint-primary">
@@ -1331,10 +1405,12 @@ export function HomePage() {
                 </p>
               </div>
             </Reveal>
+            </>)}
           </div>
         </section>
 
         {/* ================= COMPETITOR COMPARISON MATRIX ================= */}
+        {brand.comparison.rows.length > 0 && (
         <section id="comparison" className="public-section alt">
           <Reveal>
             <div className="public-section-head">
@@ -1342,10 +1418,8 @@ export function HomePage() {
                 <Shield size={14} />
                 Why Choose {productName}
               </div>
-              <h2>How {productName} Compares to Alternative Platforms</h2>
-              <p>
-                A clear, honest side-by-side comparison with Odoo.sh, Heroku, and traditional manual VPS setups.
-              </p>
+              <h2>How {productName} Compares</h2>
+              <p>A side-by-side look at how {productName} compares with {brand.comparison.names.join(", ")}.</p>
             </div>
           </Reveal>
 
@@ -1355,52 +1429,42 @@ export function HomePage() {
                 <tr>
                   <th>Platform Feature</th>
                   <th className="highlight-col">{productName}</th>
-                  <th>Odoo.sh</th>
-                  <th>Heroku / Render</th>
-                  <th>Manual VPS</th>
+                  {brand.comparison.names.map((n) => <th key={n}>{n}</th>)}
                 </tr>
               </thead>
               <tbody>
-                {COMPARISON_ROWS.map((row) => (
+                {brand.comparison.rows.map((row) => (
                   <tr key={row.feature}>
                     <td className="feature-cell">
                       <strong>{row.feature}</strong>
-                      <small>{row.detail}</small>
+                      {row.detail && <small>{row.detail}</small>}
                     </td>
                     <td className="highlight-col">
                       {typeof row.ours === "boolean" ? (
-                        row.ours ? <CheckCircle2 size={18} className="text-success" /> : <X size={18} className="text-danger" />
+                        row.ours ? <CheckCircle2 size={18} className="text-success" aria-label="Yes" /> : <X size={18} className="text-danger" aria-label="No" />
                       ) : (
                         <span className="badge-highlight">{row.ours}</span>
                       )}
                     </td>
-                    <td>
-                      {typeof row.odooSh === "boolean" ? (
-                        row.odooSh ? <Check size={16} className="text-success" /> : <X size={16} className="text-muted" />
-                      ) : (
-                        <span>{row.odooSh}</span>
-                      )}
-                    </td>
-                    <td>
-                      {typeof row.heroku === "boolean" ? (
-                        row.heroku ? <Check size={16} className="text-success" /> : <X size={16} className="text-muted" />
-                      ) : (
-                        <span>{row.heroku}</span>
-                      )}
-                    </td>
-                    <td>
-                      {typeof row.vps === "boolean" ? (
-                        row.vps ? <Check size={16} className="text-success" /> : <X size={16} className="text-muted" />
-                      ) : (
-                        <span>{row.vps}</span>
-                      )}
-                    </td>
+                    {brand.comparison.names.map((n, i) => {
+                      const v = row.others[i];
+                      return (
+                        <td key={n}>
+                          {typeof v === "boolean" ? (
+                            v ? <Check size={16} className="text-success" aria-label="Yes" /> : <X size={16} className="text-muted" aria-label="No" />
+                          ) : (
+                            <span>{v}</span>
+                          )}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
             </table>
           </Reveal>
         </section>
+        )}
 
         {/* ================= DYNAMIC PRICING & CALCULATOR ================= */}
         <section id="pricing" className="public-section">
@@ -1442,7 +1506,8 @@ export function HomePage() {
             {plans && plans.length > 0 ? (
               plans.map((plan, i) => {
                 const priceCents = pricingPeriod === "monthly" ? plan.price_monthly_cents : plan.price_annual_cents;
-                const featured = i === Math.floor((plans.length - 1) / 2);
+                const anyFeatured = plans.some((x) => x.is_featured);
+                const featured = anyFeatured ? !!plan.is_featured : i === Math.floor((plans.length - 1) / 2);
                 return (
                   <Reveal key={plan.id} delay={i * 60} className={`card pricing-card ${featured ? "featured" : ""}`}>
                     {featured && <span className="pricing-badge">Recommended</span>}
@@ -1454,6 +1519,9 @@ export function HomePage() {
                     </div>
 
                     <ul className="pricing-list">
+                      {plan.features_text?.trim() ? plan.features_text.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (
+                        <li key={l}><Check size={16} /><span>{l}</span></li>
+                      )) : <>
                       <li>
                         <Check size={16} />
                         <span>{plan.production_cpu} vCPU · {(plan.production_ram_mb / 1024).toFixed(1)} GB RAM (Production)</span>
@@ -1474,6 +1542,7 @@ export function HomePage() {
                         <Check size={16} />
                         <span>{plan.requires_dedicated_server ? "Dedicated server placement" : "Optimized shared placement"}</span>
                       </li>
+                      </>}
                     </ul>
 
                     <Link to="/signup" className={`btn ${featured ? "btn-primary-glow" : "btn-secondary"}`} style={{ justifyContent: "center", marginTop: "auto" }}>
@@ -1559,7 +1628,17 @@ export function HomePage() {
             </div>
 
             <div className="calc-sliders-grid">
+              {plans && plans.length > 1 && (
+                <div className="calc-control-group">
+                  <div className="calc-label-row"><span>Plan</span></div>
+                  <select className="input" aria-label="Plan to estimate" value={calcPlan?.id ?? ""} onChange={(e) => { setCalcPlanId(e.target.value); setCalcStaging(0); setCalcRam(0); setCalcStorage(0); }}>
+                    {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                  <small className="calc-hint">{calcPlan ? `Includes ${calcPlan.storage_gb} GB storage and ${calcPlan.included_staging_count} staging environment(s)` : ""}</small>
+                </div>
+              )}
               {/* Slider 1: Extra Staging */}
+              {calcMax.staging > 0 && (
               <div className="calc-control-group">
                 <div className="calc-label-row">
                   <span>Additional Staging Environments</span>
@@ -1567,16 +1646,19 @@ export function HomePage() {
                 </div>
                 <input
                   type="range"
+                  aria-label="Additional staging environments"
                   min="0"
-                  max="5"
-                  value={calcStaging}
+                  max={calcMax.staging}
+                  value={Math.min(calcStaging, calcMax.staging)}
                   onChange={(e) => setCalcStaging(Number(e.target.value))}
                   className="calc-range-input"
                 />
-                <small className="calc-hint">$15/mo per extra isolated staging database</small>
+                <small className="calc-hint">{currencySymbol}{((calcPlan?.extra_staging_monthly_cents ?? 0) / 100).toFixed(0)}/mo per extra isolated staging database</small>
               </div>
+              )}
 
               {/* Slider 2: Extra RAM */}
+              {calcMax.ram > 0 && (
               <div className="calc-control-group">
                 <div className="calc-label-row">
                   <span>Dedicated Production RAM</span>
@@ -1584,41 +1666,46 @@ export function HomePage() {
                 </div>
                 <input
                   type="range"
+                  aria-label="Dedicated production RAM in GB"
                   min="0"
-                  max="16"
-                  step="2"
-                  value={calcRam}
+                  max={calcMax.ram}
+                  step="1"
+                  value={Math.min(calcRam, calcMax.ram)}
                   onChange={(e) => setCalcRam(Number(e.target.value))}
                   className="calc-range-input"
                 />
-                <small className="calc-hint">$6/mo per extra GB of dedicated RAM</small>
+                <small className="calc-hint">{currencySymbol}{((calcPlan?.extra_ram_gb_monthly_cents ?? 0) / 100).toFixed(2)}/mo per extra GB of dedicated RAM</small>
               </div>
+              )}
 
               {/* Slider 3: Extra Storage */}
+              {calcMax.storage > 0 && (
               <div className="calc-control-group">
                 <div className="calc-label-row">
-                  <span>NVMe Storage Expansion</span>
-                  <strong>{calcStorage} GB</strong>
+                  <span>Extra storage</span>
+                  <strong>+{calcStorage} GB</strong>
                 </div>
                 <input
                   type="range"
-                  min="20"
-                  max="200"
-                  step="10"
-                  value={calcStorage}
+                  aria-label="Storage expansion in GB"
+                  min="0"
+                  max={calcMax.storage}
+                  step="5"
+                  value={Math.min(calcStorage, calcMax.storage)}
                   onChange={(e) => setCalcStorage(Number(e.target.value))}
                   className="calc-range-input"
                 />
-                <small className="calc-hint">Includes filestore &amp; DB snapshot retention</small>
+                <small className="calc-hint">{currencySymbol}{((calcPlan?.extra_storage_gb_monthly_cents ?? 0) / 100).toFixed(2)}/mo per extra GB, for files and database</small>
               </div>
+              )}
             </div>
 
             <div className="calc-footer-summary">
               <div className="calc-total-box">
-                <span className="calc-total-label">Estimated Monthly Investment:</span>
+                <span className="calc-total-label">Estimated {pricingPeriod === "annual" ? "yearly" : "monthly"} cost:</span>
                 <span className="calc-total-amount">
-                  ${calculatedTotal.toFixed(0)}
-                  <small> / month</small>
+                  {currencySymbol}{calculatedTotal.toFixed(0)}
+                  <small> / {pricingPeriod === "annual" ? "year" : "month"}</small>
                 </span>
               </div>
               <Link to="/signup" className="btn btn-primary-glow">
@@ -1643,7 +1730,7 @@ export function HomePage() {
           </Reveal>
 
           <Reveal className="faq-list">
-            {FAQS.map((faq, i) => {
+            {(brand.faqs.length ? brand.faqs : FAQS).map((faq, i) => {
               const isOpen = openFaq === i;
               return (
                 <div key={faq.q} className={`faq-item ${isOpen ? "open" : ""}`}>
@@ -1805,7 +1892,7 @@ export function HomePage() {
                 </div>
                 <div>
                   <h4>Response Time</h4>
-                  <p>Guaranteed engineer reply within one business day.</p>
+                  <p>We answer by email and in your support tickets.</p>
                 </div>
               </div>
               <div className="contact-detail">
@@ -1891,56 +1978,84 @@ export function HomePage() {
               <span className="brand-name-text">{productName}</span>
             </Link>
             <p>
-              The specialized developer Platform-as-a-Service for <strong>Odoo (17·18·19·20)</strong>, <strong>Node.js (React·Next·Express·Nest & any npm app)</strong>, <strong>Python (Django·FastAPI·Flask)</strong>, and <strong>Docker</strong> applications. Push-to-deploy, isolated staging environments with automatic email neutralization, and non-root audited SSH.
+              {brand.footer_tagline || (
+                <>Hosting for <strong>Odoo (Community and Enterprise)</strong>, <strong>Node.js</strong>, <strong>Django, Flask and FastAPI</strong>, and any <strong>Dockerfile</strong>. Push to deploy, safe staging copies, backups and a web terminal.</>
+              )}
             </p>
-            <div className="footer-status-pill">
-              <span className="status-pulse-dot" />
-              <span>All Systems Operational (99.99% Uptime)</span>
-            </div>
           </div>
 
+          {brand.footer_links && brand.footer_links.length > 0 ? (
+            Object.entries(
+              brand.footer_links.reduce<Record<string, typeof brand.footer_links>>((acc, l) => {
+                (acc[l.group] ||= []).push(l);
+                return acc;
+              }, {})
+            ).map(([group, links]) => (
+              <div className="footer-col" key={group}>
+                <h4>{group}</h4>
+                {links.map((l) =>
+                  l.url.startsWith("/") ? (
+                    <Link key={l.label + l.url} to={l.url}>{l.label}</Link>
+                  ) : (
+                    <a key={l.label + l.url} href={l.url} {...(l.new_tab || l.url.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}>{l.label}</a>
+                  )
+                )}
+              </div>
+            ))
+          ) : (
+            <>
           <div className="footer-col">
             <h4>Product</h4>
             <a href="#how-it-works">How It Works</a>
             <a href="#stacks">Supported Stacks</a>
+            <a href="#odoo-editions">Odoo Editions</a>
             <a href="#staging-refresh">Staging Refresh</a>
-            <a href="#comparison">Platform Comparison</a>
+            {brand.comparison.rows.length > 0 && <a href="#comparison">Platform Comparison</a>}
             <a href="#pricing">Pricing &amp; Calculator</a>
-            <a href="#team">Our Team</a>
             <Link to="/signup">Start Free Trial</Link>
           </div>
 
           <div className="footer-col">
             <h4>Developer</h4>
             <a href="#features">Platform Features</a>
-            <a href="#demo-console">Live Terminal Demo</a>
+            <a href="#own-stack">Your stack</a>
             <a href="#faq">Technical FAQ</a>
             <Link to="/login">Customer Dashboard</Link>
-            <a href="https://github.com" target="_blank" rel="noreferrer" className="flex-link">
-              <GithubIcon size={14} /> GitHub App
-            </a>
           </div>
 
           <div className="footer-col">
             <h4>Legal &amp; Trust</h4>
+            <Link to="/help">Help</Link>
             <Link to="/terms">Terms of Service</Link>
             <Link to="/privacy">Privacy Policy</Link>
             <a href="#contact">Contact Support</a>
-            {brand.social_links && brand.social_links.length > 0 && (
-              <div className="footer-socials">
-                {brand.social_links.map((link) => (
-                  <a key={link.platform} href={link.url} target="_blank" rel="noreferrer">
-                    <Link2 size={13} /> {link.label || link.platform}
-                  </a>
-                ))}
-              </div>
-            )}
           </div>
+            </>
+          )}
+
+          {brand.social_links && brand.social_links.length > 0 && (
+            <div className="footer-col">
+              <h4>Follow</h4>
+              {brand.social_links.map((link) => (
+                <a key={link.platform + link.url} href={link.url} target="_blank" rel="noreferrer" className="flex-link">
+                  <Link2 size={13} /> {link.label || link.platform}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="footer-bottom">
-          <span>© {new Date().getFullYear()} {productName}. All rights reserved.</span>
-          <span>Optimized PaaS orchestration for Odoo, Node.js, Python &amp; Docker apps.</span>
+          <span>© {new Date().getFullYear()} {brand.copyright_name || productName}. All rights reserved.</span>
+          {brand.show_creator_credit && (
+            <span className="footer-credit">
+              Open-source platform by{" "}
+              <a href={AUTHOR.github} target="_blank" rel="noreferrer author">{AUTHOR.name}</a>
+              {" · "}<a href={AUTHOR.github} target="_blank" rel="noreferrer">GitHub</a>
+              {" · "}<a href={AUTHOR.linkedin} target="_blank" rel="noreferrer">LinkedIn</a>
+              {" · "}<a href={AUTHOR.repo} target="_blank" rel="noreferrer">Source</a>
+            </span>
+          )}
         </div>
       </footer>
     </div>

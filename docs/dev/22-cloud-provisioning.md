@@ -1,0 +1,66 @@
+# Cloud server provisioning (Linode, Hetzner Cloud and AWS EC2) and snapshots
+
+Add capacity from the admin instead of by hand. Not tested against a live Linode account yet,
+only with mocks, so try it first with the smallest machine type. Both providers work the same way; pick the provider on the Cloud provider account.
+
+## Turn it on
+
+```
+ALLOW_CLOUD_PROVISIONING=True
+PROVISION_SSH_KEY_PATH=/path/to/runcify_deploy      # private key; runcify_deploy.pub must sit next to it
+```
+
+Give the account a token: set a Cloud provider account's `credential_secret_ref` to `env:LINODE_API_TOKEN` or `env:HCLOUD_TOKEN`
+(and export that variable for the worker), or add an Integration credential for the provider (Linode or Hetzner), key `token`.
+For Hetzner create a read and write token in a Hetzner Cloud project.
+
+Generate the key once: `ssh-keygen -t ed25519 -f runcify_deploy -N ""`.
+
+## Use it
+
+Admin, Server provision requests, Add: account, a name, the provider region (`eu-central`), and the machine
+type (Linode `g6-standard-2`, Hetzner `cx22`). Hetzner regions are `fsn1`, `nbg1`, `hel1`, `ash`, `hil` and `sin`. Saving starts a worker task that:
+
+1. creates the machine with cloud-init that installs Docker, makes an unprivileged `runcify` user
+   with your public key, and opens only SSH, 80 and 443;
+2. waits for it to boot and for Docker to answer over SSH;
+3. registers a Server (CPU, RAM and disk read from Linode; command runner "SSH + Docker CLI") that new
+   projects can be placed on.
+
+Each step shows in the request's status. If anything fails after the machine exists, it is deleted again
+so it does not keep billing, and the reason is stored on the request. If even that deletion fails the
+message says so, and you must delete the machine at the provider yourself.
+
+## Remove one
+
+Select the request and use "Destroy the cloud server". It is refused while any customer environment
+that is not stopped still runs on it, so move or delete those first.
+
+## Notes
+
+- The private key never leaves the worker. Only the public key goes into cloud-init.
+- A machine's root password is random, never stored, and not needed (SSH key only).
+- Linode, Hetzner and AWS EC2 are built; another provider needs a client with the same shape as `LinodeClient`.
+
+
+## AWS EC2
+
+Create an IAM user that may run, describe, terminate and image instances, import key pairs, and create one security group
+(`ec2:RunInstances`, `DescribeInstances`, `TerminateInstances`, `DescribeInstanceTypes`, `ImportKeyPair`, `DescribeKeyPairs`,
+`CreateSecurityGroup`, `DescribeSecurityGroups`, `AuthorizeSecurityGroupIngress`, `CreateImage`, `DescribeImages`,
+`DeregisterImage`, `DeleteSnapshot`, `CreateTags`, plus `ssm:GetParameter` for the Ubuntu image id). The credential is
+`ACCESS_KEY_ID:SECRET_ACCESS_KEY` in the env variable named by `credential_secret_ref` (`env:YOUR_VAR`). Add a Cloud provider
+account with provider "AWS EC2", then a provision request with the AWS region (`eu-central-1`) and an instance type
+(`t3.medium`, or Arm `t4g.medium`). The machine gets a 40 GB gp3 disk, Ubuntu 24.04, IMDSv2 only, and the group `runcify-servers`
+(ports 22, 80, 443 open). AWS has no simple price call, so the new Server's monthly cost is 0: fill it in on the Server.
+
+## Whole-server snapshots
+
+Admin, Servers: select a cloud-provisioned server and run "Take a whole-server snapshot". It appears under Server snapshots as
+Creating, and a task checks the provider every 15 minutes until it is Ready. "Delete at the provider" removes it and stops
+its storage cost. Providers: a Linode image from the main disk, a Hetzner snapshot, an AWS AMI (no reboot, crash-consistent).
+Set `AUTO_SERVER_SNAPSHOTS=True` to take one every Sunday night and keep the newest `AUTO_SNAPSHOT_KEEP` (default 3) per server.
+
+Restoring is done at the provider (create a server from the image, then add it as a Server). It is not automatic on purpose:
+an automatic cross-region failover that guesses wrongly can run two copies of a database at once. Daily backups of the
+databases are still the recovery path for customer data; snapshots are for losing the whole machine.

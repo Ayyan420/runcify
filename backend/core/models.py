@@ -1,6 +1,7 @@
 import uuid
 
 from django.db import models
+from django.utils import timezone
 
 
 class TimestampedModel(models.Model):
@@ -55,3 +56,18 @@ class WorkspaceScopedQuerySet(models.QuerySet):
             return self
         lookup = f"{self.workspace_lookup}__owner"
         return self.filter(**{lookup: user})
+
+
+class JobHeartbeat(models.Model):
+    """When each background job last ran. The admin shows it, and `manage.py doctor` warns, if the scheduler or the worker has stopped."""
+
+    name = models.CharField(max_length=120, unique=True)
+    last_run = models.DateTimeField(default=timezone.now)
+    ok = models.BooleanField(default=True)
+    detail = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} @ {self.last_run:%Y-%m-%d %H:%M}"

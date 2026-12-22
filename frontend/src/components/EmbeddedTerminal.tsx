@@ -24,8 +24,8 @@ export function EmbeddedTerminal({ environmentId }: { environmentId: string }) {
       theme: {
         background: "#0d0d14",
         foreground: "#f0f0f7",
-        cursor: "#818cf8",
-        selectionBackground: "#818cf855",
+        cursor: "#ff8a5c",
+        selectionBackground: "#ff8a5c55",
       },
     });
     const fit = new FitAddon();
@@ -51,11 +51,17 @@ export function EmbeddedTerminal({ environmentId }: { environmentId: string }) {
         ws = new WebSocket(url);
         ws.binaryType = "arraybuffer";
 
+        let gotOutput = false;
         ws.onopen = () => {
           fit.fit();
           sendResize();
+          term.write("\x1b[90mStarting your shell... the first time can take a minute while the sandbox is prepared.\x1b[0m\r\n");
         };
         ws.onmessage = (event) => {
+          if (!gotOutput) {
+            gotOutput = true;
+            term.write("\x1b[2K\r\x1b[1A\x1b[2K\r"); // wipe the waiting line once the real prompt arrives
+          }
           if (typeof event.data === "string") {
             term.write(event.data);
           } else {
@@ -66,7 +72,7 @@ export function EmbeddedTerminal({ environmentId }: { environmentId: string }) {
           term.write(`\r\n\x1b[90m[session ended${event.reason ? `: ${event.reason}` : ""}]\x1b[0m\r\n`);
         };
         ws.onerror = () => {
-          term.write("\r\n\x1b[31m[connection error]\x1b[0m\r\n");
+          term.write("\r\n\x1b[31m[could not reach the shell gateway - it may be off, or this environment is not running]\x1b[0m\r\n");
         };
 
         // Sent as binary, not text -- text frames are reserved for JSON

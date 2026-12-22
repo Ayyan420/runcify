@@ -46,6 +46,40 @@
         {% endcomponent %}
     </div>
 
+    {% if setup_checklist %}
+    <div class="grid grid-cols-1 gap-4">
+        {% component "unfold/components/card.html" with title=_("Finish setting up") %}
+            <p class="mb-3 text-xs text-font-subtle-light dark:text-font-subtle-dark">{{ setup_done }} of {{ setup_checklist|length }} done. This list goes away when everything is ticked.</p>
+            <ul class="divide-y divide-base-200 dark:divide-base-800">
+                {% for item in setup_checklist %}
+                <li class="flex items-center justify-between py-2">
+                    <span class="text-sm {% if item.done %}text-font-subtle-light dark:text-font-subtle-dark line-through{% else %}text-font-important-light dark:text-font-important-dark{% endif %}">
+                        {% if item.done %}&#10003;{% else %}&#9675;{% endif %} {{ item.label }}
+                    </span>
+                    {% if not item.done and item.url %}<a class="text-sm text-primary-600 dark:text-primary-500" href="{{ item.url }}">{% translate "Fix" %}</a>{% endif %}
+                    {% if not item.done and not item.url %}<span class="text-xs text-font-subtle-light dark:text-font-subtle-dark">docs/install/07-secrets-and-integrations.md</span>{% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        {% endcomponent %}
+    </div>
+    {% endif %}
+
+    {% if needs_action %}
+    <div class="grid grid-cols-1 gap-4">
+        {% component "unfold/components/card.html" with title=_("Needs your action") %}
+            <ul class="divide-y divide-base-200 dark:divide-base-800">
+                {% for item in needs_action %}
+                <li class="flex items-center justify-between py-2">
+                    <span class="text-sm text-font-important-light dark:text-font-important-dark"><strong>{{ item.count }}</strong> {{ item.label }}</span>
+                    <a class="text-sm text-primary-600 dark:text-primary-500" href="{{ item.url }}">{% translate "Open" %}</a>
+                </li>
+                {% endfor %}
+            </ul>
+        {% endcomponent %}
+    </div>
+    {% endif %}
+
     {% if low_disk_servers %}
     <div class="grid grid-cols-1 gap-4">
         {% component "unfold/components/card.html" with title=_("Servers low on disk") %}

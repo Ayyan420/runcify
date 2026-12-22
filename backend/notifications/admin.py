@@ -6,7 +6,7 @@ from unfold.widgets import UnfoldAdminSelectWidget, UnfoldAdminTextareaWidget, U
 
 from audit.models import record
 from billing.models import Plan
-from notifications.models import Notification
+from notifications.models import EmailLog, Notification
 from notifications.utils import notify_project
 from projects.models import Project
 
@@ -119,3 +119,19 @@ class NotificationAdmin(admin.ModelAdmin):
             "opts": self.model._meta,
         }
         return render(request, "admin/notifications/notification/broadcast.html", context)
+
+
+@admin.register(EmailLog)
+class EmailLogAdmin(admin.ModelAdmin):
+    """Every e-mail the platform sent or tried to send. Read only; bodies are not kept."""
+
+    list_display = ["created_at", "to_email", "subject", "outcome", "attachments", "error"]
+    list_filter = ["outcome", "created_at"]
+    search_fields = ["to_email", "subject", "error"]
+    date_hierarchy = "created_at"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

@@ -218,11 +218,6 @@ export function SignupPage() {
               Deploy your first project in minutes.
             </p>
             <GoogleSignInButton text="signup_with" onCredential={onGoogleCredential} />
-            {!brand.google_oauth_enabled && (
-              <p className="muted" style={{ fontSize: "0.8rem", textAlign: "center", marginBottom: 10 }}>
-                Google signup isn't enabled in the Ops Panel yet.
-              </p>
-            )}
             <button
               className="btn btn-secondary"
               type="button"

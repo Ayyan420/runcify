@@ -11,11 +11,53 @@ class BrandConfigSerializer(serializers.ModelSerializer):
     seo_og_image_url = serializers.SerializerMethodField()
     social_links = serializers.SerializerMethodField()
     team_members = serializers.SerializerMethodField()
+    faqs = serializers.SerializerMethodField()
+    features = serializers.SerializerMethodField()
+    comparison = serializers.SerializerMethodField()
+    github_login_enabled = serializers.SerializerMethodField()
+
+    def get_github_login_enabled(self, obj):
+        from django.conf import settings
+
+        return bool(settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET)
+
+    def get_faqs(self, obj):
+        from branding.models import FaqItem
+
+        return [{"q": f.question, "a": f.answer} for f in FaqItem.objects.filter(is_active=True)]
+
+    def get_features(self, obj):
+        from branding.models import FeatureCard
+
+        return [
+            {"icon": f.icon, "title": f.title, "text": f.text, "wide": f.wide, "tags": [t.strip() for t in f.tags.split(",") if t.strip()]}
+            for f in FeatureCard.objects.filter(is_active=True)
+        ]
+
+    def get_comparison(self, obj):
+        from branding.models import ComparisonRow
+
+        def cell(v):
+            t = (v or "").strip()
+            return True if t.lower() in ("yes", "true") else False if t.lower() in ("no", "false") else t
+
+        rows = [
+            {"feature": r.feature, "detail": r.detail, "ours": cell(r.ours), "others": [cell(r.other_1), cell(r.other_2), cell(r.other_3)]}
+            for r in ComparisonRow.objects.filter(is_active=True)
+        ]
+        names = [n.strip() for n in (obj.comparison_names or "").split(",") if n.strip()][:3]
+        return {"names": names, "rows": rows} if rows and names else {"names": [], "rows": []}
 
     class Meta:
         model = BrandConfig
         fields = [
             "product_name",
+            "hero_title",
+            "hero_subtitle",
+            "faqs",
+            "features",
+            "comparison",
+            "github_login_enabled",
             "logo_url",
             "favicon_url",
             "primary_color",
@@ -30,6 +72,11 @@ class BrandConfigSerializer(serializers.ModelSerializer):
             "seo_keywords",
             "seo_og_image_url",
             "social_links",
+            "footer_links",
+            "footer_tagline",
+            "copyright_name",
+            "show_creator_credit",
+            "seo_twitter_handle",
             "team_members",
             "terms_of_service",
             "privacy_policy",
@@ -64,6 +111,13 @@ class BrandConfigSerializer(serializers.ModelSerializer):
     def get_seo_og_image_url(self, obj):
         request = self.context.get("request")
         return self._absolute(request, obj.seo_og_image.url) if obj.seo_og_image else ""
+
+    footer_links = serializers.SerializerMethodField()
+
+    def get_footer_links(self, obj):
+        from branding.models import FooterLink
+
+        return [{"group": f.group, "label": f.label, "url": f.url, "new_tab": f.new_tab} for f in FooterLink.objects.filter(is_active=True)]
 
     def get_social_links(self, obj):
         return SocialLinkSerializer(SocialLink.objects.filter(is_active=True), many=True).data

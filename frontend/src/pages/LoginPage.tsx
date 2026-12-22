@@ -1,10 +1,11 @@
-import { ArrowLeft, CheckCircle2, KeyRound, Rocket } from "lucide-react";
+import { ArrowLeft, CheckCircle2, GitBranch, KeyRound, Rocket } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { auth } from "../api/endpoints";
 import { ApiError } from "../api/client";
 import { useBranding } from "../context/BrandingContext";
 import { GoogleSignInButton } from "../components/GoogleSignInButton";
+import { SsoTwoFactorForm } from "../components/SsoTwoFactorForm";
 
 type Mode = "password" | "forgot" | "code-request" | "code-verify";
 
@@ -18,6 +19,33 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+  // Set when the server says this account has two-factor sign-in on.
+  const [totp, setTotp] = useState("");
+  const [needsTotp, setNeedsTotp] = useState(false);
+  const [ssoPending, setSsoPending] = useState<string | null>(null);
+
+  const totpField = needsTotp && (
+    <div className="form-field">
+      <label>Authenticator code</label>
+      <input
+        className="input"
+        autoComplete="one-time-code"
+        placeholder="123456 or a recovery code"
+        required
+        value={totp}
+        onChange={(e) => setTotp(e.target.value.trim())}
+        autoFocus
+      />
+    </div>
+  );
+  const handleTotp = (err: unknown, fallback: string) => {
+    if (err instanceof ApiError && err.code === "two_factor_required") {
+      setNeedsTotp(true);
+      setError(null);
+    } else {
+      setError(err instanceof ApiError ? err.message : fallback);
+    }
+  };
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -28,10 +56,10 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await auth.login(email, password);
+      await auth.login(email, password, totp || undefined);
       navigate("/dashboard");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Invalid email or password");
+      handleTotp(err, "Invalid email or password");
     } finally {
       setSubmitting(false);
     }
@@ -70,10 +98,10 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await auth.verifyEmailCode(email, code);
+      await auth.verifyEmailCode(email, code, totp || undefined);
       navigate("/dashboard");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That code is invalid or has expired.");
+      handleTotp(err, "That code is invalid or has expired.");
     } finally {
       setSubmitting(false);
     }
@@ -85,7 +113,20 @@ export function LoginPage() {
       await auth.google(credential);
       navigate("/dashboard");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Google sign-in failed.");
+      if (err instanceof ApiError && err.code === "two_factor_required" && typeof err.data?.pending_token === "string") {
+        setSsoPending(err.data.pending_token);
+      } else {
+        setError(err instanceof ApiError ? err.message : "Google sign-in failed.");
+      }
+    }
+  };
+
+  const onGithub = async () => {
+    setError(null);
+    try {
+      window.location.href = (await auth.githubUrl()).url;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "GitHub sign-in is not available.");
     }
   };
 
@@ -160,7 +201,9 @@ export function LoginPage() {
           </div>
 
         <div className="card card-pad">
-          {mode === "forgot" ? (
+          {ssoPending ? (
+            <SsoTwoFactorForm pendingToken={ssoPending} onDone={() => navigate("/dashboard")} onCancel={() => setSsoPending(null)} />
+          ) : mode === "forgot" ? (
             <>
               <h2 style={{ marginBottom: 18 }}>Reset your password</h2>
               {forgotSent ? (
@@ -247,6 +290,7 @@ export function LoginPage() {
                     autoFocus
                   />
                 </div>
+                {totpField}
                 {error && <p className="error-text" style={{ marginBottom: 10 }}>{error}</p>}
                 <button className="btn" type="submit" disabled={submitting} style={{ width: "100%", justifyContent: "center" }}>
                   {submitting ? "Verifying…" : "Verify and log in"}
@@ -262,15 +306,16 @@ export function LoginPage() {
             <>
               <h2 style={{ marginBottom: 18 }}>Log in</h2>
               <GoogleSignInButton text="signin_with" onCredential={onGoogleCredential} />
-              {!brand.google_oauth_enabled && (
-                <p className="muted" style={{ fontSize: "0.8rem", textAlign: "center", marginBottom: 10 }}>
-                  Google login isn't enabled in the Ops Panel yet.
-                </p>
+              {brand.github_login_enabled && (
+                <button className="btn btn-secondary" type="button" onClick={onGithub} style={{ width: "100%", justifyContent: "center", marginTop: 10 }}>
+                  <GitBranch size={15} />
+                  Continue with GitHub
+                </button>
               )}
               <button
                 className="btn btn-secondary"
                 type="button"
-                style={{ width: "100%", justifyContent: "center", marginBottom: 14, marginTop: brand.google_oauth_enabled ? 10 : 0 }}
+                style={{ width: "100%", justifyContent: "center", marginBottom: 14, marginTop: brand.google_oauth_enabled || brand.github_login_enabled ? 10 : 0 }}
                 onClick={() => {
                   setMode("code-request");
                   setError(null);
@@ -314,6 +359,7 @@ export function LoginPage() {
                     onChange={(e) => setPassword(e.target.value)}
                   />
                 </div>
+                {totpField}
                 {error && <p className="error-text" style={{ marginBottom: 10 }}>{error}</p>}
                 <button className="btn" type="submit" disabled={submitting} style={{ width: "100%", justifyContent: "center" }}>
                   {submitting ? "Logging in…" : "Log in"}

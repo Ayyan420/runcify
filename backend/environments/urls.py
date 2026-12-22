@@ -1,7 +1,10 @@
 from django.urls import path
 
+from environments.monitoring_views import AlertRuleDeleteView, AlertRuleListView, UptimeView
+from environments.lifecycle_views import EnvironmentBuildLogView, EnvironmentSleepView, EnvironmentWakeView
 from environments.views import (
     EnvironmentBackupListCreateView,
+    BackupAccessView,
     BackupDownloadView,
     BackupInspectImportView,
     BackupImportToProductionRequestView,
@@ -37,6 +40,12 @@ urlpatterns = [
         EnvironmentDeploymentListView.as_view(),
         name="environment-deployment-list",
     ),
+    path("<uuid:environment_id>/uptime/", UptimeView.as_view(), name="environment-uptime"),
+    path("<uuid:environment_id>/alert-rules/", AlertRuleListView.as_view(), name="environment-alert-rules"),
+    path("<uuid:environment_id>/alert-rules/<uuid:rule_id>/", AlertRuleDeleteView.as_view(), name="environment-alert-rule-delete"),
+    path("<uuid:environment_id>/build-log/", EnvironmentBuildLogView.as_view(), name="environment-build-log"),
+    path("<uuid:environment_id>/sleep/", EnvironmentSleepView.as_view(), name="environment-sleep"),
+    path("<uuid:environment_id>/wake/", EnvironmentWakeView.as_view(), name="environment-wake"),
     path("<uuid:environment_id>/deploy/", EnvironmentDeployView.as_view(), name="environment-deploy"),
     path("<uuid:environment_id>/connect/", EnvironmentConnectView.as_view(), name="environment-connect"),
     path(
@@ -82,6 +91,7 @@ urlpatterns = [
         BackupImportExecuteView.as_view(),
         name="backup-import-execute",
     ),
+    path("backup-access/<uuid:project_id>/", BackupAccessView.as_view(), name="backup-access"),
     path("backups/<uuid:backup_id>/download/", BackupDownloadView.as_view(), name="backup-download"),
     path("backups/<uuid:backup_id>/restore-to-staging/", BackupRestoreToStagingView.as_view(), name="backup-restore-to-staging"),
     path(

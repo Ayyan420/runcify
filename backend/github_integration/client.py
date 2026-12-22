@@ -297,3 +297,54 @@ def branch_head(*, installation_id: str, repo_full_name: str, branch: str):
         "author": commit.get("commit", {}).get("author", {}).get("name", ""),
         "url": commit.get("html_url", ""),
     }
+
+
+# -- repository collaborators (needs the GitHub App's "Administration: read and write" repository permission) ----------
+
+_USERNAME = __import__("re").compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+
+def valid_username(value: str) -> bool:
+    return bool(_USERNAME.match(value or "")) and "--" not in value
+
+
+def add_collaborator(*, installation_id: str, repo_full_name: str, username: str, permission: str = "pull") -> str:
+    """Invite a GitHub user to the repository. Returns 'invited' (GitHub emails them an invitation to accept) or 'added' (already had access)."""
+    if not valid_username(username):
+        raise GitHubIntegrationError("That is not a valid GitHub username.")
+    token = installation_access_token(installation_id)
+    res = requests.put(
+        f"https://api.github.com/repos/{repo_full_name}/collaborators/{username}",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+        json={"permission": permission if permission in ("pull", "push") else "pull"},
+        timeout=20,
+    )
+    if res.status_code == 201:
+        return "invited"
+    if res.status_code == 204:
+        return "added"
+    if res.status_code in (403, 404):
+        raise GitHubIntegrationError(
+            f"GitHub would not add {username}: the user or repository was not found, or the GitHub App lacks the 'Administration: read and write' permission."
+        )
+    raise GitHubIntegrationError(f"GitHub could not add the collaborator ({res.status_code}).")
+
+
+def remove_collaborator(*, installation_id: str, repo_full_name: str, username: str) -> str:
+    """Take a user off the repository, and cancel an invitation they have not accepted. Returns 'removed' or 'not_found'."""
+    if not valid_username(username):
+        raise GitHubIntegrationError("That is not a valid GitHub username.")
+    token = installation_access_token(installation_id)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    res = requests.delete(f"https://api.github.com/repos/{repo_full_name}/collaborators/{username}", headers=headers, timeout=20)
+    if res.status_code == 204:
+        return "removed"
+    if res.status_code in (403,):
+        raise GitHubIntegrationError("GitHub refused: the GitHub App lacks the 'Administration: read and write' permission.")
+    inv = requests.get(f"https://api.github.com/repos/{repo_full_name}/invitations?per_page=100", headers=headers, timeout=20)
+    if inv.status_code == 200:
+        for row in inv.json():
+            if (row.get("invitee") or {}).get("login", "").lower() == username.lower():
+                requests.delete(f"https://api.github.com/repos/{repo_full_name}/invitations/{row['id']}", headers=headers, timeout=20)
+                return "removed"
+    return "not_found"

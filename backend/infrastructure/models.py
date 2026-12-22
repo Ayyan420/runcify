@@ -237,6 +237,7 @@ class IntegrationCredential(TimestampedModel):
         ("stripe", "Stripe"),
         ("aws", "AWS"),
         ("linode", "Linode"),
+        ("hetzner", "Hetzner"),
         ("google_cloud", "Google Cloud"),
         ("google_drive", "Google Drive"),
         ("s3", "S3-compatible storage"),
@@ -256,3 +257,130 @@ class IntegrationCredential(TimestampedModel):
 
     def __str__(self):
         return f"{self.get_service_display()} / {self.name} / {self.key}"
+
+
+class ServerProvisionRequest(TimestampedModel):
+    """An operator's request for a new cloud server. Created in the admin; a worker fulfils it (infrastructure/cloud.py)."""
+
+    STATUS_CHOICES = [
+        ("queued", "Queued"), ("creating", "Creating"), ("booting", "Booting"), ("installing", "Installing Docker"),
+        ("ready", "Ready"), ("failed", "Failed"), ("destroyed", "Destroyed"),
+    ]
+
+    account = models.ForeignKey(CloudProviderAccount, on_delete=models.PROTECT, related_name="provision_requests", limit_choices_to={"provider__in": ["linode", "hetzner", "aws_ec2"]})
+    name = models.SlugField(max_length=60, unique=True, help_text="Also the machine's label, e.g. eu-shared-2.")
+    region = models.CharField(max_length=40, help_text="The provider's region id: Linode eu-central or ap-south, Hetzner fsn1, nbg1, hel1, ash or sin, AWS eu-central-1 or us-east-1.")
+    region_code = models.CharField(max_length=64, blank=True, help_text="Runcify region this server belongs to (a Deployment region code). Blank uses the provider region id.")
+    plan_type = models.CharField(max_length=60, default="g6-standard-2", help_text="The provider's machine type: Linode g6-standard-2 (2 vCPU, 4 GB), Hetzner cx22 (2 vCPU, 4 GB), AWS t3.medium (2 vCPU, 4 GB).")
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="queued")
+    detail = models.CharField(max_length=900, blank=True)
+    instance_id = models.CharField(max_length=40, blank=True)
+    server = models.OneToOneField(Server, on_delete=models.SET_NULL, null=True, blank=True, related_name="provision_request")
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.name} ({self.status})"
+
+    def set_status(self, status: str, detail: str = "") -> None:
+        self.status, self.detail = status, detail
+        self.save(update_fields=["status", "detail"])
+
+
+class ServerSnapshot(TimestampedModel):
+    """A whole-server image taken at the cloud provider (disk and everything on it). Made from the admin; see infrastructure/cloud.py."""
+
+    STATUS_CHOICES = [("queued", "Queued"), ("creating", "Creating"), ("ready", "Ready"), ("failed", "Failed"), ("deleted", "Deleted")]
+
+    server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="snapshots")
+    label = models.CharField(max_length=80)
+    provider_ref = models.CharField(max_length=120, blank=True, help_text="The image id at Linode, Hetzner or AWS.")
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="queued")
+    detail = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.label} ({self.status})"
+
+
+class DnsProvider(models.Model):
+    """Where your platform domain's DNS lives, so the platform can point a project's address at the right server by itself. One row."""
+
+    PROVIDERS = (("CLOUDFLARE", "Cloudflare"), ("HOSTINGER", "Hostinger"))
+    provider = models.CharField(max_length=12, choices=PROVIDERS, default="CLOUDFLARE", help_text="The company where you add DNS records for your domain.")
+    zone = models.CharField(max_length=150, blank=True, default="", help_text="The domain whose records are edited, for example example.com. It must contain DEFAULT_ENVIRONMENT_DOMAIN.")
+    api_token = EncryptedCharField(max_length=500, blank=True, default="", help_text="Cloudflare: a token with Zone > DNS > Edit on this domain only. Hostinger: an API token.")
+    enabled = models.BooleanField(default=False, help_text="On: the platform creates and removes address records for projects on their own server. Off: you add them by hand.")
+    last_ok_at = models.DateTimeField(null=True, blank=True, editable=False)
+    last_error = models.CharField(max_length=300, blank=True, default="", editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "DNS settings"
+        verbose_name_plural = "DNS settings"
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def get_token(self) -> str:
+        return self.api_token
+
+    @property
+    def has_token(self) -> bool:
+        return bool(self.api_token)
+
+    def __str__(self):
+        return f"{self.get_provider_display()} DNS for {self.zone or '(no domain yet)'}"
+
+
+class ManagedDnsRecord(models.Model):
+    """An address record this platform created. Only these are ever changed or removed; the rest of your DNS is never touched."""
+
+    fqdn = models.CharField(max_length=253, unique=True)
+    content = models.CharField(max_length=64, help_text="The server IP address it points to.")
+    environment_id = models.UUIDField(null=True, blank=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["fqdn"]
+
+    def __str__(self):
+        return f"{self.fqdn} -> {self.content}"
+
+
+class EnterpriseSource(models.Model):
+    """
+    Where the Odoo Enterprise addons come from. Odoo publishes no Enterprise image: the addons are fetched at build time from a PRIVATE
+    git repository with one branch per Odoo version (17.0, 18.0, ...), modules flat at the root, and added to the app image.
+    The token is stored encrypted, never shown again, never written to a log and never put into an image. One row.
+    """
+
+    MODES = [("platform", "Our repository below, for every Odoo Enterprise project"),
+             ("customer", "The customer's own repository, set in each project (we hold no Enterprise code)"),
+             ("both", "Our repository below, unless the project sets its own")]
+    mode = models.CharField(max_length=10, choices=MODES, default="customer", help_text="Ask Odoo whether you may host Enterprise for customers from your own copy before choosing the first or third option.")
+    repo = models.CharField(max_length=200, blank=True, help_text="owner/name of the PRIVATE repository that holds the Enterprise addons, one branch per version.")
+    branch_pattern = models.CharField(max_length=60, default="{version}", help_text="Branch for a version. {version} is for example 18.0.")
+    token = EncryptedCharField(max_length=300, blank=True, help_text="A read-only access token for that repository (GitHub fine-grained: Contents read).")
+    last_test_at = models.DateTimeField(null=True, blank=True, editable=False)
+    last_test_result = models.TextField(blank=True, editable=False)
+
+    class Meta:
+        verbose_name = "Odoo Enterprise source"
+        verbose_name_plural = "Odoo Enterprise source"
+
+    def __str__(self):
+        return f"Odoo Enterprise source ({self.get_mode_display()})"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get(cls):
+        return cls.objects.get_or_create(pk=1)[0]

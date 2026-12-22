@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
+from django.conf import settings
 
 from infrastructure.models import IntegrationCredential
 
@@ -48,7 +49,7 @@ class LocalDirectoryBackupStorage:
     """docs/install/07-secrets-and-integrations.md: self-hosted MVP default -- a directory on the app server's own disk."""
 
     def __init__(self, directory: str):
-        self.directory = Path(directory or "/tmp/mysh-backups").resolve()
+        self.directory = Path(directory or settings.BACKUP_LOCAL_DIR).resolve()
 
     def save(self, environment, data: bytes) -> tuple[str, int]:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -307,6 +308,70 @@ class GoogleDriveBackupStorage:
         return self._upload(Path(_platform_object_key()).name, data, folder_id), len(data)
 
 
+_MAGIC = b"RCBK1"
+
+
+def _backup_key() -> bytes:
+    """32-byte AES key. BACKUP_ENCRYPTION_KEY if set, else derived from FIELD_ENCRYPTION_KEY."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from django.conf import settings
+
+    secret = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or settings.FIELD_ENCRYPTION_KEY).encode()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"runcify-backup-v1").derive(secret)
+
+
+def encrypt_backup(data: bytes) -> bytes:
+    """AES-256-GCM. Authenticated, so a tampered or truncated backup is refused instead of restored."""
+    import os
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(12)
+    return _MAGIC + nonce + AESGCM(_backup_key()).encrypt(nonce, data, _MAGIC)
+
+
+def decrypt_backup(blob: bytes) -> bytes:
+    """Inverse of encrypt_backup. Backups written before encryption existed (no header) pass through unchanged."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if not blob.startswith(_MAGIC):
+        return blob
+    nonce, body = blob[len(_MAGIC) : len(_MAGIC) + 12], blob[len(_MAGIC) + 12 :]
+    try:
+        return AESGCM(_backup_key()).decrypt(nonce, body, _MAGIC)
+    except InvalidTag as exc:
+        raise BackupStorageError(
+            "This backup could not be decrypted: it was modified, or BACKUP_ENCRYPTION_KEY / FIELD_ENCRYPTION_KEY has changed."
+        ) from exc
+
+
+class EncryptedBackupStorage:
+    """Wraps any storage: bytes are encrypted before they leave this process and decrypted on the way back."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    # The size reported is the data's own size, not the slightly larger ciphertext.
+    def save(self, environment, data: bytes):
+        key, _ = self.inner.save(environment, encrypt_backup(data))
+        return key, len(data)
+
+    def save_platform(self, data: bytes):
+        key, _ = self.inner.save_platform(encrypt_backup(data))
+        return key, len(data)
+
+    def read(self, storage_key: str) -> bytes:
+        return decrypt_backup(self.inner.read(storage_key))
+
+    def download_url(self, storage_key: str):
+        return None  # a direct link would hand out ciphertext; the view streams the decrypted bytes instead
+
+    def delete(self, storage_key: str) -> None:
+        self.inner.delete(storage_key)
+
+
 def get_backup_storage(platform):
     """
     Returns the storage backend for `platform.backup_target`, or raises
@@ -315,12 +380,14 @@ def get_backup_storage(platform):
     """
     target = getattr(platform, "backup_target", None) or "local_directory"
     if target == "local_directory":
-        return LocalDirectoryBackupStorage(getattr(platform, "backup_local_directory", "") or "")
-    if target == "s3":
-        return S3BackupStorage(_credentials("s3"))
-    if target == "google_drive":
-        return GoogleDriveBackupStorage(_credentials("google_drive"))
-    raise BackupStorageError(f"Unknown backup target '{target}'.")
+        inner = LocalDirectoryBackupStorage(getattr(platform, "backup_local_directory", "") or "")
+    elif target == "s3":
+        inner = S3BackupStorage(_credentials("s3"))
+    elif target == "google_drive":
+        inner = GoogleDriveBackupStorage(_credentials("google_drive"))
+    else:
+        raise BackupStorageError(f"Unknown backup target '{target}'.")
+    return EncryptedBackupStorage(inner)
 
 
 def checksum(data: bytes) -> str:

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1000" preserveAspectRatio="xMinYMid slice" role="img" aria-label="Runcify Ops">
+  <defs>
+    <pattern id="g" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="#f6f1e7" stroke-opacity=".06" stroke-width="1"/></pattern>
+    <radialGradient id="glow" cx="20%" cy="12%" r="60%"><stop offset="0" stop-color="#e4491b" stop-opacity=".45"/><stop offset="1" stop-color="#e4491b" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="900" height="1000" fill="#17140f"/>
+  <rect width="900" height="1000" fill="url(#g)"/>
+  <rect width="900" height="1000" fill="url(#glow)"/>
+  <g font-family="Georgia, 'Iowan Old Style', serif" fill="#f6f1e7">
+    <text x="70" y="150" font-size="26" letter-spacing="6" fill="#e4491b" font-family="Inter, Arial, sans-serif" font-weight="700">OPS CONSOLE</text>
+    <text x="70" y="250" font-size="68" font-weight="700">Everything that</text>
+    <text x="70" y="326" font-size="68" font-weight="700">runs your cloud,</text>
+    <text x="70" y="402" font-size="68" font-weight="700" fill="#e4491b" font-style="italic">in one place.</text>
+  </g>
+  <g transform="translate(70 500)">
+    <rect x="10" y="10" width="640" height="300" rx="10" fill="#e4491b"/>
+    <rect width="640" height="300" rx="10" fill="#1d1914" stroke="#f6f1e7" stroke-width="3"/>
+    <circle cx="28" cy="28" r="7" fill="#ef4444"/><circle cx="52" cy="28" r="7" fill="#f59e0b"/><circle cx="76" cy="28" r="7" fill="#10b981"/>
+    <g font-family="'JetBrains Mono', ui-monospace, monospace" font-size="20" fill="#d9cfbb">
+      <text x="30" y="90">$ deploy qa-shop --prod</text>
+      <text x="30" y="130" fill="#10b981">✓ build ok · 38s</text>
+      <text x="30" y="170" fill="#10b981">✓ backup #4412 stored</text>
+      <text x="30" y="210" fill="#10b981">✓ health check 200</text>
+      <text x="30" y="260" fill="#e4491b">● live on 3 servers</text>
+    </g>
+  </g>
+  <g font-family="Inter, Arial, sans-serif" font-size="18" fill="#a39a8a">
+    <text x="70" y="900">Customers · Billing · Servers · Backups · Support</text>
+  </g>
+</svg>

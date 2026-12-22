@@ -9,7 +9,7 @@ from billing.models import Plan
 from branding.models import PlatformConfig, StackConfig
 from github_integration.client import GitHubIntegrationError
 from infrastructure.models import Server
-from projects.models import Project
+from projects.models import Project, ProjectMember
 from workspaces.models import Workspace
 
 
@@ -180,7 +180,7 @@ class ProjectDeleteFreesServerCapacityTests(ProjectCreateRuntimeDatabaseTests):
         free_before = server.free_ram_mb()
 
         with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
-            res = self.client.delete(f"/api/projects/{project.id}/")
+            res = self._confirmed_delete(project)
 
         self.assertEqual(res.status_code, 204, res.data if hasattr(res, "data") else res.content)
         self.assertEqual(mock_get_engine.return_value.delete.call_count, project.environments.count())
@@ -200,11 +200,57 @@ class ProjectDeleteFreesServerCapacityTests(ProjectCreateRuntimeDatabaseTests):
 
         with patch("deployment_engine.adapter.get_engine") as mock_get_engine:
             mock_get_engine.return_value.delete.side_effect = RuntimeError("Coolify unreachable")
-            res = self.client.delete(f"/api/projects/{project.id}/")
+            res = self._confirmed_delete(project)
 
         self.assertEqual(res.status_code, 204)
         project.refresh_from_db()
         self.assertIsNotNone(project.deleted_at)
+
+    def _confirmed_delete(self, project):
+        from core.otp import generate_otp
+
+        code = generate_otp("project_delete", str(project.id))
+        return self.client.delete(f"/api/projects/{project.id}/", {"project_name": project.name, "code": code}, format="json")
+
+    def test_delete_needs_owner_exact_name_and_emailed_code(self):
+        from core.otp import generate_otp
+
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+        project = Project.objects.get(id=res.data["id"])
+        url = f"/api/projects/{project.id}/"
+        self.assertEqual(self.client.delete(url).status_code, 400)  # no name, no code
+        code = generate_otp("project_delete", str(project.id))
+        self.assertEqual(self.client.delete(url, {"project_name": "wrong", "code": code}, format="json").status_code, 400)
+        self.assertEqual(self.client.delete(url, {"project_name": project.name, "code": "000000"}, format="json").status_code, 400)
+        project.refresh_from_db()
+        self.assertIsNone(project.deleted_at)  # nothing happened yet
+        self.assertEqual(self.client.delete(url, {"project_name": f"  {project.name} ", "code": code}, format="json").status_code, 204)
+
+    def test_a_developer_cannot_delete_or_request_deletion(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+        project = Project.objects.get(id=res.data["id"])
+        dev = get_user_model().objects.create_user("dev2@example.com", "password12345")
+        ProjectMember.objects.create(project=project, user=dev, role="developer")
+        c = APIClient(); c.force_authenticate(dev)
+        self.assertEqual(c.post(f"/api/projects/{project.id}/delete-request/").status_code, 403)
+        self.assertEqual(c.delete(f"/api/projects/{project.id}/", {"project_name": project.name, "code": "1"}, format="json").status_code, 403)
+
+    def test_leave_removes_only_you_and_owner_cannot_leave(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+
+        res = self.client.post("/api/projects/", self._payload(), format="json")
+        project = Project.objects.get(id=res.data["id"])
+        dev = get_user_model().objects.create_user("dev3@example.com", "password12345")
+        ProjectMember.objects.create(project=project, user=dev, role="developer")
+        c = APIClient(); c.force_authenticate(dev)
+        self.assertEqual(c.post(f"/api/projects/{project.id}/leave/", {}, format="json").status_code, 400)
+        self.assertEqual(c.post(f"/api/projects/{project.id}/leave/", {"confirm": "yes"}, format="json").status_code, 204)
+        self.assertEqual(c.get(f"/api/projects/{project.id}/").status_code, 404)  # access is gone
+        self.assertEqual(self.client.post(f"/api/projects/{project.id}/leave/", {"confirm": "yes"}, format="json").status_code, 409)
 
 
 class ProjectCreateGitHubBranchTests(ProjectCreateRuntimeDatabaseTests):
@@ -288,3 +334,17 @@ class ProjectCreateGitHubBranchTests(ProjectCreateRuntimeDatabaseTests):
 
         self.assertEqual(res.status_code, 400)
         self.assertFalse(Project.objects.filter(name="Node App").exists())
+
+
+class FirstProjectWorkspaceTests(TestCase):
+    def test_an_account_without_a_workspace_gets_one_when_it_creates_its_first_project(self):
+        from workspaces.models import Workspace
+
+        user = get_user_model().objects.create_user(email="admin-made@example.com", password="x-Pass-12345")
+        self.assertFalse(Workspace.objects.filter(owner=user).exists())
+        client = APIClient()
+        client.force_authenticate(user)
+        res = client.post("/api/projects/", {}, format="json")  # invalid body: only the context is built
+        self.assertEqual(res.status_code, 400)
+        self.assertTrue(Workspace.objects.filter(owner=user).exists())
+        self.assertNotIn("workspace", res.json())

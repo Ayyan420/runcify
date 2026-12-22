@@ -1,20 +1,27 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
+import { LabelLinker } from "./components/LabelLinker";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import { BrandingProvider } from "./context/BrandingContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./context/ToastContext";
 import { Layout } from "./components/Layout";
+import { CommandPalette } from "./components/CommandPalette";
+import { MotionEffects } from "./components/Motion";
 import { RequireAuth } from "./components/RequireAuth";
-import { SignupPage } from "./pages/SignupPage";
-import { LoginPage } from "./pages/LoginPage";
-import { ResetPasswordPage } from "./pages/ResetPasswordPage";
-import { ImpersonatePage } from "./pages/ImpersonatePage";
-import { HomePage } from "./pages/HomePage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { CreateProjectPage } from "./pages/CreateProjectPage";
-import { ProjectDetailPage } from "./pages/ProjectDetailPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { LegalPage } from "./pages/LegalPage";
+const SignupPage = lazy(() => import("./pages/SignupPage").then((m) => ({ default: m.SignupPage })));
+const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
+const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })));
+const ImpersonatePage = lazy(() => import("./pages/ImpersonatePage").then((m) => ({ default: m.ImpersonatePage })));
+const HomePage = lazy(() => import("./pages/HomePage").then((m) => ({ default: m.HomePage })));
+const DashboardPage = lazy(() => import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
+const CreateProjectPage = lazy(() => import("./pages/CreateProjectPage").then((m) => ({ default: m.CreateProjectPage })));
+const ProjectDetailPage = lazy(() => import("./pages/ProjectDetailPage").then((m) => ({ default: m.ProjectDetailPage })));
+const SettingsPage = lazy(() => import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const GithubLoginCallbackPage = lazy(() => import("./pages/GithubLoginCallbackPage").then((m) => ({ default: m.GithubLoginCallbackPage })));
+const InboxPage = lazy(() => import("./pages/InboxPage").then((m) => ({ default: m.InboxPage })));
+const SupportPage = lazy(() => import("./pages/SupportPage").then((m) => ({ default: m.SupportPage })));
+const HelpPage = lazy(() => import("./pages/HelpPage").then((m) => ({ default: m.HelpPage })));
+const LegalPage = lazy(() => import("./pages/LegalPage").then((m) => ({ default: m.LegalPage })));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -32,14 +39,20 @@ export default function App() {
       <BrandingProvider>
         <ToastProvider>
           <BrowserRouter>
+            <LabelLinker />
             <ScrollToTop />
+            <MotionEffects />
+            <CommandPalette />
             <Layout>
+              <Suspense fallback={<div className="page muted" style={{ padding: 40 }}>Loading…</div>}>
               <Routes>
                 <Route path="/signup" element={<SignupPage />} />
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/auth/github/callback" element={<GithubLoginCallbackPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
                 <Route path="/impersonate/:code" element={<ImpersonatePage />} />
                 <Route path="/" element={<HomePage />} />
+                <Route path="/help" element={<HelpPage />} />
                 <Route path="/terms" element={<LegalPage kind="terms" />} />
                 <Route path="/privacy" element={<LegalPage kind="privacy" />} />
                 <Route
@@ -75,6 +88,22 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/inbox"
+                  element={
+                    <RequireAuth>
+                      <InboxPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/support"
+                  element={
+                    <RequireAuth>
+                      <SupportPage />
+                    </RequireAuth>
+                  }
+                />
+                <Route
                   path="/settings"
                   element={
                     <RequireAuth>
@@ -83,6 +112,7 @@ export default function App() {
                   }
                 />
               </Routes>
+              </Suspense>
             </Layout>
           </BrowserRouter>
         </ToastProvider>
