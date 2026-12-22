@@ -24,3 +24,14 @@ A **Plan** is what a customer buys for one project: production size, staging siz
 A plan's price is computed from **Pricing rules**: price per CPU core, GB of RAM, GB of storage, Odoo worker and extra staging, for production and staging together. A rule for a specific stack wins over the "any stack" rule. After changing rules, select plans and run **Recalculate price**. You can overwrite a price by hand for a deliberate one-off.
 
 Not built: a different price per region.
+
+
+## Backup retention
+
+Plans set how many scheduled backups are kept (`backup_retention_daily`, `backup_retention_weekly`). Admin, Platform settings, "Shared-server capacity" adds the rest:
+
+- Days a manual backup is kept (default 30) and days a safety backup is kept (default 7). Safety backups are the ones taken before a migration, restore or import.
+- The newest scheduled backups of each environment are never removed by age (default 3).
+- A switch to stop deleting anything. Storage then grows until someone deletes by hand.
+
+The pruning runs with the hourly backup job and writes a `backup.expired` line to the audit log for each backup it removes.

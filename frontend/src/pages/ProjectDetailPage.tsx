@@ -17,6 +17,7 @@ import {
   HardDrive,
   History,
   Info,
+  ListChecks,
   LogIn,
   Network,
   Pause,
@@ -78,7 +79,7 @@ import { CloneDialog } from "../components/CloneDialog";
 import { useToast } from "../context/ToastContext";
 import { Guide, Note } from "../components/Guide";
 
-type Tab = "overview" | "monitor" | "deployments" | "logs" | "shell" | "backups" | "domains" | "settings" | "team";
+type Tab = "overview" | "monitor" | "deployments" | "logs" | "shell" | "backups" | "domains" | "settings" | "team" | "features";
 
 function timeAgo(iso: string) {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -2324,10 +2325,162 @@ function ProjectSettingsTab({ project, env }: { project: Project; env: Environme
   return (
     <div>
       <ProjectAdvancedCard project={project} env={env} />
+      <RevisionCard projectId={project.id} />
       {project.stack === "odoo" && <MigrationCard project={project} />}
       {project.edition === "enterprise" && <EnterpriseCard project={project} />}
       <ProjectRuntimeSettings project={project} />
       <EnvironmentSettingsTab env={env} />
+    </div>
+  );
+}
+
+function RoleMatrix() {
+  const [m, setM] = useState<{ roles: { key: string; label: string; summary: string }[]; capabilities: { label: string; note: string; roles: string[] }[] } | null>(null);
+  useEffect(() => { projectsApi.roleMatrix().then(setM).catch(() => setM(null)); }, []);
+  if (!m) return null;
+  return (
+    <div className="card card-pad" style={{ marginBottom: 24 }}>
+      <h3 style={{ marginTop: 0 }}>What each role can do</h3>
+      <div className="table-scroll">
+        <table className="role-table">
+          <thead><tr><th>Access</th>{m.roles.map((r) => <th key={r.key}>{r.label}</th>)}</tr></thead>
+          <tbody>
+            {m.capabilities.map((c) => (
+              <tr key={c.label}>
+                <td>{c.label}{c.note && <div className="muted small">{c.note}</div>}</td>
+                {m.roles.map((r) => <td key={r.key} className={c.roles.includes(r.key) ? "yes" : "no"}>{c.roles.includes(r.key) ? "✓" : "–"}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ul className="role-summaries">{m.roles.map((r) => <li key={r.key}><b>{r.label}</b> {r.summary}</li>)}</ul>
+    </div>
+  );
+}
+
+function StagingAccessCard({ projectId }: { projectId: string }) {
+  const toast = useToast();
+  const [data, setData] = useState<{ restrict: boolean; members: { user_id: string; email: string; role: string; allowed: boolean }[] } | null>(null);
+  const [restrict, setRestrict] = useState(false);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [forbidden, setForbidden] = useState(false);
+  useEffect(() => {
+    projectsApi.stagingAccess(projectId).then((d) => { setData(d); setRestrict(d.restrict); setChosen(new Set(d.members.filter((x) => x.allowed).map((x) => x.user_id))); }).catch(() => setData(null));
+  }, [projectId]);
+  if (!data) return null;
+  const save = async () => {
+    try { await projectsApi.setStagingAccess(projectId, restrict, [...chosen]); toast("Staging access saved", "success"); }
+    catch (err) { if (err instanceof ApiError && err.status === 403) setForbidden(true); toast(err instanceof ApiError ? err.message : "Could not save.", "error"); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 24 }}>
+      <h3 style={{ marginTop: 0 }}>Staging access</h3>
+      <p className="muted">Choose who may deploy, rebuild, wake or drop a staging or development environment, and who may create new ones. Production is not covered by this. You (the Owner) are always allowed.</p>
+      <label className="check-row"><input type="checkbox" checked={restrict} onChange={(e) => setRestrict(e.target.checked)} /> Only the people I choose below may change stagings (when off, every member whose role can deploy may)</label>
+      {restrict && (
+        <div className="access-list">
+          {data.members.length === 0 && <p className="muted">There is nobody else on this project yet.</p>}
+          {data.members.map((m) => (
+            <label key={m.user_id} className="check-row"><input type="checkbox" checked={chosen.has(m.user_id)} onChange={(e) => { const n = new Set(chosen); if (e.target.checked) n.add(m.user_id); else n.delete(m.user_id); setChosen(n); }} /> {m.email} <span className="muted">({m.role})</span></label>
+          ))}
+        </div>
+      )}
+      <button className="btn btn-sm" type="button" onClick={save} disabled={forbidden}>Save staging access</button>
+      {forbidden && <p className="muted small">Only the Owner can change this.</p>}
+    </div>
+  );
+}
+
+function GithubCollaboratorsCard({ projectId }: { projectId: string }) {
+  const toast = useToast();
+  const [data, setData] = useState<{ connected: boolean; repo?: string; error: string; results: { username: string; permission: "push" | "pull"; state: "added" | "invited"; avatar: string }[] } | null>(null);
+  const [name, setName] = useState("");
+  const [perm, setPerm] = useState<"push" | "pull">("pull");
+  const [hits, setHits] = useState<{ login: string; avatar: string }[]>([]);
+  const load = useCallback(() => { projectsApi.collaborators(projectId).then(setData).catch(() => setData(null)); }, [projectId]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (name.trim().length < 2) { setHits([]); return; }
+    const t = setTimeout(() => { projectsApi.githubUsers(projectId, name.trim()).then((r) => setHits(r.results)).catch(() => setHits([])); }, 350);
+    return () => clearTimeout(t);
+  }, [name, projectId]);
+  if (!data || !data.connected) return null;
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    try { const r = await projectsApi.addCollaborator(projectId, name.trim().replace(/^@/, ""), perm); toast(r.state === "invited" ? "GitHub sent the invitation" : "Already has access", "success"); setName(""); setHits([]); load(); }
+    catch (err) { toast(err instanceof ApiError ? err.message : "Could not add.", "error"); }
+  };
+  const remove = async (u: string) => {
+    if (!window.confirm(`Take ${u} off the GitHub repository? Their platform access does not change.`)) return;
+    try { await projectsApi.removeCollaborator(projectId, u); load(); } catch (err) { toast(err instanceof ApiError ? err.message : "Could not remove.", "error"); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 24 }}>
+      <h3 style={{ marginTop: 0 }}>GitHub collaborators</h3>
+      <p className="muted">People who can open <code>{data.repo}</code> on GitHub. This list is separate from the team above: a person can be a team member only, a GitHub collaborator only, or both. Adding or removing someone here never changes their access to this console.</p>
+      {data.error && <div className="note warn"><span>{data.error}</span> <button className="btn btn-sm" type="button" onClick={load}>Try again</button></div>}
+      {data.results.length > 0 && (
+        <table><thead><tr><th>GitHub username</th><th>Access on GitHub</th><th></th></tr></thead><tbody>
+          {data.results.map((c) => (
+            <tr key={c.username}><td>{c.avatar && <img src={c.avatar} alt="" width={20} height={20} style={{ borderRadius: 10, verticalAlign: "middle", marginRight: 8 }} />}{c.username}{c.state === "invited" && <span className="muted"> (invited, not accepted yet)</span>}</td><td>{c.permission === "push" ? "Write (can push code)" : "Read (can only look)"}</td><td><button className="btn btn-sm btn-danger" type="button" onClick={() => remove(c.username)}>Remove</button></td></tr>
+          ))}
+        </tbody></table>
+      )}
+      <form onSubmit={add} className="inline-form" style={{ marginTop: 12 }}>
+        <input className="input" placeholder="Search or type a GitHub username" value={name} onChange={(e) => setName(e.target.value)} list="gh-hits" required />
+        <datalist id="gh-hits">{hits.map((h) => <option key={h.login} value={h.login} />)}</datalist>
+        <select className="input" value={perm} onChange={(e) => setPerm(e.target.value as "push" | "pull")}><option value="pull">Read (can only look)</option><option value="push">Write (can push code)</option></select>
+        <button className="btn btn-sm">Invite on GitHub</button>
+      </form>
+      <p className="muted small">GitHub emails them an invitation to accept. They do not get a platform account or any access to this project's console.</p>
+    </div>
+  );
+}
+
+function FeaturesTab({ projectId }: { projectId: string }) {
+  const [d, setD] = useState<{ stack: string; plan: string; role: string; results: { group: string; title: string; text: string; enabled: boolean; why: string }[] } | null>(null);
+  useEffect(() => { projectsApi.features(projectId).then(setD).catch(() => setD(null)); }, [projectId]);
+  if (!d) return <Skeleton height={120} />;
+  const groups = [...new Set(d.results.map((r) => r.group))];
+  return (
+    <div>
+      <Note title="What is enabled for this project">Based on your stack ({d.stack}), your plan ({d.plan || "none"}) and your role ({d.role || "none"}). Anything that is off tells you why.</Note>
+      {groups.map((g) => (
+        <div key={g} className="card card-pad" style={{ marginBottom: 16 }}>
+          <h3 style={{ marginTop: 0 }}>{g}</h3>
+          <ul className="feature-rows">
+            {d.results.filter((r) => r.group === g).map((r) => (
+              <li key={r.title} className={r.enabled ? "on" : "off"}>
+                <span className="mark">{r.enabled ? "✓" : "–"}</span>
+                <div><b>{r.title}</b><div className="muted">{r.text}</div>{!r.enabled && r.why && <div className="why">{r.why}</div>}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RevisionCard({ projectId }: { projectId: string }) {
+  const toast = useToast();
+  const [r, setR] = useState<{ pinned: boolean; image: string; commit: string; message: string; deployed: string | null } | null>(null);
+  useEffect(() => { projectsApi.revision(projectId).then(setR).catch(() => setR(null)); }, [projectId]);
+  if (!r) return null;
+  const set = async (pinned: boolean) => {
+    try { const x = await projectsApi.setRevision(projectId, pinned); setR({ ...r, pinned: x.pinned }); toast(pinned ? "Rebuilds will keep the image you have" : "Rebuilds follow the newest patched image", "success"); }
+    catch (err) { toast(err instanceof ApiError ? err.message : "Could not save.", "error"); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Revision</h3>
+      <p className="muted">Choose whether rebuilds follow the newest patched base image for this version, or stay on the exact image you have today.</p>
+      <div className="segmented" style={{ marginBottom: 12 }}>
+        <button type="button" className={`segmented-option ${!r.pinned ? "active" : ""}`} onClick={() => set(false)}>Latest (security patches on every rebuild)</button>
+        <button type="button" className={`segmented-option ${r.pinned ? "active" : ""}`} onClick={() => set(true)}>Pinned (this exact image until you unpin)</button>
+      </div>
+      {r.image && <p className="muted small">Running <code>{r.image}</code>{r.commit && <> · commit <code>{r.commit}</code></>}{r.message && <> · {r.message}</>}</p>}
     </div>
   );
 }
@@ -2384,7 +2537,7 @@ function TeamTab({ projectId }: { projectId: string }) {
   return (
     <div>
       <Note title="Who can do what">
-        An invited person only sees this project, and only what their role allows (see the role cards below). Add a GitHub username to also give them access to the repository: write access for owners, admins and developers, read access otherwise. Removing someone here takes them off the repository too. Build your own named roles, for example a contractor with no production access.
+        An invited person only sees this project, and only what their role allows (see the table below). Add a GitHub username to also give them access to the repository: write access for owners, admins and developers, read access otherwise. Removing someone here takes them off the repository too. Build your own named roles, for example a contractor with no production access.
       </Note>
       <form onSubmit={onInvite} className="card card-pad invite-card">
         <div>
@@ -2394,10 +2547,12 @@ function TeamTab({ projectId }: { projectId: string }) {
         <input className="input" type="email" placeholder="developer@company.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
         <input className="input" placeholder="GitHub username (optional)" aria-label="GitHub username" value={github} onChange={(e) => setGithub(e.target.value)} />
         <select className="input" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as ProjectInvitation["role"])}>
+          <option value="manager">Manager</option>
           <option value="admin">Admin</option>
           <option value="developer">Developer</option>
           <option value="tester">Tester</option>
-          <option value="billing_viewer">Billing viewer</option>
+          <option value="billing_viewer">Billing</option>
+          <option value="viewer">Viewer</option>
         </select>
         <button className="btn" type="submit" disabled={submitting}>
           <Users size={14} />
@@ -2427,12 +2582,9 @@ function TeamTab({ projectId }: { projectId: string }) {
         </form>
       </div>
 
-      <div className="role-help-grid">
-        <div><strong>Admin</strong><span>Deploy, shell, manage staging/development branches, domains, variables, backups, and invites.</span></div>
-        <div><strong>Developer</strong><span>Deploy and shell into staging/development, create development branches, and manage non-production variables.</span></div>
-        <div><strong>Tester</strong><span>View status, deployments, logs, metrics, backups, domains, and team membership.</span></div>
-        <div><strong>Billing viewer</strong><span>View project and billing information without operational write access.</span></div>
-      </div>
+      <StagingAccessCard projectId={projectId} />
+      <GithubCollaboratorsCard projectId={projectId} />
+      <RoleMatrix />
 
       <div className="team-grid">
         <div className="card">
@@ -3259,7 +3411,7 @@ export function ProjectDetailPage() {
               {([
                 ["Run", [["overview", Rocket, "Overview"], ["deployments", History, "Deployments"], ["logs", FileText, "Logs"], ["monitor", Activity, "Monitor"]]],
                 ["Data", [["backups", Archive, "Backups"], ["domains", Globe, "Domains"]]],
-                ["Control", [["shell", Terminal, "Shell"], ["settings", Settings, "Settings"], ["team", Users, "Team"]]],
+                ["Control", [["shell", Terminal, "Shell"], ["settings", Settings, "Settings"], ["team", Users, "Team"], ["features", ListChecks, "Features"]]],
               ] as const).map(([group, items]) => (
                 <div key={group} className="tab-menu-group">
                   <div className="tab-menu-label">{group}</div>
@@ -3347,6 +3499,7 @@ export function ProjectDetailPage() {
                 </>
               )}
               {tab === "team" && <TeamTab projectId={project.id} />}
+              {tab === "features" && <FeaturesTab projectId={project.id} />}
             </>
           ) : (
             <EmptyState icon={Clock} title="No environments" description="This project has no environments yet." />

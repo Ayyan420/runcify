@@ -840,3 +840,23 @@ button.tab.active { background: var(--ink); color: var(--paper); border-bottom-c
 .public-footer .public-brand-mark, .public-footer .brand-mark, .public-footer [class*="logo"] { box-shadow: none !important; filter: none !important; }
 .public-footer .public-brand .brand-logo-icon { background: #e4491b !important; border-radius: 6px; }
 .public-footer .public-brand .brand-logo-icon * { color: #fff !important; -webkit-text-fill-color: #fff !important; }
+
+/* Team: role table, access lists, features */
+.table-scroll { overflow-x: auto; }
+.role-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.role-table th, .role-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: center; }
+.role-table th:first-child, .role-table td:first-child { text-align: left; min-width: 260px; }
+.role-table td.yes { color: #1f8a4c; font-weight: 700; }
+.role-table td.no { color: var(--text-muted); }
+.role-summaries { margin: 16px 0 0; padding-left: 18px; }
+.role-summaries li { margin-bottom: 6px; }
+.access-list { display: grid; gap: 6px; margin: 12px 0; }
+.inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.inline-form .input { flex: 1 1 200px; }
+.feature-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.feature-rows li { display: flex; gap: 12px; align-items: flex-start; }
+.feature-rows .mark { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; flex: none; border: 1.5px solid var(--ink); }
+.feature-rows li.on .mark { background: #1f8a4c; color: #fff; border-color: #1f8a4c; }
+.feature-rows li.off { opacity: 0.85; }
+.feature-rows .why { color: var(--brand); font-size: 0.82rem; margin-top: 2px; }
+.role-table th { letter-spacing: 0; text-transform: none; font-size: 0.78rem; white-space: nowrap; padding-left: 6px; padding-right: 6px; }

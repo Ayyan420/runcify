@@ -98,6 +98,10 @@ A project has production, staging and development environments. Switch between t
 
 **Settings.** Project name, stack version, repository and token, deploy-on-push webhook, region move, clone, Odoo Enterprise source, and the danger zone (delete). Only the Owner can change the repository, region, Enterprise source and delete the project.
 
+![Features](images/tab-features.png)
+
+**Features.** A list of what is switched on for this project, based on its stack, plan and your role. Anything that is off tells you why (for example "Your role has no terminal" or "You are using all the staging environments your plan includes").
+
 ---
 
 ## Teams and roles
@@ -112,7 +116,7 @@ A project has production, staging and development environments. Switch between t
 | Billing | Sees the project and its billing, plus logs |
 | Viewer | Read only |
 
-The Owner can also limit who may change staging and development environments (Team, Staging access) and define custom named roles. The permission lists live in one file, `backend/projects/roles.py`, which the screens and the checks both read.
+The Team tab shows the full table of what each role can do. The Owner can also limit who may change staging and development environments (Staging access), define custom named roles, and see the repository's GitHub collaborators (a separate list: being on GitHub does not give console access and the other way round). The permission lists live in one file, `backend/projects/roles.py`, which the screens and the checks both read.
 
 ---
 

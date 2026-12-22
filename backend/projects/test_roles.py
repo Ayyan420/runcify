@@ -76,3 +76,54 @@ class RoleRuleTests(TestCase):
         emails = {u.email for u in recipients(self.p, n.kind)}
         self.assertIn("manager@example.com", emails)
         self.assertNotIn("viewer@example.com", emails)
+
+
+class StagingAccessAndFeaturesTests(RoleRuleTests):
+    def test_owner_limits_staging_and_the_limit_is_enforced(self):
+        dev = self.people["developer"]
+        self.assertTrue(_can_operate(dev, self.stg))
+        r = self.api(self.owner).post(f"/api/projects/{self.p.id}/staging-access/", {"restrict": True, "user_ids": []}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.stg.project.refresh_from_db()
+        self.assertFalse(_can_operate(dev, Environment.objects.get(pk=self.stg.pk)))
+        self.assertTrue(_can_operate(self.owner, Environment.objects.get(pk=self.stg.pk)))
+        self.api(self.owner).post(f"/api/projects/{self.p.id}/staging-access/", {"restrict": True, "user_ids": [str(dev.id)]}, format="json")
+        self.assertTrue(_can_operate(dev, Environment.objects.get(pk=self.stg.pk)))
+        # production is not covered
+        self.assertFalse(_can_operate(dev, Environment.objects.get(pk=self.prod.pk)))
+
+    def test_only_the_owner_sets_staging_access(self):
+        r = self.api(self.people["admin"]).post(f"/api/projects/{self.p.id}/staging-access/", {"restrict": True, "user_ids": []}, format="json")
+        self.assertEqual(r.status_code, 403)
+
+    def test_features_say_why_something_is_off(self):
+        r = self.api(self.people["viewer"]).get(f"/api/projects/{self.p.id}/features/")
+        self.assertEqual(r.status_code, 200, r.content)
+        rows = {x["title"]: x for x in r.json()["results"]}
+        self.assertFalse(rows["Terminal in the container"]["enabled"])
+        self.assertTrue(rows["Terminal in the container"]["why"])
+        self.assertTrue(rows["Live logs"]["enabled"])
+        self.assertTrue(self.api(self.owner).get(f"/api/projects/{self.p.id}/features/").json()["results"][0]["enabled"])
+
+    def test_revision_pin(self):
+        r = self.api(self.people["admin"]).post(f"/api/projects/{self.p.id}/revision/", {"pinned": True}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.p.refresh_from_db()
+        self.assertTrue(self.p.pin_base_image)
+        self.assertEqual(self.api(self.people["viewer"]).post(f"/api/projects/{self.p.id}/revision/", {"pinned": False}, format="json").status_code, 403)
+
+    def test_github_collaborators_need_a_connection_and_use_the_app(self):
+        from unittest.mock import patch
+        from projects.models import GitHubInstallation
+
+        r = self.api(self.owner).get(f"/api/projects/{self.p.id}/github-collaborators/")
+        self.assertFalse(r.json()["connected"])
+        GitHubInstallation.objects.create(project=self.p, installation_id="123", repo_full_name="me/shop", repo_source="imported")
+        with patch("github_integration.client.list_collaborators", return_value=[{"username": "bob", "permission": "push", "state": "added", "avatar": ""}]):
+            r = self.api(self.owner).get(f"/api/projects/{self.p.id}/github-collaborators/")
+        self.assertEqual(r.json()["results"][0]["username"], "bob")
+        with patch("github_integration.client.add_collaborator", return_value="invited") as add:
+            r = self.api(self.owner).post(f"/api/projects/{self.p.id}/github-collaborators/", {"username": "alice", "permission": "push"}, format="json")
+        self.assertEqual(r.json()["state"], "invited")
+        self.assertEqual(add.call_args.kwargs["permission"], "push")
+        self.assertEqual(self.api(self.people["viewer"]).post(f"/api/projects/{self.p.id}/github-collaborators/", {"username": "x1"}, format="json").status_code, 403)

@@ -10,6 +10,8 @@ Runs **Odoo (Community and Enterprise)**, **Node.js** (Next.js, NestJS, React, V
 - Everything a customer sees (name, logo, colours, home page text, prices) is editable without code.
 - MIT licensed. See [LICENSE](LICENSE).
 
+> Picture tour (screenshots of every screen): https://ayyan420.github.io/runcify/ · Full feature guide: [docs/features.md](docs/features.md)
+
 > Status: complete and tested on a development machine (about 500 automated tests, plus browser checks on desktop and phone). It has not yet been run on a production server by the maintainer, so do a trial install before you take customers. See [Known limits](#known-limits).
 
 ## What you get
@@ -20,7 +22,9 @@ For customers
 - Automatic daily backups, encrypted, with protected production restore (a code e-mailed to the owner).
 - Custom domains with automatic HTTPS, logs, CPU/memory/disk charts, uptime checks and alerts.
 - A terminal in the browser (and SSH) into the running app.
-- Teams with roles (owner, admin, developer, tester, billing viewer), custom named roles, and GitHub repository access for invited people.
+- Teams with seven roles (owner, manager, admin, developer, tester, billing, viewer), custom named roles, a role table on the Team tab, who may change staging, and GitHub repository access and collaborators.
+- Sign up and log in with e-mail and password, an e-mail code, Google or GitHub.
+- A Features tab that shows what is on for each project and why anything is off.
 - Billing by card (Stripe) or bank transfer, invoices and receipts as PDFs, a free trial per plan.
 - Support tickets with star ratings, an inbox, e-mail preferences, two-factor sign-in, Google and GitHub sign-in.
 - Odoo Enterprise: choose the edition per project; the Enterprise addons are added when the app is built.
@@ -34,6 +38,17 @@ For operators
 - Hide a project's backups until the customer asks for access.
 - Health checks for the platform itself: a job heartbeat page and `manage.py doctor`.
 - One command to rename it all: `manage.py rebrand`.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Dashboard](docs/images/dashboard.png) | ![Create a project](docs/images/create-project.png) |
+| ![Project overview](docs/images/project-overview.png) | ![Domains](docs/images/tab-domains.png) |
+| ![Team](docs/images/tab-team.png) | ![Staff console](docs/images/operator-overview.png) |
+| ![Admin home](docs/images/admin-home.png) | ![Find a setting](docs/images/admin-find-setting.png) |
+
+Every screen, with what it does and how to set it up: [docs/features.md](docs/features.md).
 
 ## Quick start (development, about 5 minutes)
 

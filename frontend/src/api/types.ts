@@ -139,7 +139,7 @@ export interface Project {
   created_at: string;
   subscription: Subscription | null;
   runtime_config: ProjectRuntimeConfig | null;
-  current_user_role: "owner" | "admin" | "developer" | "tester" | "billing_viewer" | null;
+  current_user_role: "owner" | "manager" | "admin" | "developer" | "tester" | "billing_viewer" | "viewer" | null;
   github_repo_full_name: string;
   github_repo_url: string;
 }
@@ -344,7 +344,7 @@ export interface DeploymentRegion {
 export interface ProjectMember {
   id: string;
   email: string;
-  role: "owner" | "admin" | "developer" | "tester" | "billing_viewer";
+  role: "owner" | "manager" | "admin" | "developer" | "tester" | "billing_viewer" | "viewer";
   created_at: string;
   github_username?: string;
   github_state?: "" | "invited" | "added" | "failed";
@@ -364,7 +364,7 @@ export interface CustomRole {
 export interface ProjectInvitation {
   id: string;
   email: string;
-  role: "admin" | "developer" | "tester" | "billing_viewer";
+  role: "manager" | "admin" | "developer" | "tester" | "billing_viewer" | "viewer";
   invited_by_email: string;
   expires_at: string;
   accepted_at: string | null;

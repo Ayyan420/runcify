@@ -286,6 +286,10 @@ def _prune_scheduled_backups(environment, plan, storage):
         )
     if plan.backup_retention_daily <= 0 and plan.backup_retention_weekly <= 0:
         return
+    platform = PlatformConfig.objects.first()
+    protect = platform.keep_newest_scheduled_backups if platform else 3
+    if protect > 0:
+        keep_ids.update(BackupRecord.objects.filter(environment=environment, kind="scheduled").order_by("-created_at")[:protect].values_list("id", flat=True))
 
     stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").exclude(id__in=keep_ids)
     for backup in stale:
@@ -296,6 +300,35 @@ def _prune_scheduled_backups(environment, plan, storage):
             continue
         backup.delete()
         record("backup.pruned", environment, backup_id=str(backup.id), kind="scheduled")
+
+
+def prune_backups_by_age():
+    """Manual and safety (pre-migration) backups were never removed, so storage grew without end. Remove them once their days (Admin, Platform settings) are up.
+    The newest scheduled backups of an environment are always kept. Returns how many were removed."""
+    platform = PlatformConfig.objects.first()
+    if platform is not None and not platform.delete_expired_backups:
+        return 0
+    manual_days = platform.manual_backup_retention_days if platform else 30
+    safety_days = platform.safety_backup_retention_days if platform else 7
+    now = timezone.now()
+    try:
+        storage = get_backup_storage(platform)
+    except BackupStorageError:
+        return 0
+    removed = 0
+    for kind, days in (("manual", manual_days), ("pre_migration", safety_days)):
+        if days <= 0:
+            continue
+        for backup in BackupRecord.objects.filter(kind=kind, created_at__lt=now - timedelta(days=days)).select_related("environment"):
+            try:
+                storage.delete(backup.storage_key)
+            except Exception as exc:  # noqa: BLE001 -- one failed delete must not stop the rest
+                record("backup.prune_failed", backup.environment, error=str(exc), backup_id=str(backup.id))
+                continue
+            record("backup.expired", backup.environment, backup_id=str(backup.id), kind=kind, days=days)
+            backup.delete()
+            removed += 1
+    return removed
 
 
 @shared_task
@@ -310,6 +343,12 @@ def run_scheduled_backups():
     retention count that's lowered still takes effect on existing backups.
     """
     now = timezone.now()
+    try:
+        prune_backups_by_age()
+    except Exception as exc:  # noqa: BLE001 -- pruning must never stop the backups themselves
+        import logging
+
+        logging.getLogger(__name__).warning("Backup pruning failed: %s", exc)
     for environment in Environment.objects.filter(kind="production", status="running").select_related(
         "project__subscription__plan"
     ):
