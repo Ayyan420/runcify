@@ -148,14 +148,6 @@ function OverviewTab({
           )}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <p className="muted" style={{ marginBottom: 16 }}>
-        {env.kind === "production"
-          ? "This is your live site. It is deployed when you push to its branch or press Redeploy, with a safety backup first. Only owners and admins can change it, and it never goes to sleep."
-          : env.kind === "development"
-            ? "A development environment starts empty: no production data is copied in. It is for trying a branch on its own, and it goes to sleep when nobody uses it. Wake it with one click."
-            : null}
-      </p>
-
       {env.kind === "staging" && (
             <button
               className="btn btn-secondary"
@@ -190,6 +182,14 @@ function OverviewTab({
           </button>
         </div>
       </div>
+
+      <p className="muted" style={{ margin: "0 0 16px", maxWidth: "70ch" }}>
+        {env.kind === "production"
+          ? "This is your live site. It is deployed when you push to its branch or press Redeploy, with a safety backup first. Only owners and admins can change it, and it never goes to sleep."
+          : env.kind === "development"
+            ? "A development environment starts empty: no production data is copied in. It is for trying a branch on its own, and it goes to sleep when nobody uses it. Wake it with one click."
+            : null}
+      </p>
 
       {env.kind === "staging" && (
         <p className="muted" style={{ marginBottom: 16 }}>

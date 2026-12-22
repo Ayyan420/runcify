@@ -681,3 +681,7 @@ button.meta-tile { cursor: pointer; }
 
 .bill-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .bill-when { min-width: 150px; }
+
+/* Overview header: keep the address and its icon together, and the left side flexible */
+.project-main .card a[target="_blank"][rel~="noreferrer"] { align-items: flex-start !important; overflow-wrap: anywhere; max-width: 100%; }
+.project-main .card a[target="_blank"][rel~="noreferrer"] svg { flex: none; margin-top: 4px; }
