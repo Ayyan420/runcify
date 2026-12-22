@@ -158,4 +158,4 @@ Small pull requests with a test are the best kind. Read [CONTRIBUTING.md](CONTRI
 
 ## Licence
 
-MIT. Copyright (c) 2026 Ayyan Siddiqui. You may use, copy, change, sell and host it, commercially or not, as long as the licence text stays. The licences of everything it is built on are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+MIT. Copyright (c) 2026 Ayyan Saddiqui. You may use, copy, change, sell and host it, commercially or not, as long as the licence text stays. The licences of everything it is built on are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
