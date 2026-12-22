@@ -9,7 +9,7 @@ from environments.models import Secret
 class DomainSerializer(serializers.ModelSerializer):
     class Meta:
         model = Domain
-        fields = ["id", "hostname", "kind", "ssl_status", "ssl_source", "custom_ssl_uploaded_at", "created_at"]
+        fields = ["id", "hostname", "kind", "ssl_status", "ssl_source", "custom_ssl_uploaded_at", "dns_ok", "dns_checked_at", "dns_message", "created_at"]
         read_only_fields = fields
 
 
@@ -80,7 +80,7 @@ class EnvironmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Environment
-        fields = ["id", "kind", "branch", "status", "maintenance_mode", "domains", "region", "latest_commit", "created_at"]
+        fields = ["id", "kind", "branch", "status", "keep_awake", "maintenance_mode", "domains", "region", "latest_commit", "created_at"]
         read_only_fields = fields
 
     def get_latest_commit(self, obj):

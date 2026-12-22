@@ -214,3 +214,30 @@ class OperatorMoreTests(TestCase):
         self.api.force_authenticate(self.cust)
         for path in ("notify", "backup-requests", "invoices", "invoices/export", "infrastructure", "tickets"):
             self.assertEqual(self.api.get(f"/api/operator/{path}/").status_code, 403, path)
+
+
+class OperatorOddsTests(TestCase):
+    def setUp(self):
+        U = get_user_model()
+        self.staff = U.objects.create_user("staff@example.com", "password12345", is_staff=True)
+        self.cust = U.objects.create_user("cust@example.com", "password12345")
+        self.ws = Workspace.objects.create(name="Acme", owner=self.cust)
+        self.node = Project.objects.create(workspace=self.ws, name="web", stack="node", stack_version="20")
+        self.odoo = Project.objects.create(workspace=self.ws, name="erp", stack="odoo", stack_version="17")
+        self.api = APIClient()
+        self.api.force_authenticate(self.staff)
+
+    def test_test_email_reports_honestly(self):
+        r = self.api.post("/api/operator/test-email/")
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json()["sent"])  # no provider in tests: printed to the log
+        self.assertIn("Email configuration", r.json()["message"])
+
+    def test_version_override_not_for_odoo(self):
+        from branding.models import StackConfig
+        StackConfig.objects.update_or_create(stack="node", defaults={"label": "Node", "versions": ["22", "20"]})
+        self.assertEqual(self.api.post(f"/api/operator/projects/{self.odoo.id}/version/", {"stack_version": "19"}, format="json").status_code, 409)
+        self.assertEqual(self.api.post(f"/api/operator/projects/{self.node.id}/version/", {"stack_version": "99"}, format="json").status_code, 400)
+        self.assertEqual(self.api.post(f"/api/operator/projects/{self.node.id}/version/", {"stack_version": "22"}, format="json").status_code, 200)
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.stack_version, "22")

@@ -66,6 +66,8 @@ urlpatterns = [
     path("api/operator/invoices/", operator_more.InvoicesView.as_view()),
     path("api/operator/invoices/export/", operator_more.InvoicesCsvView.as_view()),
     path("api/operator/infrastructure/", operator_more.InfrastructureView.as_view()),
+    path("api/operator/test-email/", operator_more.TestEmailView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/version/", operator_more.ProjectVersionOverrideView.as_view()),
     path("api/operator/tickets/", operator_more.TicketsView.as_view()),
     path("api/operator/tickets/<uuid:ticket_id>/", operator_more.TicketDetailView.as_view()),
     path("api/operator/tickets/<uuid:ticket_id>/reply/", operator_more.TicketReplyView.as_view()),

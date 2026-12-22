@@ -78,6 +78,13 @@ function ProjectPanel({ id, onClose }: { id: string; onClose: () => void }) {
       <div className="tabs" role="tablist" style={{ marginTop: 14 }}>
         {["Environments", "Billing", "Team & region", "Backups", "Activity"].map((t) => <button key={t} role="tab" aria-selected={tab === t} className={`tab${tab === t ? " active" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
       </div>
+      {tab === "Environments" && d.stack !== "odoo" && (
+        <div className="drawer-actions" style={{ marginTop: 14 }}>
+          <span className="faint">Version {d.version || "—"}:</span>
+          <input className="input mono" style={{ maxWidth: 120 }} placeholder="new version" aria-label="New version" id="op-version" />
+          <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => { const v = (document.getElementById("op-version") as HTMLInputElement).value.trim(); if (v) run("ver", () => operator.setProjectVersion(id, v), "Version saved. It applies from the next deploy."); }}>Change version</button>
+        </div>
+      )}
       {tab === "Environments" && d.environments.map((e: any) => (
         <div key={e.id} className="card card-pad env-op">
           <div className="env-detail-title"><span className={`env-kind kind-${e.kind}`}>{e.kind}</span><strong>{e.branch}</strong><StatusPill status={e.status} /></div>
@@ -399,6 +406,7 @@ function Support() {
 }
 
 function Overview() {
+  const toast = useToast();
   const [d, setD] = useState<Awaited<ReturnType<typeof operator.overview>> | null>(null);
   const [showOk, setShowOk] = useState(false);
   const brand = useBranding();
@@ -436,6 +444,7 @@ function Overview() {
             </li>
           ))}
         </ul>
+        <button type="button" className="btn btn-secondary btn-sm" style={{ marginRight: 8 }} onClick={async () => { try { const r = await operator.testEmail(); toast(r.message, r.sent ? "success" : "info"); } catch (e) { toast(e instanceof Error ? e.message : "Sending failed", "error"); } }}>Send a test email to me</button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowOk((v) => !v)}>{showOk ? "Hide" : "Show"} {ok.length} passing checks</button>
         {showOk && <ul className="health-ok">{ok.map((c) => <li key={c.title}><CheckCircle2 size={14} /> {c.title}</li>)}</ul>}
       </div>
@@ -531,7 +540,7 @@ function Servers() {
       <Note title="The machines that run your customers' apps">Add servers, take snapshots and create cloud servers in the admin panel. This list shows what is promised to customers against what is installed.</Note>
       <Table head={["Server", "Where", "Status", "RAM promised", "Free disk", "Apps", "Cost"]} rows={(rows ?? []).map((s) => [
         <><strong>{s.name}</strong><div className="faint">{s.ip}{s.dedicated ? " · dedicated" : ""}</div></>, `${s.provider} · ${s.region}`,
-        <span className={`pill pill-${s.status === "active" ? "success" : "neutral"}`}>{s.status}</span>,
+        <><span className={`pill pill-${s.status === "active" ? "success" : "neutral"}`}>{s.status}</span>{s.draining && <span className="pill pill-warning" style={{ marginLeft: 6 }} title="No new environments are placed here">draining</span>}</>,
         <div className="meter" title={`${s.ram_used_pct}% of ${(s.ram_mb / 1024).toFixed(1)} GB`}><div style={{ width: `${s.ram_used_pct}%` }} className={s.ram_used_pct > 85 ? "hot" : ""} /><span>{s.ram_used_pct}%</span></div>,
         `${s.free_disk_gb} of ${s.disk_gb} GB`, s.environments, s.monthly_cost_cents ? money(s.monthly_cost_cents) : "—",
       ])} />

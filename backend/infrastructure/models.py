@@ -65,6 +65,7 @@ class Server(TimestampedModel):
         default=0, help_text="What this server costs you -- for margin visibility, not customer-facing."
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="active")
+    is_draining = models.BooleanField(default=False, help_text="Stop placing NEW environments here. Running ones are untouched. For maintenance or retirement.")
 
     # docs/install/04-deployment-engine-setup.md: the id Coolify (or
     # whichever engine) uses to identify this server when scheduling a

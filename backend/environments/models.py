@@ -54,6 +54,7 @@ class Environment(TimestampedModel):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="provisioning")
     container_ref = models.CharField(max_length=255, blank=True)
     # environments/maintenance.py: idle detection for staging/development sleep.
+    keep_awake = models.BooleanField(default=False, help_text="Never put this staging or development to sleep when it is idle.")
     last_active_at = models.DateTimeField(null=True, blank=True)
     last_net_bytes = models.BigIntegerField(default=0)
     db_ref = models.CharField(max_length=255, blank=True)
@@ -178,6 +179,9 @@ class Domain(TimestampedModel):
     environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="domains")
     hostname = models.CharField(max_length=255, unique=True)
     kind = models.CharField(max_length=20, choices=KIND_CHOICES, default="default_subdomain")
+    dns_ok = models.BooleanField(default=False, help_text="Last DNS check found the name pointing at this platform.")
+    dns_checked_at = models.DateTimeField(null=True, blank=True)
+    dns_message = models.CharField(max_length=300, blank=True)
     ssl_status = models.CharField(max_length=20, choices=SSL_STATUS_CHOICES, default="pending")
     ssl_source = models.CharField(max_length=10, choices=SSL_SOURCE_CHOICES, default="auto")
     # docs/dev/15-custom-domains.md: only ever set for kind="custom" +

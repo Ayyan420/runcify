@@ -21,7 +21,7 @@ class TicketSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Ticket
-        fields = ["id", "subject", "status", "priority", "project", "project_name", "rating", "rating_comment", "message_count", "created_at", "updated_at"]
+        fields = ["id", "subject", "status", "priority", "category", "project", "project_name", "rating", "rating_comment", "message_count", "created_at", "updated_at"]
         read_only_fields = ["id", "status", "rating", "rating_comment", "project_name", "message_count", "created_at", "updated_at"]
 
 

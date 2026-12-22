@@ -286,3 +286,38 @@ class TicketReplyView(_Base):
             pass
         record("operator.ticket_replied", t, actor=request.user)
         return Response({"status": t.status})
+
+
+class TestEmailView(_Base):
+    """POST: send a test message to the signed-in staff member and show the real error if sending fails."""
+
+    def post(self, request):
+        from branding.email_delivery import send_platform_email
+
+        try:
+            sent = send_platform_email(request.user.email, "Test message from your platform", "If you can read this, outgoing e-mail works.")
+        except Exception as exc:  # noqa: BLE001
+            return _err("send_failed", f"Sending failed: {str(exc)[:300]}", 502)
+        if not sent:
+            return Response({"sent": False, "message": "No e-mail provider is set up, so the message was only printed in the server log. Set it up under Email configuration."})
+        return Response({"sent": True, "message": f"A test message is on its way to {request.user.email}."})
+
+
+class ProjectVersionOverrideView(_Base):
+    """POST {stack_version}: move a project to another version of its own stack (not Odoo: a database cannot just change major version)."""
+
+    def post(self, request, project_id):
+        from branding.models import StackConfig
+        from projects.models import Project
+
+        project = get_object_or_404(Project.objects.alive(), pk=project_id)
+        if project.stack == "odoo":
+            return _err("odoo", "An Odoo database cannot simply change major version. Use a migration request.", 409)
+        version = str(request.data.get("stack_version", "")).strip()
+        cfg = StackConfig.objects.filter(stack=project.stack).first()
+        if not version or (cfg and cfg.versions and version not in cfg.versions):
+            return _err("bad_version", "Choose one of the versions offered for this stack.")
+        old, project.stack_version = project.stack_version, version
+        project.save(update_fields=["stack_version"])
+        record("operator.version_changed", project, actor=request.user, old=old, new=version)
+        return Response({"version": version, "previous": old, "message": "Saved. It applies from the next deploy."})

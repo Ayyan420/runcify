@@ -1,7 +1,14 @@
 from django.urls import path
 
 from environments.monitoring_views import AlertRuleDeleteView, AlertRuleListView, UptimeView
-from environments.lifecycle_views import EnvironmentBuildLogView, EnvironmentSleepView, EnvironmentWakeView
+from environments.lifecycle_views import (
+    EnvironmentBranchView,
+    EnvironmentBuildLogView,
+    EnvironmentDomainVerifyView,
+    EnvironmentKeepAwakeView,
+    EnvironmentSleepView,
+    EnvironmentWakeView,
+)
 from environments.views import (
     EnvironmentBackupListCreateView,
     BackupAccessView,
@@ -46,6 +53,9 @@ urlpatterns = [
     path("<uuid:environment_id>/build-log/", EnvironmentBuildLogView.as_view(), name="environment-build-log"),
     path("<uuid:environment_id>/sleep/", EnvironmentSleepView.as_view(), name="environment-sleep"),
     path("<uuid:environment_id>/wake/", EnvironmentWakeView.as_view(), name="environment-wake"),
+    path("<uuid:environment_id>/keep-awake/", EnvironmentKeepAwakeView.as_view(), name="environment-keep-awake"),
+    path("<uuid:environment_id>/branch/", EnvironmentBranchView.as_view(), name="environment-branch"),
+    path("<uuid:environment_id>/domains/<uuid:domain_id>/verify/", EnvironmentDomainVerifyView.as_view(), name="domain-verify"),
     path("<uuid:environment_id>/deploy/", EnvironmentDeployView.as_view(), name="environment-deploy"),
     path("<uuid:environment_id>/connect/", EnvironmentConnectView.as_view(), name="environment-connect"),
     path(

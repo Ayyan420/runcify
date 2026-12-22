@@ -170,6 +170,9 @@ export interface Domain {
   ssl_status: "pending" | "active" | "error";
   ssl_source: "auto" | "custom";
   custom_ssl_uploaded_at: string | null;
+  dns_ok?: boolean;
+  dns_checked_at?: string | null;
+  dns_message?: string;
   created_at: string;
 }
 
@@ -180,6 +183,7 @@ export interface Environment {
   kind: "production" | "staging" | "development";
   branch: string;
   status: EnvironmentStatus;
+  keep_awake?: boolean;
   // docs/dev/15-custom-domains.md: index 0 is always the default
   // subdomain (created at project-creation time); any others are
   // customer-added custom domains.

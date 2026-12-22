@@ -102,7 +102,7 @@ def servers() -> list[dict]:
     out = []
     for s in Server.objects.all().order_by("name"):
         total_ram = s.total_ram_mb or 1
-        out.append({"id": str(s.id), "name": s.name, "provider": s.provider, "region": s.region, "status": s.status, "ip": s.hostname_or_ip, "dedicated": s.is_dedicated,
+        out.append({"id": str(s.id), "name": s.name, "provider": s.provider, "region": s.region, "status": s.status, "ip": s.hostname_or_ip, "dedicated": s.is_dedicated, "draining": s.is_draining,
                     "cpu": float(s.total_cpu), "ram_mb": s.total_ram_mb, "ram_used_pct": round(min(s.allocated_ram_mb() / total_ram, 1) * 100), "disk_gb": s.total_disk_gb,
                     "free_disk_gb": round(s.free_disk_gb(), 1), "environments": Environment.objects.filter(server=s).exclude(status__in=["stopped", "deleting"]).count(), "monthly_cost_cents": s.monthly_cost_cents})
     return out

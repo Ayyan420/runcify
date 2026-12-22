@@ -46,3 +46,28 @@ class ProjectInvitationAdmin(admin.ModelAdmin):
     list_display = ["project", "email", "role", "invited_by", "expires_at", "accepted_at"]
     list_filter = ["role", "accepted_at"]
     search_fields = ["project__name", "email", "invited_by__email"]
+
+
+class DeletedProject(Project):
+    class Meta:
+        proxy = True
+        verbose_name = "Deleted project"
+        verbose_name_plural = "Deleted projects"
+
+
+@admin.register(DeletedProject)
+class DeletedProjectAdmin(admin.ModelAdmin):
+    """Projects customers deleted. They are kept (soft deleted) so you can answer "where did my project go?". Read only."""
+
+    list_display = ["name", "workspace", "stack", "stack_version", "deleted_at", "created_at"]
+    search_fields = ["name", "workspace__name", "workspace__owner__email"]
+    date_hierarchy = "deleted_at"
+
+    def get_queryset(self, request):
+        return Project.objects.filter(deleted_at__isnull=False)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

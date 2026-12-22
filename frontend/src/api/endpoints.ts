@@ -161,7 +161,7 @@ export const bankTransfer = {
 export const support = {
   list: () => apiFetch<Paginated<SupportTicket>>("/support/tickets/"),
   get: (id: string) => apiFetch<SupportTicket>(`/support/tickets/${id}/`),
-  open: (payload: { subject: string; message: string; priority: string; project?: string | null }, files: File[] = []) => {
+  open: (payload: { subject: string; message: string; priority: string; category?: string; project?: string | null }, files: File[] = []) => {
     const form = new FormData();
     Object.entries(payload).forEach(([k, v]) => v != null && form.set(k, String(v)));
     files.forEach((f) => form.append("files", f));
@@ -323,6 +323,9 @@ export const infrastructure = {
 };
 
 export const environments = {
+  verifyDomain: (environmentId: string, domainId: string) => apiFetch<Domain>(`/environments/${environmentId}/domains/${domainId}/verify/`, { method: "POST" }),
+  keepAwake: (environmentId: string, value: boolean) => apiFetch<{ keep_awake: boolean }>(`/environments/${environmentId}/keep-awake/`, { method: "POST", body: JSON.stringify({ value }) }),
+  changeBranch: (environmentId: string, branch: string) => apiFetch<{ branch: string; message: string }>(`/environments/${environmentId}/branch/`, { method: "POST", body: JSON.stringify({ branch }) }),
   backupAccess: (projectId: string) =>
     apiFetch<{ level: "all" | "some" | "none"; requests: { id: string; message: string; status: string; status_label: string; reply: string; created_at: string }[] }>(
       `/environments/backup-access/${projectId}/`
@@ -591,6 +594,8 @@ export const operator = {
   setUserActive: (id: string, active: boolean) => apiFetch<{ is_active: boolean }>(`/operator/users/${id}/active/`, { method: "POST", body: JSON.stringify({ active }) }),
   payments: (status = "pending") => apiFetch<{ results: any[] }>(`/operator/payments/?status=${status}`),
   paymentAction: (id: string, action: "approve" | "reject", note = "") => apiFetch<{ status: string }>(`/operator/payments/${id}/${action}/`, { method: "POST", body: JSON.stringify({ note }) }),
+  testEmail: () => apiFetch<{ sent: boolean; message: string }>("/operator/test-email/", { method: "POST" }),
+  setProjectVersion: (id: string, stack_version: string) => apiFetch<{ message: string }>(`/operator/projects/${id}/version/`, { method: "POST", body: JSON.stringify({ stack_version }) }),
   notify: (p: { audience: string; emails?: string; title: string; message: string; level: string; link: string; send_email: boolean }) =>
     apiFetch<{ people: number; bells: number; emailed: number; email_failed: number }>("/operator/notify/", { method: "POST", body: JSON.stringify(p) }),
   broadcasts: () => apiFetch<{ results: any[] }>("/operator/notify/"),

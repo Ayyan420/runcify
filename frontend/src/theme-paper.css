@@ -751,3 +751,7 @@ button.tab.active { background: var(--ink); color: var(--paper); border-bottom-c
 .thread { display: grid; gap: 10px; margin-bottom: 14px; }
 .bubble { padding: 10px 12px; border: 1.5px solid var(--ink); border-radius: 4px; background: var(--surface); max-width: 92%; }
 .bubble.staff { background: var(--brand-light); margin-left: auto; }
+
+.env-controls { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; margin: 0 0 16px; padding: 10px 12px; background: var(--surface-sunken); border: 1.5px dashed var(--border-strong); border-radius: 4px; }
+.branch-form { display: flex; gap: 8px; flex: 1; min-width: 260px; }
+.branch-form .input { flex: 1; }

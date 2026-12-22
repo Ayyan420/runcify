@@ -37,7 +37,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
-import { billing, environments as environmentsApi, projects as projectsApi } from "../api/endpoints";
+import { billing, environments as environmentsApi, projects as projectsApi, support as supportApi } from "../api/endpoints";
 import type { CustomRole, EnterpriseInfo } from "../api/types";
 import type {
   Backup,
@@ -116,6 +116,8 @@ function OverviewTab({
   const [confirmRefresh, setConfirmRefresh] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [latest, setLatest] = useState<Deployment | null | undefined>(undefined);
+  const [awake, setAwake] = useState(!!env.keep_awake);
+  useEffect(() => { setAwake(!!env.keep_awake); }, [env.id, env.keep_awake]);
   useEffect(() => {
     setLatest(undefined);
     environmentsApi.deployments(env.id).then((r) => setLatest(r.results[0] ?? null)).catch(() => setLatest(null));
@@ -183,6 +185,16 @@ function OverviewTab({
           </button>
         </div>
       </div>
+
+      {env.kind !== "production" && (
+        <div className="env-controls">
+          <label className="check-row"><input type="checkbox" checked={awake} onChange={async (e) => { const v = e.target.checked; setAwake(v); try { await environmentsApi.keepAwake(env.id, v); toast(v ? "It will not be put to sleep." : "It may sleep when idle again.", "success"); onChanged(); } catch (err) { setAwake(!v); toast(err instanceof Error ? err.message : "Could not change it", "error"); } }} /> Never put this to sleep</label>
+          <form className="branch-form" onSubmit={async (e) => { e.preventDefault(); const v = String(new FormData(e.currentTarget).get("branch") || "").trim(); if (!v) return; try { const r = await environmentsApi.changeBranch(env.id, v); toast(r.message, "success"); onChanged(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change the branch", "error"); } }}>
+            <input className="input mono" name="branch" placeholder={`Use another branch (now ${env.branch})`} aria-label="Another branch" />
+            <button className="btn btn-secondary btn-sm">Switch branch</button>
+          </form>
+        </div>
+      )}
 
       <p className="muted" style={{ margin: "0 0 16px", maxWidth: "70ch" }}>
         {env.kind === "production"
@@ -1675,9 +1687,21 @@ function DomainsTab({ environmentId, onChanged }: { environmentId: string; onCha
                   <td>
                     <StatusPill status={d.ssl_status === "active" ? "succeeded" : "queued"} label={d.ssl_status} />
                     {d.ssl_source === "custom" && <span className="faint" style={{ marginLeft: 6 }}>uploaded</span>}
+                    {d.kind === "custom" && (
+                      <div className="faint" style={{ marginTop: 4 }}>
+                        {d.dns_checked_at ? (
+                          <><span className={`pill pill-${d.dns_ok ? "success" : "warning"}`}>{d.dns_ok ? "DNS verified" : "Waiting for DNS"}</span> <span title={d.dns_message}>{(d.dns_message || "").slice(0, 80)}</span></>
+                        ) : "DNS not checked yet"}
+                      </div>
+                    )}
                   </td>
                   <td>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      {d.kind === "custom" && (
+                        <AsyncButton className="btn btn-secondary btn-sm" pendingLabel="Checking…" onClick={async () => { try { const r = await environmentsApi.verifyDomain(environmentId, d.id); toast(r.dns_ok ? "DNS is right. The certificate is requested automatically." : (r.dns_message || "DNS does not point here yet."), r.dns_ok ? "success" : "error"); load(); } catch (e) { toast(e instanceof Error ? e.message : "Could not check", "error"); } }}>
+                          Verify DNS
+                        </AsyncButton>
+                      )}
                       {d.kind === "custom" && d.ssl_source === "auto" && (
                         <button className="btn-ghost btn-sm" onClick={() => openSslUpload(d)}>
                           Upload your own SSL
@@ -2233,10 +2257,39 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
   );
 }
 
+function MigrationCard({ project }: { project: Project }) {
+  const toast = useToast();
+  const [target, setTarget] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [options, setOptions] = useState<string[]>([]);
+  useEffect(() => { projectsApi.versionInfo(project.id).then((v) => setOptions(v.options.filter((o) => o !== project.stack_version))).catch(() => {}); }, [project.id, project.stack_version]);
+  return (
+    <form className="card card-pad" style={{ marginBottom: 18 }} onSubmit={async (e) => {
+      e.preventDefault();
+      setBusy(true);
+      try {
+        await supportApi.open({ subject: `Migrate ${project.name} from Odoo ${project.stack_version} to Odoo ${target}`, message: `Please migrate the database of ${project.name} (Odoo ${project.edition === "enterprise" ? "Enterprise" : "Community"} ${project.stack_version}) to Odoo ${target}.\n\n${notes}`, priority: "normal", category: "migration", project: project.id });
+        toast("Migration request sent. We will reply in your support tickets.", "success"); setNotes("");
+      } catch (err) { toast(err instanceof Error ? err.message : "Could not send the request", "error"); } finally { setBusy(false); }
+    }}>
+      <h3 style={{ marginTop: 0 }}>Move to another Odoo version</h3>
+      <p className="muted">An Odoo database cannot simply change major version: it has to be migrated, and your custom modules checked. Send a migration request and we will plan it with you. Take a backup first, and try it on staging.</p>
+      <div className="runtime-grid">
+        <div className="form-field"><label>Move to Odoo</label>
+          <select className="input" required value={target} onChange={(e) => setTarget(e.target.value)}><option value="">Choose…</option>{options.map((o) => <option key={o} value={o}>{o}</option>)}</select></div>
+        <div className="form-field" style={{ gridColumn: "span 2" }}><label>Anything we should know <span className="faint">(optional)</span></label><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Custom modules, a deadline, a quiet time to do it" /></div>
+      </div>
+      <button className="btn btn-sm" disabled={busy || !target}>{busy ? "Sending…" : "Send the migration request"}</button>
+    </form>
+  );
+}
+
 function ProjectSettingsTab({ project, env }: { project: Project; env: Environment }) {
   return (
     <div>
       <ProjectAdvancedCard project={project} env={env} />
+      {project.stack === "odoo" && <MigrationCard project={project} />}
       {project.edition === "enterprise" && <EnterpriseCard project={project} />}
       <ProjectRuntimeSettings project={project} />
       <EnvironmentSettingsTab env={env} />

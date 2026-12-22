@@ -16,6 +16,8 @@ class Ticket(TimestampedModel):
     project = models.ForeignKey("projects.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="support_tickets")
     subject = models.CharField(max_length=200)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="open")
+    CATEGORY_CHOICES = [("general", "General"), ("technical", "Technical"), ("billing", "Billing"), ("migration", "Version migration")]
+    category = models.CharField(max_length=12, choices=CATEGORY_CHOICES, default="general")
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default="normal")
     rating = models.PositiveSmallIntegerField(null=True, blank=True, help_text="1-5, left by the customer after closing.")
     rating_comment = models.CharField(max_length=500, blank=True, help_text="What the customer said about the help they got.")

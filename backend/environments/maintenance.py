@@ -39,7 +39,7 @@ def sleep_idle_environments() -> int:
     for env in Environment.objects.filter(kind__in=["staging", "development"], status="running").select_related("project__subscription__plan"):
         plan = getattr(getattr(env.project, "subscription", None), "plan", None)
         hours = platform_hours if plan is None or plan.staging_sleep_hours is None else plan.staging_sleep_hours  # a plan can override the platform value
-        if not hours:
+        if not hours or env.keep_awake:
             continue
         try:
             total = engine.net_bytes(env)

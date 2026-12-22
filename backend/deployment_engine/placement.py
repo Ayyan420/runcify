@@ -44,7 +44,7 @@ def select_server_for_environment(workspace, plan, kind: str, region: str | None
             )
         return server
 
-    candidates = Server.objects.filter(is_dedicated=False, status="active")
+    candidates = Server.objects.filter(is_dedicated=False, status="active", is_draining=False)
     if region:
         candidates = candidates.filter(region=region)
     reserve_percent = min_free_disk_percent()

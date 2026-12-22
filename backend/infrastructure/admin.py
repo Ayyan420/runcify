@@ -9,7 +9,7 @@ from infrastructure.views import ServerMonitorView
 @admin.register(Server)
 class ServerAdmin(admin.ModelAdmin):
     list_display = [
-        "name", "provider", "region", "status", "is_dedicated",
+        "name", "provider", "region", "status", "is_draining", "is_dedicated",
         "total_cpu", "total_ram_mb", "free_ram_display", "command_runner", "monthly_cost_cents",
         "monitor_link",
     ]
@@ -22,7 +22,7 @@ class ServerAdmin(admin.ModelAdmin):
     # widget instead, which sidesteps that broken look entirely and scales
     # better once there are many workspaces.
     autocomplete_fields = ["dedicated_to_workspace"]
-    actions = ["take_snapshot"]
+    actions = ["take_snapshot", "drain", "resume"]
     fieldsets = [
         (None, {"fields": ["name", "provider", "region", "hostname_or_ip", "status"]}),
         ("Capacity", {"fields": ["total_cpu", "total_ram_mb", "total_disk_gb", "monthly_cost_cents"]}),
@@ -47,6 +47,16 @@ class ServerAdmin(admin.ModelAdmin):
             formfield.widget.can_delete_related = False
             formfield.widget.can_view_related = False
         return formfield
+
+    @admin.action(description="Drain: stop placing NEW environments here (running ones are untouched)")
+    def drain(self, request, queryset):
+        n = queryset.update(is_draining=True)
+        self.message_user(request, f"{n} server(s) drained. New environments go elsewhere.")
+
+    @admin.action(description="Resume: allow new environments here again")
+    def resume(self, request, queryset):
+        n = queryset.update(is_draining=False)
+        self.message_user(request, f"{n} server(s) accept new environments again.")
 
     @admin.action(description="Take a whole-server snapshot (cloud-provisioned servers)")
     def take_snapshot(self, request, queryset):
