@@ -756,3 +756,11 @@ button.tab.active { background: var(--ink); color: var(--paper); border-bottom-c
 .env-controls { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; margin: 0 0 16px; padding: 10px 12px; background: var(--surface-sunken); border: 1.5px dashed var(--border-strong); border-radius: 4px; }
 .branch-form { display: flex; gap: 8px; flex: 1; min-width: 260px; }
 .branch-form .input { flex: 1; }
+
+/* No blur anywhere: the dimmed backdrop is plain, and cards never blur what is behind them */
+.pop-scrim, .palette-backdrop, .card, .public-nav-outer, .btn, .modal-backdrop, .confirm-backdrop, [class*="backdrop"] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.pop-scrim { background: rgba(23, 20, 15, 0.38); }
+
+/* The page's entrance animation must not leave a stacking layer behind, or popovers end up under the backdrop */
+.page { animation: rise 0.35s ease backwards; }
+.dev-pop, .drawer { z-index: 95; }
