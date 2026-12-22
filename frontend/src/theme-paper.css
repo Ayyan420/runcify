@@ -654,7 +654,8 @@ button.meta-tile { cursor: pointer; }
 .guide-body th, .guide-body td { text-align: left; padding: 7px 10px; border: 1px solid var(--border); font-size: 0.86rem; }
 .note { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 16px; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 4px; background: var(--brand-light); font-size: 0.9rem; line-height: 1.55; }
 .note > svg { flex: 0 0 auto; margin-top: 2px; color: var(--brand-dark); }
-.note strong { display: block; margin-bottom: 2px; }
+.note > div > strong:first-child { display: block; margin-bottom: 2px; }
+.note div strong { display: inline; }
 .note-warn { background: var(--warning-bg); }
 .note-warn > svg { color: var(--warning); }
 
