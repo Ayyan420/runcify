@@ -36,7 +36,7 @@ class BrandingView(APIView):
                     "github_login_enabled": bool(settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET),
                     "logo_url": "",
                     "favicon_url": "",
-                    "primary_color": "#4F46E5",
+                    "primary_color": "#e4491b",
                     "support_email": "support@runcify.com",
                     "default_environment_domain": "apps.runcify.com",
                     "google_oauth_enabled": False,

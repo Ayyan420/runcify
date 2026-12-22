@@ -10,7 +10,7 @@ const FALLBACK_BRAND: Brand = {
   product_name: "Runcify",
   logo_url: "",
   favicon_url: "",
-  primary_color: "#4F46E5",
+  primary_color: "#e4491b",
   support_email: "support@runcify.com",
   default_environment_domain: "apps.runcify.com",
   google_oauth_enabled: false,
@@ -131,7 +131,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // The old built-in indigo counts as "not chosen": the theme's own accent shows unless the operator picked another colour.
-    if (brand.primary_color && brand.primary_color.toLowerCase() !== "#4f46e5") {
+    if (brand.primary_color && brand.primary_color.toLowerCase() !== "#4f46e5" && brand.primary_color.toLowerCase() !== "#e4491b") {
       document.documentElement.style.setProperty("--brand", brand.primary_color);
       document.documentElement.style.setProperty(
         "--brand-light",

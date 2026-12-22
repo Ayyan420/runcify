@@ -25,7 +25,7 @@ class BrandConfig(TimestampedModel):
     logo_url = models.URLField(blank=True)
     favicon = models.ImageField(upload_to="branding/favicon/", blank=True)
     favicon_url = models.URLField(blank=True)
-    primary_color = models.CharField(max_length=7, default="#4F46E5")  # hex
+    primary_color = models.CharField(max_length=7, default="#e4491b")  # hex
     support_email = models.EmailField()
     default_environment_domain = models.CharField(
         max_length=255,

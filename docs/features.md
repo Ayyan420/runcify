@@ -14,7 +14,12 @@ The home page is generated from settings, not code. Name, logo, colours, headlin
 
 ![Help centre](images/help.png)
 
-The help centre has searchable topics for customers. Add or edit topics in the admin under Branding. Sign in and sign up pages support e-mail and password, two-factor codes, Google and GitHub.
+The help centre has searchable topics for customers. Add or edit topics in the admin under Branding. Sign in and sign up offer three ways in: e-mail and password (or a 6-digit code sent by e-mail, with no password), Google, and GitHub. The Google and GitHub buttons appear on both pages only when their keys are set:
+
+- Google: set `GOOGLE_OAUTH_CLIENT_ID` in `.env`.
+- GitHub: set `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` (the same GitHub App used for deploys; set its callback URL to `https://your-site/auth/github/callback`).
+
+Two-factor codes are asked for after any of them when the account has it on.
 
 Set up: [Customizing the look](admin/05-customizing-theme-and-ui.md), [Rebrand and fork](dev/26-rebrand-and-fork.md).
 

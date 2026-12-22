@@ -1,5 +1,5 @@
 // docs/user/01-getting-started.md step 1.
-import { ArrowLeft, CheckCircle2, KeyRound, MailCheck, Rocket } from "lucide-react";
+import { ArrowLeft, CheckCircle2, GitBranch, KeyRound, MailCheck, Rocket } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { auth } from "../api/endpoints";
@@ -73,6 +73,15 @@ export function SignupPage() {
       navigate("/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Google sign-in failed.");
+    }
+  };
+
+  const onGithub = async () => {
+    setError(null);
+    try {
+      window.location.href = (await auth.githubUrl()).url;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "GitHub sign-up is not available.");
     }
   };
 
@@ -218,10 +227,16 @@ export function SignupPage() {
               Deploy your first project in minutes.
             </p>
             <GoogleSignInButton text="signup_with" onCredential={onGoogleCredential} />
+            {brand.github_login_enabled && (
+              <button className="btn btn-secondary" type="button" onClick={onGithub} style={{ width: "100%", justifyContent: "center", marginTop: brand.google_oauth_enabled ? 10 : 0 }}>
+                <GitBranch size={15} />
+                Sign up with GitHub
+              </button>
+            )}
             <button
               className="btn btn-secondary"
               type="button"
-              style={{ width: "100%", justifyContent: "center", marginBottom: 14, marginTop: brand.google_oauth_enabled ? 10 : 0 }}
+              style={{ width: "100%", justifyContent: "center", marginBottom: 14, marginTop: brand.google_oauth_enabled || brand.github_login_enabled ? 10 : 0 }}
               onClick={() => {
                 setMode("code-request");
                 setError(null);
