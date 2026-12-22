@@ -137,8 +137,8 @@ const STACK_DATA: Record<string, StackDetail> = {
   },
   django: {
     id: "django",
-    name: "Python Django",
-    subtitle: "4.2 · 5.1",
+    name: "Django",
+    subtitle: "Python · 4.2 · 5.1",
     badge: "Full-Stack Python",
     icon: Layers,
     color: "#059669",
@@ -185,6 +185,32 @@ const STACK_DATA: Record<string, StackDetail> = {
     codeSample: {
       file: "main.py",
       code: `from fastapi import FastAPI\n\napp = FastAPI(title="Payment Microservice")\n\n@app.get("/health")\nasync def health_check():\n    return {"status": "healthy", "cluster": "runcify-eu-central"}\n`,
+    },
+  },
+  flask: {
+    id: "flask",
+    name: "Flask",
+    subtitle: "Python microframework",
+    badge: "Light Python",
+    icon: Layers,
+    color: "#a16207",
+    accentBg: "rgba(161, 98, 7, 0.12)",
+    tagline: "Small Python web apps and APIs served by Gunicorn, with a worker command for background jobs.",
+    features: [
+      "Gunicorn serves your app; set the start command or keep the default",
+      "Optional migration command before traffic moves to the new version",
+      "Worker command for background jobs next to the web process",
+      "PostgreSQL, MySQL or Redis added in one click",
+    ],
+    archFlow: [
+      { step: "01", label: "Git Push", desc: "requirements.txt found" },
+      { step: "02", label: "Install", desc: "pip install in the build" },
+      { step: "03", label: "Gunicorn", desc: "Web workers" },
+      { step: "04", label: "Auto TLS", desc: "Free address + HTTPS" },
+    ],
+    codeSample: {
+      file: "app.py",
+      code: `from flask import Flask\n\napp = Flask(__name__)\n\n@app.get("/health")\ndef health():\n    return {"status": "ok"}\n`,
     },
   },
   dockerfile: {

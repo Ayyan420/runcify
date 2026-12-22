@@ -827,3 +827,16 @@ button.tab.active { background: var(--ink); color: var(--paper); border-bottom-c
 .edition-option.active { background: #f6ecda !important; box-shadow: 4px 4px 0 var(--brand); }
 .edition-option.active, .edition-option.active strong, .edition-option.active span { color: #1d1a17 !important; }
 .edition-option.active span { color: #4a443d !important; }
+
+/* The footer is always dark with light text, in light and dark mode (--ink flips in dark mode, so use fixed colours) */
+.public-footer { background: #17130f !important; color: #f6f1e7; border-top: 3px solid #e4491b; }
+.public-footer a, .public-footer p, .public-footer span, .public-footer li { color: #d8cfbd; }
+.public-footer a:hover { color: #fff; }
+.public-footer h4, .public-footer h5, .public-footer .footer-brand, .public-footer .brand-name-text, .public-footer .public-brand { color: #fff !important; }
+.public-footer strong { color: #fff; }
+.public-footer hr, .public-footer .footer-bottom { border-color: rgba(246, 241, 231, 0.25); }
+.public-footer .brand-name-text, .public-footer .public-brand, .public-footer .public-brand * , .public-footer .footer-brand > div:first-child * {
+  color: #fff !important; -webkit-text-fill-color: #fff !important; background: none !important; -webkit-background-clip: border-box !important; background-clip: border-box !important; text-shadow: none !important; opacity: 1 !important; }
+.public-footer .public-brand-mark, .public-footer .brand-mark, .public-footer [class*="logo"] { box-shadow: none !important; filter: none !important; }
+.public-footer .public-brand .brand-logo-icon { background: #e4491b !important; border-radius: 6px; }
+.public-footer .public-brand .brand-logo-icon * { color: #fff !important; -webkit-text-fill-color: #fff !important; }
