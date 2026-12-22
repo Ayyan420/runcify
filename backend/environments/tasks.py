@@ -286,10 +286,6 @@ def _prune_scheduled_backups(environment, plan, storage):
         )
     if plan.backup_retention_daily <= 0 and plan.backup_retention_weekly <= 0:
         return
-    platform = PlatformConfig.objects.first()
-    protect = platform.keep_newest_scheduled_backups if platform else 3
-    if protect > 0:
-        keep_ids.update(BackupRecord.objects.filter(environment=environment, kind="scheduled").order_by("-created_at")[:protect].values_list("id", flat=True))
 
     stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").exclude(id__in=keep_ids)
     for backup in stale:
@@ -304,7 +300,7 @@ def _prune_scheduled_backups(environment, plan, storage):
 
 def prune_backups_by_age():
     """Manual and safety (pre-migration) backups were never removed, so storage grew without end. Remove them once their days (Admin, Platform settings) are up.
-    The newest scheduled backups of an environment are always kept. Returns how many were removed."""
+    Scheduled backups are not touched here: a plan's own daily and weekly counts decide those. Returns how many were removed."""
     platform = PlatformConfig.objects.first()
     if platform is not None and not platform.delete_expired_backups:
         return 0

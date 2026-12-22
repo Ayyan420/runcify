@@ -50,13 +50,3 @@ class RetentionByAgeTests(TestCase):
         self.make("manual", 90)
         self.assertEqual(self.run_prune(), 0)
         self.assertEqual(BackupRecord.objects.count(), 1)
-
-    def test_the_newest_scheduled_backups_are_never_pruned(self):
-        from billing.models import Plan
-
-        plan = Plan(backup_retention_daily=1, backup_retention_weekly=0)
-        ids = [self.make("scheduled", d).id for d in (1, 2, 3, 4, 5, 6)]
-        self.platform.keep_newest_scheduled_backups = 3
-        self.platform.save()
-        tasks._prune_scheduled_backups(self.env, plan, self.storage)
-        self.assertEqual(set(BackupRecord.objects.values_list("id", flat=True)), set(ids[:3]))

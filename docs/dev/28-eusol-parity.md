@@ -114,7 +114,7 @@ Automatic failover between regions, per-region prices. See the README's "Known l
 | Features tab: what is on for this project, with the reason when something is off | have |
 | Owner is told when someone else opens a production terminal | have |
 | Revision card: running image and commit, pin the base image | have |
-| Backup retention rules for manual and safety backups, newest scheduled always kept, switch to stop deleting | have |
+| Backup retention rules for manual and safety backups, switch to stop deleting | have |
 | Sign in and sign up with e-mail and password, e-mail code, Google and GitHub | have |
 | Staging word and free-address card with DNS record cards on the Domains tab | have |
 
@@ -122,7 +122,7 @@ Automatic failover between regions, per-region prices. See the README's "Known l
 
 | Rule | Reference platform | Here |
 |---|---|---|
-| Scheduled backup retention | days set by the platform, customer may choose | plan count (daily and weekly), newest always kept |
+| Scheduled backup retention | days set by the platform, customer may choose | plan count (daily and weekly) |
 | Manual and safety backup retention | days set by the platform | days set in Platform settings (30 and 7 by default) |
 | Delete expired backups can be switched off | yes | yes |
 | Copies of a backup in several storages, weekly check | yes | missing |

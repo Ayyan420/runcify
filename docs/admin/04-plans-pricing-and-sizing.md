@@ -31,7 +31,7 @@ Not built: a different price per region.
 Plans set how many scheduled backups are kept (`backup_retention_daily`, `backup_retention_weekly`). Admin, Platform settings, "Shared-server capacity" adds the rest:
 
 - Days a manual backup is kept (default 30) and days a safety backup is kept (default 7). Safety backups are the ones taken before a migration, restore or import.
-- The newest scheduled backups of each environment are never removed by age (default 3).
+- Scheduled backups follow the plan's own daily and weekly counts; the age rules below never touch them.
 - A switch to stop deleting anything. Storage then grows until someone deletes by hand.
 
 The pruning runs with the hourly backup job and writes a `backup.expired` line to the audit log for each backup it removes.

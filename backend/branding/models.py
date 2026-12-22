@@ -320,7 +320,6 @@ class PlatformConfig(TimestampedModel):
     # Backup retention rules (what the plan's daily/weekly counts do not cover)
     manual_backup_retention_days = models.PositiveSmallIntegerField(default=30, help_text="How many days a backup the customer took by hand is kept. 0 = keep until it is deleted by hand.")
     safety_backup_retention_days = models.PositiveSmallIntegerField(default=7, help_text="How many days the safety backups are kept (the one taken before a migration, restore or import). 0 = keep until deleted by hand.")
-    keep_newest_scheduled_backups = models.PositiveSmallIntegerField(default=3, help_text="The newest scheduled backups of each environment are NEVER removed by age, even when they are older than the plan's count allows. 0 = no such protection.")
     delete_expired_backups = models.BooleanField(default=True, help_text="Remove backups when their days are up (once a day). Untick to keep every backup until someone deletes it; storage then keeps growing.")
     min_free_disk_percent = models.PositiveSmallIntegerField(
         default=15,

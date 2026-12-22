@@ -155,7 +155,7 @@ class PlatformConfigAdmin(admin.ModelAdmin):
         (
             "Shared-server capacity",
             {
-                "fields": ["min_free_disk_percent", "manual_backup_retention_days", "safety_backup_retention_days", "keep_newest_scheduled_backups", "delete_expired_backups"],
+                "fields": ["min_free_disk_percent", "manual_backup_retention_days", "safety_backup_retention_days", "delete_expired_backups"],
                 "description": (
                     "How much of every shared server's disk must always stay free. Blocks new projects, "
                     "staging/dev environments, storage add-ons, and plan upgrades once a server would drop "
