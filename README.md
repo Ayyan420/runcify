@@ -151,7 +151,7 @@ cd ../frontend && npx tsc -b && npm run build               # type check and pro
 ## Known limits
 
 Honest list, so nobody is surprised:
-- Tested for real: the installer and the production stack, deploys, databases, backups, restores, certificates you upload, custom domains, and a second server over SSH.
+- Tested for real: the installer and the production stack, deploys of every stack (Odoo 17, 18 and 19 with an own module), all five databases, backups, restores, staging copies, certificates you upload, custom domains, the browser terminal, and a second server over SSH.
 - Covered by mock tests only, because they need a real account: creating servers at Linode, Hetzner and AWS, DNS providers, GitHub App and team sync, card payments, e-mail delivery, certificates from Let's Encrypt, and the Odoo Enterprise addons. Try the ones you need before you rely on them.
 - Not built: automatic failover between regions, a different price per region, restoring a whole-server snapshot automatically (restore at your provider).
 - Cloud provisioning is off unless you set `ALLOW_CLOUD_PROVISIONING=True`.
