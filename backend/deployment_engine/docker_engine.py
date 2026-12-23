@@ -603,10 +603,13 @@ class DockerEngine:
                 common += ["--memory", f"{_memory_mb(environment)}m", "--memory-swap", f"{_memory_mb(environment)}m"]
             if _cpus(environment):
                 common += ["--cpus", _cpus(environment)]
+            volumes = [f"{slug}-data"]
+            if environment.project.stack == "odoo":
+                volumes.append(f"{slug}-filestore")
+                common += ["-v", f"{slug}-filestore:{self._filestore_path(environment)}"]
+            self._own_volumes(environment, image, volumes)
             run = ["run", "-d", "--name", name, "--network-alias", "app", "--restart", "no", *common, *self._labels(environment, "app"), "--label", f"runcify.port={port}",
                    *self._traefik_labels(environment, port, name.rsplit("-", 1)[-1])]
-            if environment.project.stack == "odoo":
-                run += ["-v", f"{slug}-filestore:{self._filestore_path(environment)}"]
             if migrate and getattr(rt, "migration_command", ""):
                 self._say(environment, f"Running migration: {rt.migration_command}")
                 self._migrate(environment, image, net, env_file.name, rt.migration_command)
@@ -618,7 +621,8 @@ class DockerEngine:
 
         self._say(environment, f"Waiting for the new version to answer on port {port}")
         if not self._wait_healthy(environment, name, port, getattr(rt, "health_check_path", "/") or "/"):
-            logs = self._out(environment, "logs", "--tail", "60", name, check=False)
+            done = self._docker(environment, "logs", "--tail", "60", name, check=False)
+            logs = self._text(done.stdout + done.stderr)  # most programs write why they died to stderr
             self._docker(environment, "rm", "-f", name, *helpers, check=False)
             raise DockerEngineError(f"The new version did not pass its health check, so the running version was kept. Container output:\n{logs[-2000:]}")
 
@@ -637,6 +641,16 @@ class DockerEngine:
         self._switch_helpers(environment, helpers)
         self._prune_images(environment, keep=image)
         return DeploymentHandle(image_ref=image, container_ref=slug)
+
+    def _own_volumes(self, environment, image: str, volumes: list[str]) -> None:
+        """Docker makes a new volume root's. An image that runs as another user (Odoo, most careful Dockerfiles) could not write to it."""
+        user = self._out(environment, "image", "inspect", "-f", "{{.Config.User}}", image, check=False)
+        if not user or user.split(":")[0] in ("root", "0"):
+            return
+        mounts = [part for i, name in enumerate(volumes) for part in ("-v", f"{name}:/rc-own/{i}")]
+        # With the image itself, because only it knows its user's name. No chown in it (a distroless image)? Then nothing changes.
+        self._docker(environment, "run", "--rm", "--network", "none", "-u", "0", "--entrypoint", "chown", *mounts, image,
+                     user if ":" in user else f"{user}:", *[f"/rc-own/{i}" for i in range(len(volumes))], check=False)
 
     _HELPERS = ("worker", "scheduler")
 

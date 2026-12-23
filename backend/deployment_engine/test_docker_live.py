@@ -190,8 +190,8 @@ class LiveDockerTests(TestCase):
             self.assertEqual(self.public(host)[:2], (200, "one"))
 
         # a broken release leaves the running one alone
-        bad = self.commit(repo, {"app.js": "process.exit(1)"})
-        with self.assertRaises(DockerEngineError):
+        bad = self.commit(repo, {"app.js": "throw new Error('no such setting: PAYMENT_KEY')"})
+        with self.assertRaisesRegex(DockerEngineError, "PAYMENT_KEY"):  # and says why
             self.engine.deploy(env, bad)
         self.assertEqual(self.inside(env), "one")
         self.assertEqual(len(self.engine._containers(env)), 1)
@@ -388,6 +388,13 @@ class LiveDockerTests(TestCase):
         target = self.engine.shell_target(env)  # Alpine: no bash, and the image runs as root
         done = subprocess.run([a for a in target.command("id -u") if a != "-it"], env=target.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(done.stdout.strip(), "65534", done.stderr)
+
+        # an own Dockerfile that runs as another user can still write to /data
+        self.commit(repo, {"Dockerfile": "FROM nginx:alpine\nRUN adduser -D shop && sed -i 's/listen  *80/listen 8080/' /etc/nginx/conf.d/default.conf && chown -R shop /var/cache/nginx /run\nUSER shop\n"})
+        project.runtime_config.app_port = 8080
+        project.runtime_config.save()
+        self.engine.deploy(Environment.objects.get(pk=env.pk), "")
+        self.assertEqual(self.docker(env, "exec", self.engine._containers(env, "app", running_only=True)[0], "sh", "-c", "echo ok > /data/x; cat /data/x"), "ok")
 
     @unittest.skipIf(SSH, "the proxy runs on this machine")
     def test_custom_domains_and_uploaded_certificate(self):
