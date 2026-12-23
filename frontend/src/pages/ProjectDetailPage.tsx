@@ -2890,6 +2890,13 @@ export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
   const navigate = useNavigate();
+  // Back from the card payment page (the link carries ?checkout=success or cancelled).
+  useEffect(() => {
+    const result = new URLSearchParams(window.location.search).get("checkout");
+    if (!result) return;
+    toast(result === "success" ? "Payment received. It can take a moment to show up here." : "The payment was cancelled. Nothing was charged.", result === "success" ? "success" : "error");
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [cloning, setCloning] = useState(false);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [project, setProject] = useState<Project | null>(null);

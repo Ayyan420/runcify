@@ -4,14 +4,18 @@ import { Link, useNavigate } from "react-router-dom";
 import { auth } from "../api/endpoints";
 import { ApiError } from "../api/client";
 import { useBranding } from "../context/BrandingContext";
+import { useToast } from "../context/ToastContext";
 import { GoogleSignInButton } from "../components/GoogleSignInButton";
 import { SsoTwoFactorForm } from "../components/SsoTwoFactorForm";
+
+const verifyTried = new Set<string>();
 
 type Mode = "password" | "forgot" | "code-request" | "code-verify";
 
 export function LoginPage() {
   const brand = useBranding();
   const navigate = useNavigate();
+  const toast = useToast();
   const [mode, setMode] = useState<Mode>("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -50,9 +54,19 @@ export function LoginPage() {
   useEffect(() => {
     window.scrollTo(0, 0);
     // Older invitation e-mails pointed here with ?invite=...
-    const old = new URLSearchParams(window.location.search).get("invite");
+    const query = new URLSearchParams(window.location.search);
+    const old = query.get("invite");
     if (old) navigate(`/invite?token=${encodeURIComponent(old)}`, { replace: true });
-  }, [navigate]);
+    // The link in the sign-up e-mail: /login?verify=<token>
+    const verify = query.get("verify");
+    if (verify && !verifyTried.has(verify)) {
+      verifyTried.add(verify); // the effect can run twice in development; a token works once
+      auth.verifyEmail(verify)
+        .then(() => toast("Your e-mail address is verified. You can sign in now.", "success"))
+        .catch((e) => toast(e instanceof ApiError ? e.message : "This verification link is not valid any more.", "error"))
+        .finally(() => window.history.replaceState(null, "", "/login"));
+    }
+  }, [navigate, toast]);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
