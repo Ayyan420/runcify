@@ -1,5 +1,9 @@
 # Traefik, DNS & SSL
 
+> `./install.sh` already sets all of this up: Traefik, and one free certificate per name. You only make the DNS records below.
+> The rest of this page is for running **your own** Traefik with a wildcard certificate. Read "Your own Traefik" in
+> [05](05-runcify-app-deployment.md#your-own-traefik) as well.
+
 ## DNS records
 
 Point these at your server's IP before requesting any certificates:
@@ -66,7 +70,7 @@ labels:
 
 ## How a new Environment gets routed automatically
 
-The deployment engine (Coolify) sets Docker labels on each environment's
+The deployment engine sets Docker labels on each environment's
 container when it deploys it, of the shape:
 
 ```yaml
@@ -92,4 +96,4 @@ Let's Encrypt rate-limits aggressively for repeated failures — test against
 their staging CA first (`caServer: https://acme-staging-v02.api.letsencrypt.org/directory`)
 while you're getting the config right, then switch to production once it works.
 
-Next: `install/04-deployment-engine-setup.md`.
+Next: [install the app](05-runcify-app-deployment.md).

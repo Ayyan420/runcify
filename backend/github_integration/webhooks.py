@@ -89,7 +89,9 @@ class GitHubWebhookView(APIView):
 
         payload = request.data
         ref = payload.get("ref", "")  # "refs/heads/<branch>"
-        branch = ref.rsplit("/", 1)[-1]
+        if not ref.startswith("refs/heads/"):
+            return Response({"ignored": "not a branch"}, status=200)  # a tag may be called "main" too
+        branch = ref.removeprefix("refs/heads/")  # a branch name can hold slashes: feature/login
         commit_sha = payload.get("after")
         if commit_sha == "0" * 40 or payload.get("deleted"):
             return self._delete_branch_environment(payload, branch)

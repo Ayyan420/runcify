@@ -99,4 +99,11 @@ compose exec -T celery-worker python manage.py doctor || true
 
 say "Done: https://$DOMAIN   (admin panel: https://$DOMAIN/admin/)"
 [ -z "$SERVER_IP" ] || echo "DNS: point $DOMAIN${APPS_DOMAIN:+ and *.$APPS_DOMAIN} at $SERVER_IP. The certificate comes by itself a moment after that."
-echo "Next: connect GitHub in the admin panel, or docs/install/07-secrets-and-integrations.md."
+cat <<TXT
+
+The admin panel asks for a code by e-mail. Until e-mail is set up, get the code here:
+  docker compose -f docker-compose.prod.yml exec backend python manage.py staff_code $EMAIL
+
+Next: connect GitHub and e-mail, docs/install/07-secrets-and-integrations.md
+Keep a copy of backend/.env somewhere else: without its keys, backups cannot be read.
+TXT

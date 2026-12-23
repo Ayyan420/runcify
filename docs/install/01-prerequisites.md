@@ -1,58 +1,34 @@
 # Prerequisites
 
-Gather all of these before starting `install/02-server-provisioning-ansible.md`.
+## What you need
 
-## To buy / register
+| Item | Notes |
+|---|---|
+| A Linux server with a public IP | Ubuntu 24.04 or Debian 12 are good choices. Any provider |
+| Docker with the Compose and Buildx plugins | [Docker's own install guide](https://docs.docker.com/engine/install/) installs all three |
+| A name for the console | For example `console.example.com`, with an A record pointing at the server |
+| Ports 80 and 443 open | Certificates are issued through port 80 |
+| A GitHub account | To register the GitHub App that lets customers connect repositories. Free |
 
-| Item | Notes | Cost |
-|---|---|---|
-| A server | See sizing below | Real cost — this is your main recurring expense |
-| A domain name | e.g. `yourdomain.com` | ~$10-15/yr |
-| S3-compatible object storage | Backblaze B2 or Wasabi recommended (cheap, S3 API-compatible) | A few $/month, scales with backup volume |
-| Stripe account | Live mode for real payments, test mode for development | Free to create; ~2.9%+$0.30 per transaction when live |
+Optional:
 
-Everything else in the stack (Docker, Traefik, Django, React, PostgreSQL,
-Celery, Valkey, Coolify, Prometheus, Grafana, Loki, Alloy, Ansible, Let's
-Encrypt, Railpack) is free, open-source software — no license cost.
+| Item | What it gives |
+|---|---|
+| `*.apps.example.com` DNS record to the same server | Customer apps under your own domain. Without it they get addresses made from the server's IP, through sslip.io |
+| An SMTP mailbox or Google/Microsoft mail account | Sign-up codes, invitations and alerts by e-mail. **Needed before you let customers in** |
+| S3 storage (Backblaze B2, Wasabi, AWS...) or Google Drive | Backups that survive losing the server |
+| Stripe account | Card payments. Bank transfer works without it |
 
-## Server sizing (MVP, single server)
+You do not need a DNS provider with an API: each name gets its own free certificate.
 
-Rough starting point for a pilot with a handful of customer projects —
-validate against your actual Odoo workloads before committing to a size:
+## How big
 
-- 8-16 vCPU
-- 32-64 GB RAM
-- NVMe SSD storage, 200GB+ (customer data + Docker images + build cache)
-- A provider with hourly/monthly billing so you can resize before you're
-  locked into a long commitment (Hetzner, DigitalOcean, OVH are common
-  choices for this kind of workload; any KVM-based VPS provider works)
+| Use | CPU | Memory | Disk |
+|---|---|---|---|
+| Trying it out, a few small apps | 2 | 4 GB | 40 GB |
+| A handful of customers | 4 to 8 | 16 GB | 160 GB |
+| Several Odoo projects | 8 to 16 | 32 GB or more | 200 GB or more, NVMe |
 
-This runs your own platform (Django, Postgres, Redis, Coolify, monitoring
-stack) *and* customer containers on the same box for MVP — see
-`dev/01-architecture-overview.md` for why that's fine at this stage and
-`dev/10-operations-runbook.md` for when to split.
+The platform itself takes about 1.5 GB of memory. An Odoo project with a staging wants 2 to 4 GB. You can add more servers later.
 
-## Accounts and credentials to set up
-
-- **GitHub App**: register one at `github.com/settings/apps/new` (or your
-  GitHub org's equivalent). You'll need its App ID, private key, and
-  webhook secret — details in `install/07-secrets-and-integrations.md`.
-- **DNS provider with an API** (Cloudflare, Route53, etc.) — required for
-  the wildcard `*.apps.yourdomain.com` certificate via Let's Encrypt's
-  DNS-01 challenge. HTTP-01 alone won't cover a wildcard.
-- **SSH key pair** for Ansible to provision the server.
-
-## Local tooling (on your machine, not the server)
-
-- `ansible` (for provisioning)
-- `docker` + `docker compose` (for local dev, per `dev/02-local-dev-setup.md`)
-- `git`
-
-## Before you proceed
-
-Confirm you can:
-- [ ] SSH into the fresh server as root or a sudo-capable user
-- [ ] Create/edit DNS records for your domain (A record + API access for
-      DNS-01 challenges)
-- [ ] Log into your Stripe dashboard in test mode
-- [ ] Log into your GitHub account with permission to create a GitHub App
+Next: [install the app](05-runcify-app-deployment.md). To set up the server with Ansible first, see [02](02-server-provisioning-ansible.md).

@@ -89,6 +89,18 @@ class GitHubPushWebhookInstallationLookupTests(TestCase):
         called_environment = mock_trigger.call_args.args[0]
         self.assertEqual(called_environment.project_id, live_project.id)
 
+    def test_a_branch_with_a_slash_deploys_and_a_tag_never_does(self):
+        project = self._project("Slashes", installation_id="3333")
+        feature = Environment.objects.create(project=project, kind="development", branch="feature/login")
+        payload = {**self._push_payload("3333"), "ref": "refs/heads/feature/login"}
+        with patch("github_integration.webhooks.trigger_deployment") as trigger:
+            _signed_post(self.client, payload, "push")
+            self.assertEqual(trigger.call_args.args[0].pk, feature.pk)
+            trigger.reset_mock()
+            res = _signed_post(self.client, {**payload, "ref": "refs/tags/main"}, "push")
+        self.assertEqual(res.json(), {"ignored": "not a branch"})
+        trigger.assert_not_called()
+
     def test_installation_id_in_payload_disambiguates_between_two_live_projects(self):
         # Two LIVE projects legitimately share a repo_full_name -- the
         # payload's own installation id must be the tiebreaker, not

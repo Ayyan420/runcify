@@ -1,5 +1,8 @@
 # Server Provisioning with Ansible
 
+> Optional. `./install.sh` only needs a server with Docker. This page is a plan for people who set up servers with Ansible: the playbook itself
+> is not part of this repository.
+
 Goal: a fresh server becomes a hardened, Docker-ready host, entirely via a
 playbook you can re-run against any new server later — never manual
 SSH-and-configure.
@@ -34,7 +37,7 @@ updates.
 
 **firewall**: `ufw` (or your provider's equivalent) allowing only 22 (ideally
 restricted to your IP or a bastion), 80, 443. Nothing else public — the
-Docker socket, Postgres, Redis, Coolify's own UI, Grafana, etc. must never
+Docker socket, Postgres, Valkey, Grafana, etc. must never
 be reachable from the public internet directly.
 
 **docker**: installs Docker Engine from the official repository (not the
@@ -66,10 +69,10 @@ curl http://<server-ip>:9100/metrics      # node_exporter responding (from your 
 ## Repeatability is the point
 
 The value of this step isn't the specific roles above — it's that
-`install/10-operations-runbook.md`'s "onboarding a second server" procedure
+`dev/10-operations-runbook.md`'s "onboarding a second server" procedure
 is just "run this same playbook against a new IP." If you provision server
 #1 by hand and write the playbook later from memory, you will get it wrong
 in a way you won't notice until server #2 behaves differently. Write the
 playbook first, use it for server #1 too.
 
-Next: `install/03-traefik-dns-ssl.md`.
+Next: [install the app](05-runcify-app-deployment.md).

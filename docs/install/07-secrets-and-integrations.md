@@ -1,110 +1,100 @@
-# Secrets & Integrations
+# Secrets and integrations
 
-## Where secrets live
+Do these after `./install.sh`. Only GitHub and e-mail are needed before customers can use the platform.
 
-`.env.prod` on the app server, never committed to git, permissions
-`600`, owned by the deploy user. Back this file up somewhere separate from
-the server itself (per `dev/08-security-model.md`'s "separate backups,
-keys, and recovery credentials from the application server") — if the
-server is lost, you still need these values to stand up a replacement.
+## Where settings live
 
-## Required values
+- `backend/.env`: made by the installer, with fresh keys. Not in git. **Keep a copy away from the server**: without `FIELD_ENCRYPTION_KEY` stored secrets and backups cannot be read again. Every value is explained in the [configuration reference](../admin/02-configuration-reference.md).
+- The admin panel (`https://<console>/admin/`): e-mail, backup storage, payments, branding. Stored encrypted.
 
-```bash
-# Django
-DJANGO_SECRET_KEY=              # generate with: python -c "import secrets; print(secrets.token_urlsafe(50))"
-DJANGO_ALLOWED_HOSTS=runcify.yourdomain.com
-FIELD_ENCRYPTION_KEY=           # for the Secret model's value_encrypted -- see dev/08-security-model.md
-
-# Database
-POSTGRES_DB=runcify
-POSTGRES_USER=runcify
-POSTGRES_PASSWORD=              # generate, don't hand-pick
-
-# Valkey/Redis
-VALKEY_URL=redis://valkey:6379/0
-
-# GitHub App
-GITHUB_APP_ID=
-GITHUB_APP_PRIVATE_KEY=         # PEM contents, or a path Django reads at boot
-GITHUB_APP_WEBHOOK_SECRET=
-GITHUB_APP_CLIENT_ID=
-GITHUB_APP_CLIENT_SECRET=
-
-# Stripe
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
-STRIPE_PUBLISHABLE_KEY=         # goes to the frontend build, not actually secret
-
-# Coolify (deployment engine adapter)
-COOLIFY_API_URL=
-COOLIFY_API_TOKEN=
-
-# Object storage (backups)
-BACKUP_S3_ENDPOINT=             # e.g. Backblaze B2 or Wasabi endpoint
-BACKUP_S3_BUCKET=
-BACKUP_S3_ACCESS_KEY=
-BACKUP_S3_SECRET_KEY=
-
-# DNS provider (Traefik's DNS-01 challenge -- set on the Traefik container, not backend)
-CF_DNS_API_TOKEN=               # or your provider's equivalent env var
-```
-
-## Setting up the GitHub App
-
-1. `github.com/settings/apps/new` (or your org's).
-2. Permissions: Repository → Contents (read), Metadata (read), Deployments
-   (write) if you'll use GitHub's deployment status API. Nothing broader —
-   see `dev/08-security-model.md`'s "request only what's needed."
-3. Webhook URL: `https://runcify.yourdomain.com/api/webhooks/github/`.
-4. Subscribe to the `push` event.
-5. Set "Where can this GitHub App be installed?" to allow installation on
-   any account (so customers can install it on their own repos) unless
-   you're deliberately restricting to specific orgs during a private pilot.
-6. Generate a private key, store its PEM contents as `GITHUB_APP_PRIVATE_KEY`.
-7. Note the App ID, Client ID, Client Secret, and the webhook secret you set.
-
-## Setting up Stripe
-
-1. Create products/prices matching your Plan catalog (one Stripe Price per
-   Plan × billing_period combination) — keep `Plan.id` and the Stripe Price
-   ID linked in your Plan table so checkout sessions reference the right one.
-2. Webhook endpoint: `https://runcify.yourdomain.com/api/webhooks/stripe/`,
-   subscribed at minimum to `checkout.session.completed`, `invoice.paid`,
-   `invoice.payment_failed`, `customer.subscription.deleted`.
-3. Copy the webhook signing secret into `STRIPE_WEBHOOK_SECRET`.
-4. Test the whole flow in Stripe test mode before switching to live keys —
-   use `stripe listen` locally per `dev/02-local-dev-setup.md`, and in
-   staging, use Stripe's test-mode webhook forwarding against your real
-   staging URL before ever touching live keys.
-
-## Setting up object storage
-
-Backblaze B2 or Wasabi both speak the S3 API — create a bucket, generate an
-access key scoped only to that bucket, plug the endpoint/keys into the
-`BACKUP_S3_*` values above. Confirm from the server:
+After changing `backend/.env`:
 
 ```bash
-aws s3 ls s3://<bucket> --endpoint-url <BACKUP_S3_ENDPOINT>
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml exec celery-worker python manage.py doctor   # what is still missing
 ```
 
-## Rotation
+## GitHub App (needed to deploy)
 
-Per `dev/10-operations-runbook.md`: rotate the GitHub webhook secret and
-Stripe keys on a reasonable cadence, and immediately on suspected exposure.
-Rotating means updating `.env.prod`, restarting affected services, and
-updating the corresponding webhook secret on GitHub's/Stripe's side to match.
+Open [github.com/settings/apps/new](https://github.com/settings/apps/new), or the same page of your organisation, and fill in, with your own console address:
 
-Next: `install/08-first-deployment-smoke-test.md`.
+| Field | Value |
+|---|---|
+| GitHub App name | Any free name. The last part of its address (`github.com/apps/<this>`) is `GITHUB_APP_SLUG` |
+| Homepage URL | `https://console.example.com` |
+| Callback URL (add both) | `https://console.example.com/projects/new` and `https://console.example.com/auth/github/callback` |
+| Setup URL | `https://console.example.com/projects/new`, and tick **Redirect on update** |
+| Webhook URL | `https://console.example.com/api/webhooks/github/` |
+| Webhook secret | The output of `openssl rand -hex 32` |
+| Where can it be installed | **Any account**, or your customers cannot use it |
 
+Permissions:
 
-## Sign in with GitHub (optional)
+| Permission | Level | Used for |
+|---|---|---|
+| Repository: Contents | Read and write | Building, creating branches, merging, adding the Odoo Dockerfile |
+| Repository: Pull requests | Read and write | Rebase from one environment to another |
+| Repository: Administration | Read and write | Giving team members access to the repository. Leave it out if you do not want that |
+| Repository: Workflows | Read and write | Merging branches that change GitHub Actions files. Optional |
+| Repository: Metadata | Read | Always on |
+| Account: Email addresses | Read | "Continue with GitHub" on the sign-in page |
 
-The same GitHub App that deploys code can sign customers in. In the App's settings:
+Subscribe to these events: **Push**, **Create**, **Delete**.
 
-1. Add the callback URL `https://<your console domain>/auth/github/callback`.
-2. Under "Account permissions" set **Email addresses** to read-only (Runcify only trusts a verified primary email).
-3. Make sure `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` are set.
+Create it, generate a **client secret** and a **private key** (a `.pem` file) on its page, and put the values in `backend/.env`:
 
-The "Continue with GitHub" button appears on the login page by itself once both are set. A customer
-who turned on two-factor still has to enter their authenticator code after GitHub or Google sign-in.
+```bash
+GITHUB_APP_ID=123456
+GITHUB_APP_SLUG=my-cloud
+GITHUB_APP_CLIENT_ID=Iv23...
+GITHUB_APP_CLIENT_SECRET=...
+GITHUB_APP_WEBHOOK_SECRET=...
+GITHUB_APP_PRIVATE_KEY=...   # the whole key on one line, see below
+```
+
+The private key must be one line, with `\n` where the lines break. This prints it that way:
+
+```bash
+awk 'NF {printf "%s\\n", $0}' my-app.private-key.pem
+```
+
+"Continue with GitHub" appears on the sign-in page by itself once the client id and secret are set.
+
+## E-mail (needed for customers)
+
+Admin panel, **Email configuration**: any SMTP server, Gmail, Outlook, Amazon SES or Azure, or Google and Microsoft with OAuth. Then press **Send a test email to me** in the staff console, System setup. Until this works nobody receives sign-up codes, invitations or alerts.
+
+As the person running the server you can always get a staff sign-in code without e-mail:
+
+```bash
+docker compose -f docker-compose.prod.yml exec backend python manage.py staff_code you@example.com
+```
+
+## Backup storage (strongly advised)
+
+New installs keep backups in a folder on the same server, so a lost server loses them too. In the admin panel:
+
+1. **Integration credentials**: add one row per key, all with service `S3-compatible storage`: `bucket`, `access_key_id`, `secret_access_key`, and for anything but AWS `endpoint_url` (and `region` if your provider has one).
+2. **Platform configuration**, Backups: set the backup target to S3. Set the copy target too, if you want every backup in two places.
+3. Open a project and press **Create backup**.
+
+Google Drive works the same way with `client_id`, `client_secret` and `refresh_token`. Backups are encrypted before they leave the server.
+
+## Card payments with Stripe (optional)
+
+1. In Stripe, make a product with a monthly and a yearly price for each plan you sell.
+2. Admin panel, **Plans**: paste each price id (`price_...`) into the plan.
+3. In Stripe, add a webhook to `https://console.example.com/api/webhooks/stripe/` with `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed` and `customer.subscription.deleted`.
+4. In `backend/.env`: `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
+
+Use test keys first, and pay once with Stripe's test card. Without Stripe, set up bank transfer in the admin panel: customers upload a receipt and you approve it.
+
+## Google sign-in (optional)
+
+Make an OAuth client (type: web application) in the Google Cloud console with `https://console.example.com` as an authorised origin. Put `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in `backend/.env` and switch it on in Brand configuration.
+
+## Changing a secret
+
+Change it at the provider and here, then run the `up -d` command above. Never change `FIELD_ENCRYPTION_KEY`: everything encrypted with the old one becomes unreadable.
+
+Next: [first deployment smoke test](08-first-deployment-smoke-test.md).

@@ -5,7 +5,8 @@ This is your end-to-end proof that everything from `install/01` through
 `docs/README.md`: signup → GitHub → deploy → prod/staging → push → logs →
 domain → backup/restore.
 
-Run through this manually before inviting any real customer.
+The deploy engine itself is tested on every push (`deployment_engine/test_docker_live.py`). What this page checks is *your* install: DNS,
+certificates, GitHub App, e-mail and payments. Go through it before inviting any real customer.
 
 ## 1. Create a test account
 
@@ -17,12 +18,12 @@ Run through this manually before inviting any real customer.
 
 - Click "Deploy a project" → connect GitHub → install the App on a test
   repo (use a small real Odoo addons repo, or a minimal Node "hello world").
-- Confirm `GithubInstallation` row exists, `repo_full_name` matches.
+- Confirm `GitHubInstallation` row exists, `repo_full_name` matches.
 
 ## 3. Deploy the Node test app
 
 - Choose stack: Node.js. Choose the smallest Plan.
-- Start the 30-day trial (no card needed).
+- Start the trial (no card needed; its length is set in Platform configuration).
 - Confirm: `Project`, `Subscription(status=trialing)`, two `Environment`
   rows (production, staging) all created.
 - Watch the deployment progress in the UI — confirm live logs stream.
@@ -52,7 +53,7 @@ Run through this manually before inviting any real customer.
 - Trigger a manual backup (`POST /environments/{id}/backups/`) on the Odoo
   production environment.
 - Confirm a `BackupRecord` appears and the file actually landed in your S3
-  bucket (`aws s3 ls`, per `install/07-secrets-and-integrations.md`).
+  backup storage.
 - Restore it into a new throwaway environment, confirm it boots with the
   data intact. Tear the throwaway environment down.
 
