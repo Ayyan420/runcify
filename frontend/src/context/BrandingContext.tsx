@@ -159,27 +159,13 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
       link.href = brand.favicon_url;
     }
 
-    const dynamicTitle = brand.seo_title || `${brand.product_name} — Cloud Platform for Odoo, Node & Python`;
-    document.title = dynamicTitle;
-
-    setMetaTag("name", "title", dynamicTitle);
-    setMetaTag("name", "description", brand.seo_description || FALLBACK_BRAND.seo_description);
+    // Title, description and address of the page being shown are set by PageSeo below.
     setMetaTag("name", "keywords", brand.seo_keywords || FALLBACK_BRAND.seo_keywords);
     setMetaTag("name", "author", brand.product_name);
     setMetaTag("property", "og:site_name", brand.product_name);
-    // The built page ships with the original project's address; point it at whoever is actually serving it.
-    const canonical = document.getElementById("canonical-url");
-    if (canonical) canonical.setAttribute("href", window.location.origin + window.location.pathname);
-    setMetaTag("property", "og:url", window.location.origin + window.location.pathname);
-    setMetaTag("property", "og:title", dynamicTitle);
-    setMetaTag("property", "og:description", brand.seo_description || FALLBACK_BRAND.seo_description);
+    if (brand.seo_twitter_handle) setMetaTag("name", "twitter:site", `@${brand.seo_twitter_handle.replace(/^@/, "")}`);
     if (brand.seo_og_image_url || brand.logo_url) {
       setMetaTag("property", "og:image", brand.seo_og_image_url || brand.logo_url);
-    }
-    if (brand.seo_twitter_handle) setMetaTag("name", "twitter:site", `@${brand.seo_twitter_handle.replace(/^@/, "")}`);
-    setMetaTag("name", "twitter:title", dynamicTitle);
-    setMetaTag("name", "twitter:description", brand.seo_description || FALLBACK_BRAND.seo_description);
-    if (brand.seo_og_image_url || brand.logo_url) {
       setMetaTag("name", "twitter:image", brand.seo_og_image_url || brand.logo_url);
     }
 
@@ -198,7 +184,9 @@ export function PageSeo() {
     const title = own?.title || brand.seo_title || `${brand.product_name} — Cloud Platform for Odoo, Node & Python`;
     const description = own?.description || brand.seo_description || FALLBACK_BRAND.seo_description;
     document.title = title;
+    setMetaTag("name", "title", title);
     setMetaTag("property", "og:title", title);
+    setMetaTag("property", "og:url", window.location.origin + pathname);
     setMetaTag("name", "twitter:title", title);
     setMetaTag("name", "description", description);
     setMetaTag("property", "og:description", description);

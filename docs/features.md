@@ -182,6 +182,20 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 
 ---
 
+## Newer additions
+
+| Where | What |
+|---|---|
+| Project, Overview | **Restart** starts the app again with the current variables and domains, without a build |
+| Project, Settings | **Region** moves the project to another region with its data. **Copy data** fills a staging or development environment from another one, after a safety backup |
+| Project, Settings, Project runtime | **Worker command** and **Scheduler command** run next to the app, for example `celery -A shop worker` |
+| Project, Backups | **Download** gives a zip with `dump.sql` and the app's files. An Odoo backup has the layout Odoo itself uses |
+| Project, Team | Slack, Discord or JSON alerts |
+| Your settings | Name and profile picture |
+| Admin, Servers | Switch a cloud server off and on. It refuses while customers' apps run there, unless you confirm |
+| Admin panel, Help articles | Your own pages under Help |
+| Admin panel, Page SEO | Title and description for each public page, or hide one from search engines |
+
 ## Platform behaviour
 
 - **Deploy engine.** A Docker engine over SSH with Traefik for routing and HTTPS. A fake engine simulates deploys for development. See [Docker engine](dev/21-docker-engine.md).
@@ -192,4 +206,4 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 - **Cloud servers.** Create Linode, Hetzner or AWS servers from the admin, and take snapshots. See [cloud provisioning](dev/22-cloud-provisioning.md).
 - **Security.** Two-factor sign-in, staff code on every admin login, secrets encrypted in the database, restricted shell, audit log. See [security model](dev/08-security-model.md).
 
-Not yet proven on a real server by the maintainer: cloud provisioning, DNS providers, GitHub team sync, real e-mail, payments, the Enterprise addons build and the browser shell behind a proxy. They are covered by tests with mocks. Do a trial install first.
+Not yet proven with real accounts: cloud provisioning, DNS providers, GitHub App and team sync, e-mail delivery, card payments and the Enterprise addons build. They are covered by tests with mocks. Everything else runs for real in CI. Do a trial install first.

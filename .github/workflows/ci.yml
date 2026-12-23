@@ -133,6 +133,7 @@ jobs:
         working-directory: backend
         shell: bash
         run: |
+          set +e
           python manage.py test deployment_engine.test_docker_live.LiveDockerTests.${{ matrix.tests }} 2>&1 | tee /tmp/out.txt
           code=${PIPESTATUS[0]}
           # The reason goes on the run's summary page, so nobody has to dig through the log for it.

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Runs on a real server
+
+The platform was installed with the new `./install.sh` behind its own Traefik and used as a customer and as staff. What that turned up is fixed, and `deployment_engine/test_docker_live.py` keeps checking it in CI with real deploys.
+
+- One-command install and update, with HTTPS certificates for the console, every app and customers' own domains, and no DNS account needed.
+- The API has no Docker access: short calls and long work run in the workers. Restores, imports, staging copies and backups no longer depend on how long a web request may take.
+- Backups work for all five databases on every server, include the app's `/data` files, and download as a normal zip. A restore replaces the data in one step, and a damaged file changes nothing.
+- Custom domains and uploaded certificates go live in seconds, without a build. A customer cannot claim a host name of the platform.
+- No request is lost while a new version takes over.
+- Worker and scheduler commands (Celery and the like) run next to the app. Odoo loads the project's own module folders.
+- A failed first deploy says so and keeps the reason. A registry outage no longer stops deploys.
+
+### New
+
+- Change a project's region, and copy data from one environment into another. A move keeps the old copy until the new one works.
+- Upload large dumps in pieces, a second copy of every backup, Slack, Discord and JSON alerts, an invitation page, Restart, branch suggestions.
+- Profile pictures, help articles written in the admin, title and description per public page, cloud servers switched on and off from the staff console, ticket assignment with internal notes, staff project delete in three steps.
+- Everyone with the Billing role gets the payment reminders.
+
+### Earlier
+
 - DNS records: the platform creates and removes address records at Cloudflare or Hostinger for projects on their own server (docs/dev/25-dns-and-team-access.md).
 - Backup access requests: staff can hide a project's backups; customers ask for access from the Backups tab; grants for all backups or one.
 - Staff-written invoices with line items, PDF, reminders, mark paid and receipts.
