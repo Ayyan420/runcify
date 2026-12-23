@@ -127,3 +127,18 @@ class StagingAccessAndFeaturesTests(RoleRuleTests):
         self.assertEqual(r.json()["state"], "invited")
         self.assertEqual(add.call_args.kwargs["permission"], "push")
         self.assertEqual(self.api(self.people["viewer"]).post(f"/api/projects/{self.p.id}/github-collaborators/", {"username": "x1"}, format="json").status_code, 403)
+
+
+class BranchListTests(RoleRuleTests):
+    def test_not_connected_gives_an_empty_list_and_connected_lists_names(self):
+        from unittest.mock import patch
+
+        from projects.models import GitHubInstallation
+
+        url = f"/api/projects/{self.p.id}/branches/"
+        self.assertEqual(self.api(self.owner).get(url).data, {"branches": [], "connected": False})
+        GitHubInstallation.objects.create(project=self.p, installation_id="42", repo_full_name="acme/shop")
+        with patch("github_integration.client.list_branches", return_value=["main", "dev"]):
+            r = self.api(self.owner).get(url)
+        self.assertEqual((r.data["branches"], r.data["connected"]), (["main", "dev"], True))
+        self.assertEqual(self.api(self.people["viewer"]).get(url).status_code, 200)

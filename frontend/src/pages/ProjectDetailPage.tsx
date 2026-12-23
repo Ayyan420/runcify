@@ -124,6 +124,12 @@ function OverviewTab({
     setLatest(undefined);
     environmentsApi.deployments(env.id).then((r) => setLatest(r.results[0] ?? null)).catch(() => setLatest(null));
   }, [env.id, env.status]);
+  const projectIdFromRoute = useParams<{ id: string }>().id;
+  const [branchNames, setBranchNames] = useState<string[]>([]);
+  const loadBranches = () => {
+    if (branchNames.length) return;
+    projectsApi.branches(projectIdFromRoute ?? "").then((d) => setBranchNames(d.branches)).catch(() => {});
+  };
   const power = async (action: "sleep" | "wake" | "restart") => {
     setPowerBusy(true);
     try {
@@ -197,7 +203,8 @@ function OverviewTab({
         <div className="env-controls">
           <label className="check-row"><input type="checkbox" checked={awake} onChange={async (e) => { const v = e.target.checked; setAwake(v); try { await environmentsApi.keepAwake(env.id, v); toast(v ? "It will not be put to sleep." : "It may sleep when idle again.", "success"); onChanged(); } catch (err) { setAwake(!v); toast(err instanceof Error ? err.message : "Could not change it", "error"); } }} /> Never put this to sleep</label>
           <form className="branch-form" onSubmit={async (e) => { e.preventDefault(); const v = String(new FormData(e.currentTarget).get("branch") || "").trim(); if (!v) return; try { const r = await environmentsApi.changeBranch(env.id, v); toast(r.message, "success"); onChanged(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change the branch", "error"); } }}>
-            <input className="input mono" name="branch" placeholder={`Use another branch (now ${env.branch})`} aria-label="Another branch" />
+            <input className="input mono" name="branch" list={`branches-${env.id}`} placeholder={`Use another branch (now ${env.branch})`} aria-label="Another branch" onFocus={loadBranches} autoComplete="off" />
+            <datalist id={`branches-${env.id}`}>{branchNames.map((b) => <option key={b} value={b} />)}</datalist>
             <button className="btn btn-secondary btn-sm">Switch branch</button>
           </form>
         </div>

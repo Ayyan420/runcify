@@ -234,6 +234,7 @@ export const projects = {
   features: (id: string) => apiFetch<{ stack: string; plan: string; role: string; results: { group: string; title: string; text: string; enabled: boolean; why: string }[] }>(`/projects/${id}/features/`),
   revision: (id: string) => apiFetch<{ pinned: boolean; image: string; commit: string; message: string; deployed: string | null }>(`/projects/${id}/revision/`),
   setRevision: (id: string, pinned: boolean) => apiFetch<{ pinned: boolean }>(`/projects/${id}/revision/`, { method: "POST", body: JSON.stringify({ pinned }) }),
+  branches: (id: string) => apiFetch<{ branches: string[]; connected: boolean; error?: string }>(`/projects/${id}/branches/`),
   webhooks: (id: string) => apiFetch<{ webhooks: Webhook[] }>(`/projects/${id}/webhooks/`),
   addWebhook: (id: string, kind: string, url: string, label: string) => apiFetch<Webhook>(`/projects/${id}/webhooks/`, { method: "POST", body: JSON.stringify({ kind, url, label }) }),
   setWebhook: (id: string, hook: string, enabled: boolean) => apiFetch<Webhook>(`/projects/${id}/webhooks/${hook}/`, { method: "PATCH", body: JSON.stringify({ enabled }) }),

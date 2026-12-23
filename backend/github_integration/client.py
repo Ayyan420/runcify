@@ -378,3 +378,21 @@ def search_users(*, installation_id: str, query: str) -> list[dict]:
     if res.status_code != 200:
         return []
     return [{"login": u["login"], "avatar": u.get("avatar_url", "")} for u in res.json().get("items", [])]
+
+
+def list_branches(*, installation_id: str, repo_full_name: str, limit: int = 300) -> list[str]:
+    """Branch names of the repository, default first is not guaranteed. Reads GitHub only; nothing is built."""
+    token = installation_access_token(installation_id)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    names: list[str] = []
+    page = 1
+    while len(names) < limit:
+        res = requests.get(f"https://api.github.com/repos/{repo_full_name}/branches?per_page=100&page={page}", headers=headers, timeout=20)
+        if res.status_code != 200:
+            raise GitHubIntegrationError(f"GitHub could not list the branches ({res.status_code}).")
+        batch = [b["name"] for b in res.json()]
+        names += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    return names[:limit]

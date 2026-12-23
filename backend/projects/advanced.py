@@ -477,3 +477,21 @@ class NotificationWebhookTestView(APIView):
         send_webhooks(None, only=h, notification=n)
         h.refresh_from_db()
         return Response(NotificationWebhooksView._row(h))
+
+
+class ProjectBranchesView(APIView):
+    """GET: the branch names of the project's GitHub repository, to pick from. Empty (not an error) when GitHub is not connected."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, project_id):
+        from github_integration.client import GitHubIntegrationError, list_branches
+
+        project = _project(request, project_id)
+        gh = getattr(project, "github_installation", None)
+        if not gh or gh.installation_id.startswith("manual-"):
+            return Response({"branches": [], "connected": False})
+        try:
+            return Response({"branches": list_branches(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name), "connected": True})
+        except GitHubIntegrationError as exc:
+            return Response({"branches": [], "connected": True, "error": str(exc)})
