@@ -8,6 +8,7 @@ from environments.lifecycle_views import (
     EnvironmentDomainVerifyView,
     EnvironmentKeepAwakeView,
     EnvironmentSleepView,
+    EnvironmentRestartView,
     EnvironmentWakeView,
 )
 from environments.views import (
@@ -56,6 +57,7 @@ urlpatterns = [
     path("<uuid:environment_id>/build-log/", EnvironmentBuildLogView.as_view(), name="environment-build-log"),
     path("<uuid:environment_id>/sleep/", EnvironmentSleepView.as_view(), name="environment-sleep"),
     path("<uuid:environment_id>/wake/", EnvironmentWakeView.as_view(), name="environment-wake"),
+    path("<uuid:environment_id>/restart/", EnvironmentRestartView.as_view(), name="environment-restart"),
     path("<uuid:environment_id>/dns-info/", EnvironmentDnsInfoView.as_view(), name="environment-dns-info"),
     path("<uuid:environment_id>/keep-awake/", EnvironmentKeepAwakeView.as_view(), name="environment-keep-awake"),
     path("<uuid:environment_id>/branch/", EnvironmentBranchView.as_view(), name="environment-branch"),

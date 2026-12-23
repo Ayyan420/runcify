@@ -673,6 +673,14 @@ class CoolifyEngine:
         if environment.container_ref:
             self._request("GET", f"/applications/{environment.container_ref}/stop")
 
+    def resume(self, environment) -> None:
+        """Start a stopped application again with the image it already has (no build)."""
+        if environment.container_ref:
+            self._request("GET", f"/applications/{environment.container_ref}/start")
+
+    def net_bytes(self, environment):
+        return None  # Coolify gives no traffic counter, so the idle check never puts an app to sleep by itself
+
     def inspect(self, environment) -> EnvironmentStatus:
         if not environment.container_ref:
             return EnvironmentStatus(False, False, "", "No Coolify application UUID recorded.")

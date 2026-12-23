@@ -124,11 +124,11 @@ function OverviewTab({
     setLatest(undefined);
     environmentsApi.deployments(env.id).then((r) => setLatest(r.results[0] ?? null)).catch(() => setLatest(null));
   }, [env.id, env.status]);
-  const power = async (action: "sleep" | "wake") => {
+  const power = async (action: "sleep" | "wake" | "restart") => {
     setPowerBusy(true);
     try {
       await environmentsApi[action](env.id);
-      toast(action === "wake" ? "Environment is starting." : "Environment is asleep.", "success");
+      toast(action === "wake" ? "Environment is starting." : action === "restart" ? "Environment restarted." : "Environment is asleep.", "success");
       onChanged();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : `Could not ${action} the environment.`, "error");
@@ -174,6 +174,11 @@ function OverviewTab({
           {env.status === "sleeping" && (
             <button className="btn" onClick={() => power("wake")} disabled={powerBusy}>
               {powerBusy ? "Waking…" : "Wake"}
+            </button>
+          )}
+          {env.status === "running" && (
+            <button className="btn btn-secondary" onClick={() => power("restart")} disabled={powerBusy} title="Stop and start the container again without building. Takes a few seconds.">
+              {powerBusy ? "Working…" : "Restart"}
             </button>
           )}
           {env.kind !== "production" && env.status === "running" && (

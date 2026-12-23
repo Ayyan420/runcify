@@ -373,6 +373,7 @@ export const environments = {
     ),
 
   sleep: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/sleep/`, { method: "POST" }),
+  restart: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/restart/`, { method: "POST" }),
   wake: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/wake/`, { method: "POST" }),
 
   deploy: (environmentId: string) =>

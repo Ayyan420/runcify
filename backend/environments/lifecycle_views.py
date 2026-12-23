@@ -53,6 +53,31 @@ class EnvironmentWakeView(_Base):
         return Response({"status": "running"})
 
 
+class EnvironmentRestartView(_Base):
+    """Stop and start the running container again, without building. For a stuck app or after changing a variable by hand."""
+
+    def post(self, request, environment_id):
+        env, denied = self.load(request, environment_id)
+        if denied:
+            return denied
+        if env.status != "running":
+            return Response({"error": {"code": "not_running", "message": f"This environment is {env.status}. Only a running one can be restarted."}}, status=409)
+        engine = get_engine()
+        try:
+            engine.stop(env)
+        except Exception:
+            record("environment.restart_failed", env, actor=request.user)
+            return Response({"error": {"code": "restart_failed", "message": "The hosting engine did not answer, so nothing was changed. Try again in a moment."}}, status=502)
+        try:
+            engine.resume(env)
+        except Exception:
+            Environment.objects.filter(pk=env.pk).update(status="sleeping")
+            record("environment.restart_failed", env, actor=request.user)
+            return Response({"error": {"code": "restart_failed", "message": "It stopped but could not start again. Use Wake, or deploy it again."}}, status=502)
+        record("environment.restarted", env, actor=request.user)
+        return Response({"status": "running"})
+
+
 class EnvironmentBuildLogView(_Base):
     """GET /environments/<id>/build-log/?offset=N -- lines of the current or latest deploy since `offset`."""
 
