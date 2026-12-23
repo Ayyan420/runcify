@@ -132,7 +132,8 @@ async def handler(ws: ServerConnection) -> None:
     _set_pty_size(slave_fd, 80, 24)
 
     child = await asyncio.create_subprocess_exec(
-        "docker", "exec", "-it", "-u", target.exec_user, target.container_ref, "bash", "-l",
+        *target.command(),
+        env=target.env,
         stdin=slave_fd,
         stdout=slave_fd,
         stderr=slave_fd,

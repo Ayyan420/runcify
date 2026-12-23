@@ -1,4 +1,11 @@
-# Deployment Engine Setup (Coolify)
+# Deployment Engine Setup
+
+The built-in engine needs no setup: `./install.sh` sets `DEPLOYMENT_ENGINE=docker`, and Runcify deploys through this server's Docker. Go on
+with `install/05-runcify-app-deployment.md`. To add more servers, see "Remote servers" in `dev/21-docker-engine.md`.
+
+The rest of this page is only for the older alternative, where Coolify does the deploying (`DEPLOYMENT_ENGINE=coolify`).
+
+## With Coolify
 
 ## Install
 

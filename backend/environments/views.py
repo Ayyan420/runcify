@@ -1,6 +1,5 @@
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
-from pathlib import Path
 
 from django.conf import settings
 from projects.roles import ADMIN_ROLES, PRODUCTION_DATA_ROLES
@@ -609,7 +608,7 @@ class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
 
 
 class BackupDownloadView(APIView):
-    """GET /environments/backups/{id}/download/ -- a signed URL for S3-backed storage, or the file itself for a local directory."""
+    """GET /environments/backups/{id}/download/ -- the backup as a zip anyone can open (environments/backup_export.py)."""
 
     permission_classes = [permissions.IsAuthenticated]
 
@@ -628,19 +627,10 @@ class BackupDownloadView(APIView):
                 {"error": {"code": "backup_file_not_available", "message": "This backup record exists, but no backup file was ever stored for it."}},
                 status=501,
             )
-        path = Path(backup.storage_key)
-        if path.exists() and path.is_file():
-            return FileResponse(path.open("rb"), as_attachment=True, filename=path.name)
         try:
             platform = PlatformConfig.objects.first()
-            storage = get_backup_storage(platform)
-            url = storage.download_url(backup.storage_key)
-            if url:
-                return Response({"download_url": url})
-            # Some backends (Google Drive) have no S3-style presigned-URL
-            # concept for a private file -- stream the bytes back directly
-            # instead of a redirect, same as the local-directory path above.
-            data = read_backup(platform, backup, storage)
+            # Every storage holds ciphertext, so a direct link or the file itself would be useless to the customer: decrypt here.
+            data = read_backup(platform, backup, get_backup_storage(platform))
         except BackupStorageError as exc:
             return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         from environments.backup_export import to_zip

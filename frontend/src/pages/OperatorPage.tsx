@@ -2,7 +2,7 @@ import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Info, Search, X } 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { operator, type OpsCheck } from "../api/endpoints";
-import { downloadFile } from "../api/client";
+import { API_URL, downloadFile } from "../api/client";
 import { CountUp } from "../components/Motion";
 import { useToast } from "../context/ToastContext";
 import { StatusPill } from "../components/StatusPill";
@@ -21,7 +21,7 @@ const ago = (iso?: string | null) => {
   return `${Math.round(s / 86400)} d ago`;
 };
 // The admin panel lives on the API's own address.
-const adminUrl = (path = "/admin/") => `${((import.meta.env.VITE_API_URL as string) || "").replace(/\/api\/?$/, "")}${path}`;
+const adminUrl = (path = "/admin/") => `${API_URL.replace(/\/api$/, "")}${path}`;
 
 function Kpi({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: string; tone?: "warn" }) {
   return (
@@ -222,7 +222,7 @@ function Payments() {
         ago(p.sent), <strong>{p.project}</strong>, <>{p.months} month{p.months === 1 ? "" : "s"}<div className="faint">{p.by}</div></>, p.reference || "—", money(p.amount_cents),
         <span className={`pill pill-${p.status === "approved" ? "success" : p.status === "pending" ? "warning" : "danger"}`}>{p.status}</span>,
         <span style={{ whiteSpace: "nowrap" }}>
-          <a className="btn btn-ghost btn-sm" href={`${(import.meta.env.VITE_API_URL as string).replace(/\/$/, "")}${p.receipt_url.replace(/^\/api/, "")}`} target="_blank" rel="noreferrer">Receipt</a>
+          <button className="btn btn-ghost btn-sm" onClick={() => downloadFile(p.receipt_url.replace(/^\/api/, ""), "receipt").catch((e) => toast(e instanceof Error ? e.message : "Could not open the receipt", "error"))}>Receipt</button>
           {p.status === "pending" && <> <button className="btn btn-sm" onClick={() => act(p.id, "approve")}>Approve</button> <button className="btn btn-secondary btn-sm" onClick={() => act(p.id, "reject")}>Reject</button></>}
         </span>,
       ])} />
@@ -287,7 +287,6 @@ function Invoices() {
   const [n, setN] = useState(0);
   const [form, setForm] = useState<null | { customer: string; title: string; note: string; due_date: string; send: boolean; lines: { description: string; quantity: string; unit_price: string }[] }>(null);
   useEffect(() => { operator.invoices({ status, q, days }).then(setData).catch(() => setData({ results: [], paid_cents: 0 })); }, [status, q, days, n]);
-  const csv = `${((import.meta.env.VITE_API_URL as string) || "").replace(/\/$/, "")}/operator/invoices/export/?status=${status}&q=${encodeURIComponent(q)}&days=${days}`;
   return (
     <>
       <div className="inbox-tools">
@@ -329,7 +328,6 @@ function Invoices() {
           </form>
         </Drawer>
       )}
-      <span hidden>{csv}</span>
     </>
   );
 }

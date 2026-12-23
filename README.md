@@ -12,7 +12,7 @@ Runs **Odoo (Community and Enterprise)**, **Node.js** (Next.js, NestJS, React, V
 
 > **Preview every screen without installing:** [open the static preview](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/preview/index.html) (customer console, staff console, Django admin and public site, with next and previous buttons) · [picture tour](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/index.html) · [feature guide](docs/features.md). Once GitHub Pages is switched on the same pages live at https://ayyan420.github.io/runcify/preview/ .
 
-> Status: complete and tested on a development machine (about 500 automated tests, plus browser checks on desktop and phone). It has not yet been run on a production server by the maintainer, so do a trial install before you take customers. See [Known limits](#known-limits).
+> Status: complete. The deploy engine is tested on every push against a real Docker and a real Traefik (every stack, all five databases, backup and restore, certificates, switching versions without a dropped request). It has not yet run for paying customers, so do a trial install first. See [Known limits](#known-limits).
 
 ## About
 
@@ -93,11 +93,20 @@ Full walkthrough: [docs/dev/02-local-dev-setup.md](docs/dev/02-local-dev-setup.m
 
 You need one Linux server with Docker. A domain is best: add a wildcard DNS record (`*.apps.yourdomain.com`) pointing at the server and set it in the admin panel. Without a domain, runcify uses the server's IP and gives every app an address like `my-shop.203-0-113-7.sslip.io` (sslip.io answers every such name with the IP), so you can try it with no DNS setup. Certificates then come one by one over HTTP-01, so use a real domain for production.
 
-1. Follow the numbered guides in [docs/install](docs/install/), in order: prerequisites, server setup, Traefik and HTTPS, the deploy engine, the app, monitoring, secrets and integrations, a first smoke test.
-2. Copy `backend/.env.example` to `.env`, set `DJANGO_SECRET_KEY`, `FIELD_ENCRYPTION_KEY` (back it up), `DEBUG=False`, `DEPLOYMENT_ENGINE=docker`, your domains and your GitHub App. The full list is in the [configuration reference](docs/admin/02-configuration-reference.md).
-3. Start the stack: `docker compose -f docker-compose.prod.yml up -d`.
-4. Run `python manage.py setup_runcify --admin-email you@example.com`, then `python manage.py doctor` and fix what it flags.
-5. Open the admin panel and do the day-one list in the [admin guide](docs/admin/01-admin-panel-guide.md#things-worth-doing-on-day-one).
+```bash
+git clone https://github.com/Ayyan420/runcify.git && cd runcify
+./install.sh console.example.com you@example.com
+```
+
+That is the whole install: it makes the secrets, builds the images, starts everything behind HTTPS, creates the first plans and prints your admin login. Run it again to update. Add `APPS_DOMAIN=apps.example.com` in front of it to give customer apps addresses under your own domain.
+
+Then:
+
+1. Connect a GitHub App, so projects can be deployed: [secrets and integrations](docs/install/07-secrets-and-integrations.md).
+2. Do the day-one list in the [admin guide](docs/admin/01-admin-panel-guide.md#things-worth-doing-on-day-one).
+3. Deploy a test app before you invite anyone: [smoke test](docs/install/08-first-deployment-smoke-test.md).
+
+`docker compose -f docker-compose.prod.yml exec celery-worker python manage.py doctor` says what is still missing. The numbered guides in [docs/install](docs/install/) explain each part, for a setup of your own.
 
 ## Configure and customize
 
@@ -134,14 +143,16 @@ All documentation is indexed in [docs/README.md](docs/README.md).
 
 ```bash
 cd backend && source .venv/bin/activate
-DEPLOYMENT_ENGINE=fake python manage.py test --noinput      # about 500 tests, 10 to 20 minutes
+DEPLOYMENT_ENGINE=fake python manage.py test --noinput --parallel auto      # more than 650 tests, one or two minutes
+RUNCIFY_LIVE_DOCKER=1 python manage.py test deployment_engine.test_docker_live   # real deploys on this machine's Docker, about 10 minutes
 cd ../frontend && npx tsc -b && npm run build               # type check and production build
 ```
 
 ## Known limits
 
 Honest list, so nobody is surprised:
-- It has been built and tested on a development machine. Everything that needs a real account or server (cloud provisioning on Linode, Hetzner and AWS, DNS providers, GitHub team sync, real e-mail, wildcard HTTPS through Traefik, the Enterprise addons build, the browser shell behind a proxy) is covered by mock tests only. Do a trial install first.
+- Tested for real: the installer and the production stack, deploys, databases, backups, restores, certificates you upload, custom domains, and a second server over SSH.
+- Covered by mock tests only, because they need a real account: creating servers at Linode, Hetzner and AWS, DNS providers, GitHub App and team sync, card payments, e-mail delivery, certificates from Let's Encrypt, and the Odoo Enterprise addons. Try the ones you need before you rely on them.
 - Not built: automatic failover between regions, a different price per region, restoring a whole-server snapshot automatically (restore at your provider).
 - Cloud provisioning is off unless you set `ALLOW_CLOUD_PROVISIONING=True`.
 - Odoo Enterprise needs your own Odoo licence and a private addons repository. Ask Odoo whether you may host it for customers.

@@ -55,10 +55,17 @@ _MAX_DEPLOY_WAIT_EXTENSIONS = 3
 
 
 def _fail_odoo_deployment(engine, environment, deployment, reason, **metadata):
+    from environments.tasks import mark_failed_if_never_ran
+    from notifications.utils import notify_project
+
+    why = str(metadata.get("error") or metadata.get("detail") or metadata.get("output") or reason.replace("_", " "))
     deployment.status = "failed"
     deployment.finished_at = timezone.now()
-    deployment.save(update_fields=["status", "finished_at"])
+    deployment.log_ref = why
+    deployment.save(update_fields=["status", "finished_at", "log_ref"])
+    mark_failed_if_never_ran(environment)
     record("deployment.failed", deployment, reason=reason, **metadata)
+    notify_project(environment.project, "deployment_failed", f"Deployment failed on {environment.kind} ({environment.branch})", why[:2000], severity="critical")
     try:
         engine.set_maintenance_mode(environment, False)
     except Exception:

@@ -98,6 +98,8 @@ class WorkerEngine:
             answer = job.get(timeout=WAIT_SECONDS)
         except CeleryTimeout as exc:
             raise RuntimeError("The hosting worker did not answer in time. Try again in a moment.") from exc
+        except Exception as exc:  # noqa: BLE001  (views expect RuntimeError, whatever went wrong on the way)
+            raise RuntimeError(f"The hosting worker could not do this: {type(exc).__name__}.") from exc
         finally:
             job.forget()
         if "error" in answer:

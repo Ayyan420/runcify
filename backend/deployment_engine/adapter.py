@@ -106,6 +106,13 @@ class ShellTarget:
 
     container_ref: str
     exec_user: str
+    docker_args: tuple[str, ...] = ()  # how to reach the Docker of the server it runs on, e.g. ("-H", "ssh://...")
+    env: dict | None = None  # the environment that carries that server's SSH key
+
+    def command(self, run: str = "") -> list[str]:
+        """The docker command for a terminal, or for one command. Small images have no bash, so it falls back to sh."""
+        shell = 'if command -v bash >/dev/null 2>&1; then exec bash -l "$@"; else exec sh "$@"; fi'
+        return ["docker", *self.docker_args, "exec", "-it", "-e", "TERM=xterm-256color", "-u", self.exec_user, self.container_ref, "sh", "-c", shell, "sh", *(["-c", run] if run else [])]
 
 
 class DeploymentEngine(Protocol):

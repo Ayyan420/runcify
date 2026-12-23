@@ -4,102 +4,60 @@ This deploys the platform's own services — not customer apps. These run as
 a plain Docker Compose stack on the app server, routed through the same
 Traefik instance set up in `install/03-traefik-dns-ssl.md`.
 
-## docker-compose.prod.yml (shape)
+## Install
 
-```yaml
-services:
-  postgres:
-    image: postgres:16
-    volumes: ["runcify-postgres-data:/var/lib/postgresql/data"]
-    env_file: .env.prod
-    networks: [runcify-internal]
-
-  valkey:
-    image: valkey/valkey:8
-    networks: [runcify-internal]
-
-  backend:
-    image: <your-registry>/runcify-backend:<tag>
-    env_file: .env.prod
-    depends_on: [postgres, valkey]
-    networks: [runcify-internal, traefik-public]
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.runcify-api.rule=Host(`runcify.yourdomain.com`) && PathPrefix(`/api`)"
-      - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
-
-  celery-worker:
-    image: <your-registry>/runcify-backend:<tag>
-    command: celery -A runcify worker -l info
-    env_file: .env.prod
-    depends_on: [postgres, valkey]
-    networks: [runcify-internal]
-
-  celery-beat:
-    image: <your-registry>/runcify-backend:<tag>
-    command: celery -A runcify beat -l info
-    env_file: .env.prod
-    depends_on: [postgres, valkey]
-    networks: [runcify-internal]
-
-  frontend:
-    image: <your-registry>/runcify-frontend:<tag>
-    networks: [traefik-public]
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.runcify-web.rule=Host(`runcify.yourdomain.com`)"
-      - "traefik.http.routers.runcify-web.tls.certresolver=letsencrypt"
-
-networks:
-  runcify-internal:
-    internal: true       # backend/db/queue never directly internet-reachable
-  traefik-public:
-    external: true
-```
-
-`celery-beat` is what drives the scheduled jobs referenced in
-`dev/07-billing-state-machine.md` (nightly reconciliation) and
-`dev/10-operations-runbook.md` (backup checks) — it must be running as its
-own single instance (never scale it beyond 1 replica, or scheduled jobs
-fire multiple times).
-
-## First-time setup
+On a server with Docker, in a clone of this repository:
 
 ```bash
-cp .env.prod.example .env.prod    # fill in real values, see install/07-secrets-and-integrations.md
-docker compose -f docker-compose.prod.yml up -d postgres valkey
-docker compose -f docker-compose.prod.yml run --rm backend python manage.py migrate
-docker compose -f docker-compose.prod.yml run --rm backend python manage.py createsuperuser
-docker compose -f docker-compose.prod.yml up -d
+./install.sh console.example.com you@example.com
 ```
 
-## Verify
+| You want | Do |
+|---|---|
+| Customer apps under your own domain | `APPS_DOMAIN=apps.example.com ./install.sh ...`, and a `*.apps.example.com` DNS record pointing at the server |
+| No domain for apps | Nothing. They get `my-shop.203-0-113-7.sslip.io` style addresses |
+| Your own Traefik | `COMPOSE_PROFILES= ./install.sh ...`, with Traefik on the `traefik-public` network. See "Your own Traefik" below |
+| Other ports | `HTTP_PORT=8080 HTTPS_PORT=8443 ./install.sh ...` (certificates need the real 80 and 443) |
+
+It writes two files, both only once:
+
+- `.env`: the domain, the database password, ports. Read by `docker-compose.prod.yml`.
+- `backend/.env`: the app's own settings and keys. **Keep a copy.** Without `FIELD_ENCRYPTION_KEY`, stored secrets and backups cannot be read again.
+
+After changing `backend/.env` (for example to add your GitHub App): `docker compose -f docker-compose.prod.yml up -d`.
+
+## What runs
+
+| Container | Does | Has Docker access |
+|---|---|---|
+| `traefik` | HTTPS for the console and every app | read only |
+| `frontend`, `backend` | the web app and its API | **no** |
+| `celery-worker` | builds, backups, restores, scheduled jobs | yes |
+| `celery-ops` | short questions of the console: logs, metrics, stop, start | yes |
+| `celery-beat` | the clock for scheduled jobs. Never run two | no |
+| `termd` | the browser terminal | yes |
+| `migrate` | updates the database, then stops | no |
+| `postgres`, `valkey` | the platform's own data and queue | no |
+
+Whoever controls Docker controls the server, so the part that faces the internet does not get it: `ENGINE_VIA_WORKER=True` makes the API hand those calls to the workers. Set it only for `backend`.
+
+## Your own Traefik
+
+It needs the Docker provider, the `traefik-public` network and:
+
+- `--serversTransport.forwardingTimeouts.dialTimeout=1s`, or visitors can wait for a container that is just closing during a deploy;
+- a file provider on the volume `runcify-traefik-dynamic` (mounted at `/dynamic`), or certificates customers upload are not used;
+- a certificate resolver named `letsencrypt` that can answer for names in your customers' DNS zones: the HTTP or TLS challenge. If yours uses a DNS challenge for a wildcard, add a second one and set `TRAEFIK_CUSTOM_CERT_RESOLVER` to its name in `backend/.env`.
+
+## Update
 
 ```bash
-curl https://runcify.yourdomain.com/api/healthz/
+git pull && ./install.sh
 ```
 
-Log into the frontend at `https://runcify.yourdomain.com`, and log into
-`/admin/` (Django Admin — your MVP Ops Panel, per `dev/01-architecture-
-overview.md`) with the superuser you just created.
-
-## Deploying updates later
-
-Build a new image tag, then:
-
-```bash
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml run --rm backend python manage.py migrate
-docker compose -f docker-compose.prod.yml up -d --no-deps backend celery-worker celery-beat frontend
-```
-
-Run migrations before swapping the running containers, and keep this
-deploy process separate in your head from the *customer* deploy pipeline in
-`dev/05-deployment-engine-adapter.md` — Runcify deploying itself is plain
-Compose; customer apps go through Coolify.
+The database is brought up to date before the new version starts. Customer apps keep running: they are not part of this stack.
 
 Next: `install/06-monitoring-stack-setup.md`.
-
 
 ## Where data lives
 

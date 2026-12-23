@@ -94,6 +94,7 @@ jobs:
           - test_flask_mariadb
           - test_django_mongodb
           - test_python_valkey
+          - test_worker_and_scheduler_run_next_to_the_app
           - test_static_site_and_own_dockerfile
           - test_custom_domains_and_uploaded_certificate
           - test_traffic_never_drops_during_a_release

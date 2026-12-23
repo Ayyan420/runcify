@@ -144,7 +144,7 @@ class Deployment(TimestampedModel):
     )
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
-    log_ref = models.CharField(max_length=255, blank=True)  # pointer into Loki, not raw text
+    log_ref = models.TextField(blank=True)  # why a deploy failed: often many lines of build output
     commit_message = models.CharField(max_length=500, blank=True)
     commit_author = models.CharField(max_length=255, blank=True)
     commit_url = models.URLField(blank=True)

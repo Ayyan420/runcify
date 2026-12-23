@@ -125,15 +125,18 @@ Automatic failover between regions, per-region prices. See the README's "Known l
 | Scheduled backup retention | days set by the platform, customer may choose | plan count (daily and weekly) |
 | Manual and safety backup retention | days set by the platform | days set in Platform settings (30 and 7 by default) |
 | Delete expired backups can be switched off | yes | yes |
-| Copies of a backup in several storages, weekly check | yes | missing |
+| Copies of a backup in several storages, weekly check | yes | yes (one second storage) |
 | Trial reminders, trial end stops the app, payment within a grace brings it back, then purge | yes, days editable | yes (past due, grace, suspended, purge), days are constants |
 | Warn days editable in the admin | yes | missing |
 | Backup health alert when the last backups failed | yes | partial (failed backup notifies the owner) |
 
 ## Still missing (honest list)
 
-Added in the latest pass (with tests, not yet run on a real server): large dumps upload in 2 MB pieces with a progress bar and retry (`backups/upload/`), a second copy of every backup in another storage with a weekly check and automatic fallback on restore (`PlatformConfig.backup_copy_target`), Slack, Discord and generic JSON webhook alerts per project (stored encrypted, https and public addresses only), first and last name in the account, and ticket assignment with internal staff notes, a staff three-step project delete (exact name, a code e-mailed to the staff member, a written reason; the owner is told), a Restart button per environment (and the Coolify engine can now start a stopped app again). The invitation e-mail now opens a real invitation page (it used to land on the login page and never joined anyone). Sign-in with Google or GitHub matches by e-mail, so there is no stored link to unlink.
+Every feature on the earlier list is built, with two notes:
 
-Still open: profile picture, OAuth link and unlink in account, documentation articles CMS, per-page SEO, cloud server power on and off, capacity check before paying, change region, plan check before a change, billing contact role, copy any environment's data into another.
+- OAuth link and unlink: sign-in with Google or GitHub matches by e-mail address, so there is no stored link to manage.
+- Capacity check before paying: it was there already (placement checks the server when a project is created and before an upgrade is charged). Its disk half works since the engine measures real disk use.
+
+What the reference platform still has and this one does not: SFTP as a backup storage, its own agent on each server (this one uses SSH and Docker, see `21-docker-engine.md`), and months of running for real customers.
 
 The reference platform's staff sections were compared from its code. Only its project tabs (Overview to Settings) were walked again in a browser in the latest pass.

@@ -230,6 +230,11 @@ class LiveDockerTests(TestCase):
         self.assertEqual(self.docker(env, "image", "ls", "-q", "--filter", f"label=runcify.env={env.id}"), images)
         self.assertEqual(self.inside(env, "/file"), "before")
 
+        # the shell is the app's own user, on whichever server the app runs
+        target = self.engine.shell_target(env)
+        done = subprocess.run([a for a in target.command("id -u; echo x > /data/shell && cat /data/shell") if a != "-it"], env=target.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done.stdout.split(), ["1000", "x"], done.stderr)
+
         # logs, numbers, sleep, backup while asleep, wake
         self.assertGreater(self.engine.get_metrics(env).ram_used_mb, 0)
         self.assertTrue(self.engine.inspect(env).healthy)
@@ -299,6 +304,74 @@ class LiveDockerTests(TestCase):
     def test_python_valkey(self):
         self._database_round_trip("python_fastapi", "valkey", "valkey-cli set k {value}", "valkey-cli get k", "kept", start_command="python app.py", app_port=8000)
 
+    @unittest.skipUnless(os.environ.get("RUNCIFY_LIVE_ODOO") == "1", "set RUNCIFY_LIVE_ODOO=1 as well (a large image and several minutes)")
+    def test_odoo_with_an_own_module(self):
+        from environments import odoo_tasks
+
+        project, repo = self.project("odoo", "postgres", "18", ram=2048)
+        self.engine.health_timeout = 420
+        env = self.environment(project)
+        self.commit(repo, {
+            "Dockerfile": odoo_tasks._ODOO_DOCKERFILE_TEMPLATE.format(version="18"), "runcify-entrypoint.sh": odoo_tasks._ODOO_ENTRYPOINT_PATH.read_text(),
+            "runcify.yaml": "install: [shop_note]\n", "addons/shop_note/__init__.py": "",
+            "addons/shop_note/__manifest__.py": "{'name': 'Shop note', 'version': '1.0', 'depends': ['base'], 'data': ['data.xml'], 'license': 'LGPL-3'}",
+            "addons/shop_note/data.xml": '<odoo><record id="p" model="res.partner"><field name="name">From my module</field></record></odoo>',
+        })
+        self.engine.deploy(env, "")
+        db = _slug(env).replace("-", "_")
+
+        def query(e, sql):
+            return self.docker(e, "exec", e.db_ref, "psql", "-U", "app", "-d", _slug(e).replace("-", "_"), "-tAc", sql)
+
+        self.assertEqual(query(env, "SELECT state FROM ir_module_module WHERE name='shop_note'"), "installed")
+        self.assertEqual(query(env, "SELECT count(*) FROM res_partner WHERE name='From my module'"), "1")
+
+        # an attachment on disk, a mail server and a scheduled job, as a live shop has them
+        app = self.engine._containers(env, "app", running_only=True)[0]
+        self.docker(env, "exec", app, "sh", "-c", f"mkdir -p /var/lib/odoo/filestore/{db}/ab && echo picture > /var/lib/odoo/filestore/{db}/ab/abcdef")
+        query(env, "INSERT INTO ir_mail_server (name, smtp_host, smtp_encryption, smtp_authentication, active, sequence) VALUES ('live', 'smtp.example.com', 'none', 'login', true, 1)")
+        updated = self.engine.update_modules(env, ["shop_note"])
+        self.assertEqual(updated.exit_code, 0, updated.output[-1500:])
+
+        dump = self.engine.dump_data(env)
+        staging = self.environment(project, "staging")
+        self.engine.deploy(staging, "")
+        self.engine.restore_data(staging, dump)
+        result = self.engine.neutralize(staging)
+        self.assertEqual(result.exit_code, 0, result.output[-1500:])
+        app, db = self.engine._containers(staging, "app", running_only=True)[0], _slug(staging).replace("-", "_")
+        self.assertEqual(self.docker(staging, "exec", app, "cat", f"/var/lib/odoo/filestore/{db}/ab/abcdef"), "picture")
+        self.assertEqual(query(staging, "SELECT count(*) FROM ir_mail_server WHERE active AND smtp_host = 'smtp.example.com'"), "0")
+        self.assertEqual(query(staging, "SELECT value FROM ir_config_parameter WHERE key='database.is_neutralized'").lower(), "true")
+        self.assertEqual(query(env, "SELECT count(*) FROM ir_mail_server WHERE active AND smtp_host = 'smtp.example.com'"), "1")  # production untouched
+
+    def test_worker_and_scheduler_run_next_to_the_app(self):
+        """Each writes into the shared /data folder, so the app can show that it ran, with the project's variables."""
+        project, repo = self.project("node", version="node-22", start_command="node app.js", app_port=3000,
+                                     worker_command='while true; do echo "worker $COLOR" > /data/note; echo tick; sleep 1; done', scheduler_command="echo planned; sleep 1000")
+        env = self.environment(project)
+        self.commit(repo, {"app.js": NODE_APP.replace("VERSION", "x"), "package.json": '{"name":"a","version":"1.0.0"}'})
+        Secret.objects.create(environment=env, key="COLOR", value="red")
+        self.engine.deploy(env, "")
+        time.sleep(3)
+        self.assertEqual(self.inside(env, "/file").strip(), "worker red")
+        self.assertEqual([len(self.engine._containers(env, r, running_only=True)) for r in ("worker", "scheduler")], [1, 1])
+        logs = [line.text for line in self.engine.stream_logs(env, None)]
+        self.assertIn("[worker] tick", logs)
+        self.assertIn("[scheduler] planned", logs)
+
+        project.runtime_config.scheduler_command = ""
+        project.runtime_config.save()
+        env = Environment.objects.get(pk=env.pk)
+        self.engine.release(env)  # one worker again, not two, and no scheduler any more
+        self.assertEqual([len(self.engine._containers(env, r)) for r in ("worker", "scheduler")], [1, 0])
+        self.engine.stop(env)
+        self.assertEqual(self.engine._app_side(env, running_only=True), [])
+        self.engine.resume(env)
+        self.assertEqual(len(self.engine._app_side(env, running_only=True)), 2)
+        self.engine.delete(env)
+        self.assertEqual(self.engine._app_side(env), [])
+
     def test_static_site_and_own_dockerfile(self):
         project, repo = self.project("node", version="node-22", build_command="mkdir -p dist && echo built > dist/index.html", output_directory="dist", start_command="")
         env = self.environment(project)
@@ -311,6 +384,9 @@ class LiveDockerTests(TestCase):
         self.commit(repo, {"Dockerfile": "FROM nginx:alpine\nRUN echo mine > /usr/share/nginx/html/index.html\n"})
         self.engine.deploy(env, "")
         self.assertEqual(self.inside(env), "mine")
+        target = self.engine.shell_target(env)  # Alpine: no bash, and the image runs as root
+        done = subprocess.run([a for a in target.command("id -u") if a != "-it"], env=target.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done.stdout.strip(), "65534", done.stderr)
 
     @unittest.skipIf(SSH, "the proxy runs on this machine")
     def test_custom_domains_and_uploaded_certificate(self):

@@ -259,6 +259,8 @@ class DockerEngine:
         if environment.project.stack == "odoo" and database == "postgres" and environment.db_url:
             p = parse(environment.db_url)
             values.update(HOST=p.hostname or "", PORT=str(p.port or 5432), USER=p.username or "", PASSWORD=p.password or "", DB_NAME=p.path.lstrip("/"))
+        if environment.project.stack == "odoo":
+            values["ODOO_ADDONS_PATHS"] = ",".join(getattr(self._runtime(environment), "odoo_addons_paths", None) or [])
         if database not in ("none", "external", "minio") and environment.db_url:
             key = {"mongodb": "MONGO_URL", "valkey": "REDIS_URL"}.get(database, "DATABASE_URL")
             values[key] = environment.db_url
@@ -441,7 +443,7 @@ class DockerEngine:
         work = Path(tempfile.mkdtemp(prefix="runcify-build-"))
         try:
             repo = work / "src"
-            self._say(environment, f"Cloning {(commit_sha or environment.branch)[:12]}")
+            self._say(environment, f"Cloning {commit_sha[:12] if (commit_sha or '').strip('0') else environment.branch}")
             self._clone(environment, commit_sha, repo)
             rt = self._runtime(environment)
             context = (repo / (rt.root_directory or "").strip("/")).resolve()
@@ -458,7 +460,7 @@ class DockerEngine:
             else:
                 dockerfile = work / "Dockerfile.runcify"
                 dockerfile.write_text(text)
-            sha = (commit_sha or "head")[:7]
+            sha = commit_sha[:7] if (commit_sha or "").strip("0") else "head"
             image = f"runcify/{_slug(environment)}:{sha}-{int(time.time())}"
             self._say(environment, f"Building image {image.split('/')[-1]}")
             pull = [] if environment.project.pin_base_image else ["--pull"]  # follow the newest patched base image, unless the project pinned the one it has
@@ -594,40 +596,75 @@ class DockerEngine:
                     continue  # docker env files are one line per variable
                 env_file.write(f"{key}={value}\n")
             env_file.close()
-            run = ["run", "-d", "--name", name, "--network", net, "--network-alias", "app", "--restart", "no",
-                   "--env-file", env_file.name, "--security-opt", "no-new-privileges", "--cap-drop", "NET_RAW", "--pids-limit", "1024",
-                   "--log-opt", "max-size=10m", "--log-opt", "max-file=3", "-v", f"{slug}-data:/data", *self._labels(environment, "app"), "--label", f"runcify.port={port}",
-                   *self._traefik_labels(environment, port, name.rsplit("-", 1)[-1])]
+            common = ["--network", net, "--init", "--env-file", env_file.name, "--security-opt", "no-new-privileges", "--cap-drop", "NET_RAW", "--pids-limit", "1024",
+                      # --init: an app that is process 1 ignores the polite stop signal, and every deploy would wait 15 seconds to kill it.
+                      "--log-opt", "max-size=10m", "--log-opt", "max-file=3", "-v", f"{slug}-data:/data"]
             if _memory_mb(environment):
-                run += ["--memory", f"{_memory_mb(environment)}m", "--memory-swap", f"{_memory_mb(environment)}m"]
+                common += ["--memory", f"{_memory_mb(environment)}m", "--memory-swap", f"{_memory_mb(environment)}m"]
             if _cpus(environment):
-                run += ["--cpus", _cpus(environment)]
+                common += ["--cpus", _cpus(environment)]
+            run = ["run", "-d", "--name", name, "--network-alias", "app", "--restart", "no", *common, *self._labels(environment, "app"), "--label", f"runcify.port={port}",
+                   *self._traefik_labels(environment, port, name.rsplit("-", 1)[-1])]
             if environment.project.stack == "odoo":
                 run += ["-v", f"{slug}-filestore:{self._filestore_path(environment)}"]
             if migrate and getattr(rt, "migration_command", ""):
                 self._say(environment, f"Running migration: {rt.migration_command}")
                 self._migrate(environment, image, net, env_file.name, rt.migration_command)
             self._docker(environment, *run, image)
+            # Created now, while the variables file exists, and started only after the switch.
+            helpers = self._create_helpers(environment, image, name, common)
         finally:
             Path(env_file.name).unlink(missing_ok=True)
 
         self._say(environment, f"Waiting for the new version to answer on port {port}")
         if not self._wait_healthy(environment, name, port, getattr(rt, "health_check_path", "/") or "/"):
             logs = self._out(environment, "logs", "--tail", "60", name, check=False)
-            self._docker(environment, "rm", "-f", name, check=False)
+            self._docker(environment, "rm", "-f", name, *helpers, check=False)
             raise DockerEngineError(f"The new version did not pass its health check, so the running version was kept. Container output:\n{logs[-2000:]}")
 
         self._say(environment, "Healthy. Switching traffic and retiring the old version")
         # Cut over: it only restarts on its own now that it is known to be healthy.
         self._docker(environment, "update", "--restart", "unless-stopped", name)
         self._docker(environment, "network", "connect", self.proxy_network, name)
+        # Traefik read this container when it started, before it had an address on the proxy network, and joining a network is not an event it
+        # listens to. Any container starting is: without this, a first deploy answers 504 until something else happens on the server.
+        self._docker(environment, "run", "--rm", "--network", "none", self.tools_image, "true", check=False)
         if old:
             time.sleep(self.switch_seconds)  # Traefik needs a moment to see the new container; until then only the old one gets visitors
         for old_name in old:  # SIGTERM first, so requests in progress can finish
             self._docker(environment, "stop", "-t", "15", old_name, check=False, timeout=60)
             self._docker(environment, "rm", old_name, check=False)
+        self._switch_helpers(environment, helpers)
         self._prune_images(environment, keep=image)
         return DeploymentHandle(image_ref=image, container_ref=slug)
+
+    _HELPERS = ("worker", "scheduler")
+
+    def _create_helpers(self, environment, image: str, name: str, common: list[str]) -> list[str]:
+        """The project's worker and scheduler commands (Celery, a queue, a cron loop): the same image, variables, files and limits as the app, no public address."""
+        rt, made = self._runtime(environment), []
+        for role in self._HELPERS:
+            command = (getattr(rt, f"{role}_command", "") or "").strip()
+            if command:
+                helper = f"{name}-{role}"
+                self._docker(environment, "create", "--name", helper, "--restart", "unless-stopped", *common, *self._labels(environment, role), image, "sh", "-c", command)
+                made.append(helper)
+        return made
+
+    def _switch_helpers(self, environment, new: list[str]) -> None:
+        """Old ones stop before new ones start: two schedulers at once would run every job twice."""
+        for role in self._HELPERS:
+            for old in self._containers(environment, role):
+                if old not in new:
+                    self._docker(environment, "stop", "-t", "30", old, check=False, timeout=60)
+                    self._docker(environment, "rm", "-f", old, check=False)
+        for helper in new:
+            self._say(environment, f"Starting the {helper.rsplit('-', 1)[-1]}")
+            self._docker(environment, "start", helper)
+
+    def _app_side(self, environment, **kw) -> list[str]:
+        """The app and its helpers: everything that writes to the database."""
+        return [n for role in ("app", *self._HELPERS) for n in self._containers(environment, role, **kw)]
 
     def _migrate(self, environment, image: str, net: str, env_file: str, command: str) -> None:
         done = self._docker(environment, "run", "--rm", "--network", net, "--env-file", env_file, image, "sh", "-c", command, check=False, timeout=900)
@@ -657,11 +694,11 @@ class DockerEngine:
     # -- lifecycle -------------------------------------------------------
 
     def stop(self, environment) -> None:
-        for name in self._containers(environment, "app") + self._containers(environment, "db"):
+        for name in self._app_side(environment) + self._containers(environment, "db"):
             self._docker(environment, "stop", "-t", "15", name, check=False, timeout=60)
 
     def resume(self, environment) -> None:
-        for name in self._containers(environment, "db") + self._containers(environment, "app"):
+        for name in self._containers(environment, "db") + self._app_side(environment):
             self._docker(environment, "start", name, check=False)
 
     def net_bytes(self, environment):
@@ -691,7 +728,7 @@ class DockerEngine:
 
     def stop_app(self, environment) -> None:
         """Stops the app but not its database, so data can be copied while nothing writes to it."""
-        for name in self._containers(environment, "app", running_only=True):
+        for name in self._app_side(environment, running_only=True):
             self._docker(environment, "stop", "-t", "15", name, check=False, timeout=60)
 
     def delete(self, environment) -> None:
@@ -704,7 +741,7 @@ class DockerEngine:
     def remove(self, environment) -> None:
         """Removes everything this environment has on environment.server. Changes nothing in the platform's own records."""
         slug = _slug(environment)
-        for name in self._containers(environment, "app") + self._containers(environment, "db"):
+        for name in self._app_side(environment) + self._containers(environment, "db"):
             self._docker(environment, "rm", "-f", name, check=False, timeout=60)
         for volume in (f"{slug}-data", f"{slug}-filestore", f"{slug}-db-data"):
             self._docker(environment, "volume", "rm", "-f", volume, check=False)
@@ -726,7 +763,13 @@ class DockerEngine:
         args = ["logs", "--timestamps", "--tail", "500"]
         if since:
             args += ["--since", since.astimezone(timezone.utc).isoformat()]
-        done = self._docker(environment, *args, names[0], check=False, timeout=30)
+        yield from self._read_logs(environment, args, names[0], "")
+        for role in self._HELPERS:
+            for name in self._containers(environment, role):
+                yield from self._read_logs(environment, args, name, f"[{role}] ")
+
+    def _read_logs(self, environment, args: list[str], name: str, prefix: str):
+        done = self._docker(environment, *args, name, check=False, timeout=30)
         for raw in (done.stdout + done.stderr).decode("utf-8", errors="replace").splitlines():
             stamp, _, text = raw.partition(" ")
             try:
@@ -736,7 +779,7 @@ class DockerEngine:
             except ValueError:
                 ts, text = datetime.now(timezone.utc), raw
             lower = text.lower()
-            yield LogLine(timestamp=ts, text=text, level="error" if "error" in lower or "traceback" in lower else "warning" if "warn" in lower else "info")
+            yield LogLine(timestamp=ts, text=prefix + text, level="error" if "error" in lower or "traceback" in lower else "warning" if "warn" in lower else "info")
 
     def _disk_used_gb(self, environment) -> float:
         """What the environment keeps on disk: its database and its files. Measured at most every ten minutes, because counting takes a while."""
@@ -795,12 +838,10 @@ class DockerEngine:
         names = self._containers(environment, "app", running_only=True)
         if not names:
             raise DockerEngineError("Deploy this environment before opening a shell.")
-        user = UNPRIVILEGED_SHELL_USER
-        if environment.project.stack == "odoo":
-            configured = self._out(environment, "inspect", "-f", "{{.Config.User}}", names[0], check=False)
-            if configured and configured != "root":
-                user = configured
-        return ShellTarget(container_ref=names[0], exec_user=user)
+        # The app's own user, so files in /data can be read and written. An image that runs as root gets an unprivileged user instead.
+        configured = self._out(environment, "inspect", "-f", "{{.Config.User}}", names[0], check=False)
+        user = configured if configured and configured.split(":")[0] not in ("root", "0") else UNPRIVILEGED_SHELL_USER
+        return ShellTarget(container_ref=names[0], exec_user=user, docker_args=tuple(self._host_args(environment)), env=self._ssh_env(environment))
 
     def teardown_shell_target(self, environment) -> None:
         return None
@@ -897,6 +938,9 @@ class DockerEngine:
         filestore = bundle.get("filestore_volume_tar_gz_b64") or bundle.get("filestore_tar_gz_b64")
         if filestore:
             self._restore_filestore(environment, base64.b64decode(filestore))
+        for role in self._HELPERS:
+            for name in self._containers(environment, role, running_only=True):
+                self._docker(environment, "restart", "-t", "15", name, timeout=90)
         for name in self._containers(environment, "app", running_only=True):
             self._docker(environment, "restart", "-t", "15", name, timeout=90)
             rt = self._runtime(environment)
@@ -916,14 +960,17 @@ class DockerEngine:
                  'rm -rf "/v/$1"; mkdir "/v/$1"; cp -a "$src/." "/v/$1/"; chown -R "$(stat -c %u:%g /v)" "/v/$1"; rm -rf /v/.rc-in'
         self._in_volume(environment, volume, "sh", "-c", script, "sh", database, data=archive)
 
-    _ODOO_FLAGS = '--db_host="$HOST" --db_port="$PORT" --db_user="$USER" --db_password="$PASSWORD" --database="$DB_NAME"'
+    # The same module folders the entrypoint gives the running Odoo. Without them a command would not know the customer's own modules.
+    _ODOO_PATHS = ('A=/usr/lib/python3/dist-packages/odoo/addons; [ -z "$ODOO_ENTERPRISE_PATH" ] || A="$ODOO_ENTERPRISE_PATH,$A"; '
+                   'for p in $(echo "$ODOO_ADDONS_PATHS" | tr , " ") .; do d="/mnt/extra-addons/$p"; if ls "$d"/*/__manifest__.py >/dev/null 2>&1; then A="$A,$d"; fi; done; ')
+    _ODOO_FLAGS = '--db_host="$HOST" --db_port="$PORT" --db_user="$USER" --db_password="$PASSWORD" --database="$DB_NAME" --addons-path="$A"'
 
     def update_modules(self, environment, modules: list[str]) -> ShellResult:
         if environment.project.stack != "odoo":
             return ShellResult(output="update_modules is only meaningful for the odoo stack", exit_code=1)
         if not modules:
             return ShellResult(output="no modules specified, nothing to update", exit_code=0)
-        return self._exec(environment, f"odoo {self._ODOO_FLAGS} -u {shlex.quote(','.join(modules))} --stop-after-init")
+        return self._exec(environment, f"{self._ODOO_PATHS}odoo {self._ODOO_FLAGS} -u {shlex.quote(','.join(modules))} --stop-after-init --no-http")
 
     def set_maintenance_mode(self, environment, enabled: bool) -> None:
         environment.maintenance_mode = enabled
@@ -931,7 +978,7 @@ class DockerEngine:
 
     def neutralize(self, environment) -> ShellResult | None:
         if environment.project.stack == "odoo":
-            return self._exec(environment, f"odoo neutralize {self._ODOO_FLAGS}")
+            return self._exec(environment, f"{self._ODOO_PATHS}odoo neutralize {self._ODOO_FLAGS}")
         sql = getattr(self._runtime(environment), "staging_scrub_sql", "") or ""
         if not sql.strip():
             return None

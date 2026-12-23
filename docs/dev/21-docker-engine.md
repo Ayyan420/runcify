@@ -18,7 +18,7 @@ daemon of the machine it runs on, or to a remote server over SSH.
    is switched.
 5. Starts the new container on the private network only and probes its health
    path. Only a container that answers joins the proxy network and takes
-   traffic; then the old one is drained and removed.
+   traffic. For a few seconds both serve; a request that reaches the closing one is retried on the new one, so none is lost.
 6. A failed build, migration or health check removes the new container and
    leaves the running version serving. The error carries the container's output.
 
@@ -42,6 +42,11 @@ customer containers: set `DOCKER_PROXY_NETWORK` to Traefik's network
 | `IMAGES_KEPT` | `2` | built images kept per environment |
 | `DEPLOY_HEALTH_TIMEOUT_SECONDS` | `180` | how long a new version may take to answer |
 | `DEPLOY_BUILD_TIMEOUT_SECONDS` | `1800` | build time limit |
+| `DEPLOY_SWITCH_SECONDS` | `4` | how long both versions serve while the proxy notices the new one |
+| `TRAEFIK_CUSTOM_CERT_RESOLVER` | same as above | resolver for customers' own domains (needs an HTTP or TLS challenge) |
+| `TRAEFIK_DYNAMIC_VOLUME` | `runcify-traefik-dynamic` | volume uploaded certificates are written to |
+| `BACKUP_FILES_MAX_MB` | `2048` | largest `/data` folder a backup takes |
+| `ENGINE_VIA_WORKER` | `False` | `True` only for the web process: it asks the workers instead of using Docker |
 | `DEPLOY_PROBE_IMAGE` | `curlimages/curl` | image used to probe the new container |
 
 Remote servers: set the Server's command runner to "SSH + Docker CLI" with
@@ -61,15 +66,23 @@ customer workloads.
 * Staging and development environments with no traffic for `staging_sleep_hours` (Admin, platform settings) are stopped; Wake or a deploy starts them.
 * Each night dangling images and build cache older than a week are pruned on every active server. Volumes are never touched.
 
-## Not covered yet
+## Where work runs
 
-Slow-route statistics and request rate (they need a proxy access-log pipeline), and waking a sleeping
-environment by visiting its address (today: the Wake button or a deploy).
+* Short calls (logs, metrics, stop, start, delete): `deployment_engine/remote.py` sends them to the `ops` queue and waits for the answer.
+* Long work (copy production, restore, import, backup, restart, move): `environments/long_ops.py`. The page gets the real answer if it is quick, otherwise "started", and the project is notified if it fails later.
+
+## Data
+
+* Dumps and restores run with `docker exec` inside the environment's own database container (`deployment_engine/db_tools.py`), so they work on any server and the tool always matches the database.
+* A Postgres restore loads into a second database and swaps it in only when it loaded cleanly. A damaged file changes nothing.
+* A backup holds the database and everything the app keeps in `/data`. Files written anywhere else in a container are lost at the next deploy.
+* A copy of production for staging has Odoo's mail servers and scheduled jobs switched off before the app sees it. If it cannot be neutralised it is stopped.
+* A move to another server keeps the old copy until the new one works.
 
 ## Verified
 
-Against a real Docker daemon: clone, build, health-gated blue/green redeploy,
-a broken release rejected with the old version still serving, Postgres
-provisioning, dump and restore, stop and resume, shell target, Traefik labels,
-delete. The unit tests in `deployment_engine/test_docker_engine.py` cover the
-decision logic without needing Docker.
+`deployment_engine/test_docker_live.py` runs all of this against a real Docker and a real Traefik, in CI on every push:
+
+    RUNCIFY_LIVE_DOCKER=1 python manage.py test deployment_engine.test_docker_live
+
+Set `RUNCIFY_LIVE_SSH=user@host:port:/path/to/key` to deploy to another machine instead. `test_docker_engine.py` covers the decision logic without Docker.

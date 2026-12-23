@@ -122,3 +122,60 @@ class DatabaseToolTests(SimpleTestCase):
         with patch.object(b, "_resolve_docker_network", return_value=None), patch.object(b, "_run") as run, self.assertRaises(b.DatabaseBackupError):
             b.restore_database("postgres", "postgres://u:p@far/db", b"\\! touch /tmp/owned\n")
         run.assert_not_called()
+
+
+class FailedDeployTests(_ProjectFixtureTestCase):
+    def fail(self, env):
+        from environments.models import Deployment
+        from environments.tasks import run_deployment
+
+        deployment = Deployment.objects.create(environment=env, git_commit_sha="b" * 40, triggered_by="manual")
+        engine = MagicMock()
+        engine.deploy.side_effect = RuntimeError("Build failed:\n" + "npm error line\n" * 300)
+        with patch("environments.tasks.get_engine", return_value=engine):
+            run_deployment(str(deployment.pk))
+        deployment.refresh_from_db()
+        env.refresh_from_db()
+        return deployment
+
+    def test_a_long_build_error_is_kept_and_a_first_deploy_says_failed(self):
+        env = self.project.environments.get(kind="staging")
+        env.deployments.all().delete()
+        Environment.objects.filter(pk=env.pk).update(status="provisioning")
+        env.refresh_from_db()
+        deployment = self.fail(env)
+        self.assertEqual((deployment.status, env.status), ("failed", "failed"))
+        self.assertGreater(len(deployment.log_ref), 3000)
+        self.assertTrue(Notification.objects.filter(project=self.project, kind="deployment_failed").exists())
+
+    def test_a_later_failure_leaves_the_running_version_alone(self):
+        from environments.models import Deployment
+
+        env = self.project.environments.get(kind="staging")
+        Deployment.objects.create(environment=env, git_commit_sha="a" * 40, triggered_by="manual", status="succeeded")
+        Environment.objects.filter(pk=env.pk).update(status="running")
+        env.refresh_from_db()
+        self.fail(env)
+        self.assertEqual(env.status, "running")
+
+
+class BackupDownloadTests(_ProjectFixtureTestCase):
+    def test_a_backup_kept_in_a_local_folder_downloads_readable(self):
+        import io
+        import tempfile
+        import zipfile
+
+        from branding.models import PlatformConfig
+        from deployment_engine.database_backups import _wrap
+        from environments.backup_storage import get_backup_storage
+        from environments.models import BackupRecord
+
+        platform = PlatformConfig.objects.first() or PlatformConfig()
+        platform.backup_target, platform.backup_local_directory = "local_directory", tempfile.mkdtemp()
+        platform.save()
+        env = self.project.environments.get(kind="production")
+        key, size = get_backup_storage(platform).save(env, _wrap("postgres", "plain-sql", b"SELECT 42;"))
+        backup = BackupRecord.objects.create(environment=env, kind="manual", storage_key=key, size_bytes=size)
+        res = self.client.get(f"/api/environments/backups/{backup.id}/download/")
+        with zipfile.ZipFile(io.BytesIO(b"".join(res.streaming_content))) as z:
+            self.assertEqual(z.read("dump.sql"), b"SELECT 42;")

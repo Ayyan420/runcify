@@ -44,6 +44,8 @@ class Command(BaseCommand):
         check("Docker CLI installed", bool(docker), "Install Docker on the worker host.")
         if docker:
             ok = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+            buildx = subprocess.run(["docker", "buildx", "version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+            check("Docker buildx installed (builds need it)", buildx, "Install the docker-buildx-plugin package.")
             check("Docker daemon reachable", ok, "Start Docker, and give this user access to the socket.")
             if ok:
                 net = subprocess.run(["docker", "network", "inspect", settings_value("DOCKER_PROXY_NETWORK", "runcify-proxy")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0

@@ -57,10 +57,18 @@ def _cancel_superseded(deployment) -> None:
     record("deployment.cancelled", deployment, reason="superseded_by_newer_push")
 
 
+def mark_failed_if_never_ran(environment) -> None:
+    if environment.status == "provisioning" and not environment.deployments.filter(status="succeeded").exists():
+        environment.status = "failed"
+        environment.save(update_fields=["status"])
+
+
 def _fail_deployment(deployment, environment, reason, **metadata):
     # docs/dev/05-deployment-engine-adapter.md: a failed deploy must never
     # replace a healthy running environment -- we simply don't touch
     # environment.status here.
+    # The first deploy ever is different: nothing healthy exists, so say "failed" instead of leaving it on "provisioning" for good.
+    mark_failed_if_never_ran(environment)
     deployment.status = "failed"
     deployment.finished_at = timezone.now()
     if "error" in metadata:
@@ -187,6 +195,7 @@ def run_deployment(self, deployment_id):
         deployment.status = "failed"
         deployment.finished_at = timezone.now()
         deployment.log_ref = str(exc)
+        mark_failed_if_never_ran(environment)
         deployment.save(update_fields=["status", "finished_at", "log_ref"])
         record("deployment.failed", deployment, metadata={"error": str(exc)})
         raise

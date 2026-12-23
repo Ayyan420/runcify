@@ -92,4 +92,5 @@ urlpatterns = [
 
 # Uploaded branding pictures (logo, favicon, share image, team photos). They are few, small and public, so Django serves them itself and an
 # install needs no extra web server. Only this folder: nothing else under MEDIA_ROOT is ever public.
+urlpatterns += [path("favicon.ico", lambda request: redirect(f"{settings.FRONTEND_URL.rstrip('/')}/favicon.svg"))]
 urlpatterns += [path("media/branding/<path:path>", serve, {"document_root": settings.MEDIA_ROOT / "branding"})]

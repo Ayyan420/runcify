@@ -1,7 +1,8 @@
 // docs/dev/04-api-reference.md: thin fetch wrapper. Every mutating/auth'd
 // call goes through here so token attachment and refresh live in one place.
 
-const API_URL = import.meta.env.VITE_API_URL as string;
+// In production the console and the API share one address, so a built image works on any domain. Development sets a full URL.
+export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") || "/api";
 
 function getAccessToken() {
   return localStorage.getItem("access_token");

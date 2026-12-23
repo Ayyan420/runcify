@@ -104,14 +104,22 @@ services:
       - "traefik.enable=true"
       # Above every customer app, whatever hostnames those carry.
       - "traefik.http.routers.runcify-api.priority=100000"
-      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`))"
+      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (Path(`/favicon.ico`) || PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`))"
       - "traefik.http.routers.runcify-api.entrypoints=websecure"
       - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-api.loadbalancer.server.port=8000"
+      - "traefik.http.routers.runcify-api.service=runcify-api"
+      # Any other name: a customer app that is asleep. The API starts it and shows "waking up" meanwhile. A running app has its own route, which wins.
+      - "traefik.http.routers.runcify-wake.rule=HostRegexp(`^.+$`)"
+      - "traefik.http.routers.runcify-wake.priority=1"
+      - "traefik.http.routers.runcify-wake.entrypoints=websecure"
+      - "traefik.http.routers.runcify-wake.tls=true"
+      - "traefik.http.routers.runcify-wake.service=runcify-api"
     environment:
       TERM_GATEWAY_PUBLIC_URL: wss://${DOMAIN}/ws/term/
       # This process has no Docker access on purpose. Logs, metrics, stop and start are asked from the workers below.
       ENGINE_VIA_WORKER: "True"
+      WAKE_ON_VISIT: "True"
 
   # Builds, backups and scheduled jobs.
   celery-worker: &worker
@@ -187,8 +195,6 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-      args:
-        VITE_API_URL: https://${DOMAIN}
     restart: always
     networks:
       - traefik-public

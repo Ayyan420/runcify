@@ -125,14 +125,9 @@ async def _handle_process(process: asyncssh.SSHServerProcess) -> None:
     master_fd, slave_fd = pty.openpty()
     _set_pty_size(slave_fd, process.term_size)
 
-    exec_command = ["docker", "exec", "-it", "-u", target.exec_user, target.container_ref, "bash"]
-    if process.command:
-        exec_command += ["-lc", process.command]
-    else:
-        exec_command += ["-l"]
-
     child = await asyncio.create_subprocess_exec(
-        *exec_command,
+        *target.command(process.command or ""),
+        env=target.env,
         stdin=slave_fd,
         stdout=slave_fd,
         stderr=slave_fd,

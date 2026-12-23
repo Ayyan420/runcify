@@ -17,6 +17,10 @@ app.autodiscover_tasks(related_name="dedicated_migration_tasks")
 app.autodiscover_tasks(related_name="maintenance")
 app.autodiscover_tasks(related_name="monitoring")
 app.autodiscover_tasks(related_name="accesslog")
+app.autodiscover_tasks(related_name="waker")
+app.autodiscover_tasks(related_name="long_ops")
+app.conf.imports = ["deployment_engine.remote"]  # not a Django app of its own, so autodiscovery does not look there
+# A task in a file that is not listed here fails only in production ("unregistered task"). core/test_celery_tasks.py checks the list.
 
 # docs/dev/07-billing-state-machine.md: "nightly reconciliation job" --
 # expires trials, escalates past_due -> suspended, purges deleted grace

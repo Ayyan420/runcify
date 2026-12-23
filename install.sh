@@ -82,7 +82,12 @@ docker network inspect traefik-public >/dev/null 2>&1 || docker network create t
 compose() { docker compose -f docker-compose.prod.yml "$@"; }
 
 say "Building (a few minutes the first time)"
-compose build --quiet
+# A slow or shaky connection: what was downloaded is kept, so trying again goes on from there.
+for attempt in 1 2 3 4; do
+  compose build --quiet && break
+  [ "$attempt" -lt 4 ] || die "The images could not be built. Check the messages above and this server's internet connection, then run this again."
+  say "Trying the build again ($attempt)"
+done
 say "Starting"
 compose up -d --remove-orphans
 

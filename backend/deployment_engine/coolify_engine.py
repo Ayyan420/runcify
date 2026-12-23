@@ -586,6 +586,7 @@ class CoolifyEngine:
                 USER=parsed.username or "",
                 PASSWORD=parsed.password or "",
                 DB_NAME=parsed.path.lstrip("/"),
+                ODOO_ADDONS_PATHS=",".join(getattr(self._runtime(environment), "odoo_addons_paths", None) or []),
             )
         if database in ("none", "external", "minio"):
             return values

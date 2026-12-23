@@ -145,11 +145,11 @@ function OverviewTab({
 
   return (
     <div className="card card-pad">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
             <StatusPill status={env.status} />
-            <span className="muted">branch: {env.branch}</span>
+            <span className="muted" style={{ whiteSpace: "nowrap" }}>branch: {env.branch}</span>
           </div>
           {domain && (
             <a href={`https://${domain.hostname}`} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 600 }}>
@@ -158,7 +158,7 @@ function OverviewTab({
             </a>
           )}
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       {env.kind === "staging" && (
             <button
               className="btn btn-secondary"
@@ -1956,10 +1956,10 @@ function EnvironmentSettingsTab({ env }: { env: Environment }) {
   return (
     <div>
       <Note title="Environment variables and secrets">
-        They are passed to your app as environment variables and apply from the <strong>next deploy</strong>. Secret values are write-only: once saved they cannot be read back, only replaced. Names that front-end frameworks put into the built files (for example <code>NEXT_PUBLIC_</code> or <code>VITE_</code>) are readable by anyone who opens the site, so never put a secret under such a name.
+        They are passed to your app as environment variables and apply from the next deploy, or when you press <strong>Restart</strong> on the Overview. Secret values are write-only: once saved they cannot be read back, only replaced. Names that front-end frameworks put into the built files (for example <code>NEXT_PUBLIC_</code> or <code>VITE_</code>) are readable by anyone who opens the site, so never put a secret under such a name.
       </Note>
       <Note tone="warn" title="Staging is not a sandbox for real keys">
-        Outgoing email is blocked on staging, but a payment or webhook key could still reach the real service. Use test keys on staging and development.
+        Odoo's mail servers and scheduled jobs are switched off in a staging copy. Any other app sends e-mail and calls services exactly as it does in production: give it test keys here, or let it check <code>RUNCIFY_ENVIRONMENT_KIND</code>.
       </Note>
       {bulkMode ? (
         <form onSubmit={onBulkSave} className="card card-pad">
@@ -3594,6 +3594,9 @@ export function ProjectDetailPage() {
                 </div>
                 <div className={`tab ${tab === "team" ? "active" : ""}`} onClick={() => setTab("team")}>
                   <Users size={14} /> Team
+                </div>
+                <div className={`tab ${tab === "features" ? "active" : ""}`} onClick={() => setTab("features")}>
+                  <ListChecks size={14} /> Features
                 </div>
               </div>
 
