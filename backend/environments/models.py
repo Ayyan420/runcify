@@ -234,6 +234,12 @@ class BackupRecord(TimestampedModel):
     # without this flag there's no way to tell "this scheduled backup is
     # this week's designated survivor" from "just another daily one".
     is_weekly_marker = models.BooleanField(default=False)
+    # Second copy in another storage (PlatformConfig.backup_copy_target), made by environments/tasks.py.
+    copy_storage_key = models.CharField(max_length=500, blank=True)
+    copy_target = models.CharField(max_length=30, blank=True)
+    copied_at = models.DateTimeField(null=True, blank=True)
+    copy_verified_at = models.DateTimeField(null=True, blank=True)
+    copy_error = models.CharField(max_length=300, blank=True)
     verified_restored_at = models.DateTimeField(
         null=True,
         blank=True,

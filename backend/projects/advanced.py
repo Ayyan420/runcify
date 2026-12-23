@@ -398,3 +398,82 @@ class FeaturesView(APIView):
             row("Observe", "CPU and memory metrics and uptime alerts", "Live from the container.", True),
         ]
         return Response({"stack": project.stack, "plan": plan.name if plan else "", "role": role, "results": rows})
+
+
+class NotificationWebhooksView(APIView):
+    """GET list, POST {kind, url, label}, PATCH/DELETE <id>/: Slack, Discord or JSON addresses that also get this project's notifications. Owner, manager, admin."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _row(h):
+        # The address itself is a secret and is never sent back, only a hint of where it points.
+        from urllib.parse import urlparse
+
+        return {"id": str(h.id), "kind": h.kind, "label": h.label, "enabled": h.enabled,
+                "host": urlparse(h.url).hostname or "", "last_status": h.last_status,
+                "last_sent_at": h.last_sent_at.isoformat() if h.last_sent_at else None}
+
+    def _allowed(self, request, project):
+        return _can_manage_team(request.user, project)
+
+    def get(self, request, project_id):
+        project = _project(request, project_id)
+        return Response({"webhooks": [self._row(h) for h in project.webhooks.order_by("created_at")]})
+
+    def post(self, request, project_id):
+        from notifications.utils import _is_public_url
+
+        project = _project(request, project_id)
+        if not self._allowed(request, project):
+            return _err("forbidden", "Only an owner, manager or admin can add a webhook.", 403)
+        kind = request.data.get("kind", "generic")
+        url = str(request.data.get("url") or "").strip()
+        if kind not in ("slack", "discord", "generic"):
+            return _err("invalid_kind", "Kind must be slack, discord or generic.")
+        if not _is_public_url(url):
+            return _err("invalid_url", "Use a public https address.")
+        if project.webhooks.count() >= 5:
+            return _err("too_many", "A project can have up to 5 webhooks.")
+        h = project.webhooks.create(kind=kind, url=url, label=str(request.data.get("label") or "")[:80])
+        record("project.webhook_added", project, actor=request.user, kind=kind)
+        return Response(self._row(h), status=201)
+
+    def patch(self, request, project_id, webhook_id):
+        project = _project(request, project_id)
+        if not self._allowed(request, project):
+            return _err("forbidden", "Only an owner, manager or admin can change a webhook.", 403)
+        h = generics.get_object_or_404(project.webhooks, id=webhook_id)
+        if "enabled" in request.data:
+            h.enabled = bool(request.data["enabled"])
+        if "label" in request.data:
+            h.label = str(request.data["label"])[:80]
+        h.save(update_fields=["enabled", "label"])
+        return Response(self._row(h))
+
+    def delete(self, request, project_id, webhook_id):
+        project = _project(request, project_id)
+        if not self._allowed(request, project):
+            return _err("forbidden", "Only an owner, manager or admin can remove a webhook.", 403)
+        generics.get_object_or_404(project.webhooks, id=webhook_id).delete()
+        record("project.webhook_removed", project, actor=request.user)
+        return Response(status=204)
+
+
+class NotificationWebhookTestView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, project_id, webhook_id):
+        from notifications.models import Notification
+        from notifications.utils import send_webhooks
+
+        project = _project(request, project_id)
+        if not _can_manage_team(request.user, project):
+            return _err("forbidden", "Only an owner, manager or admin can test a webhook.", 403)
+        h = generics.get_object_or_404(project.webhooks, id=webhook_id)
+        # Not saved: a test must not show up in the project's notification bell.
+        n = Notification(project=project, kind="operator_message", severity="info",
+                         title="Test message from Runcify", message="If you can read this, the webhook works.")
+        send_webhooks(None, only=h, notification=n)
+        h.refresh_from_db()
+        return Response(NotificationWebhooksView._row(h))

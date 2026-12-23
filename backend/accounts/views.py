@@ -202,12 +202,31 @@ class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        return Response(self._payload(request.user))
+
+    def patch(self, request):
+        """Change first and last name (the only profile fields). Letters, spaces and common name marks; up to 60 characters."""
+        import re
+
         user = request.user
+        for field in ("first_name", "last_name"):
+            if field in request.data:
+                value = str(request.data[field] or "").strip()
+                if len(value) > 60 or re.search(r"[<>{}\\/@]", value):
+                    return Response({"error": {"code": "invalid_name", "message": "Names are up to 60 characters, without symbols like < > { } / @."}}, status=400)
+                setattr(user, field, value)
+        user.save(update_fields=["first_name", "last_name"])
+        return Response(self._payload(user))
+
+    @staticmethod
+    def _payload(user):
         workspace = user.owned_workspaces.first()
-        return Response(
+        return (
             {
                 "id": str(user.id),
                 "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
                 "email_verified": user.email_verified,
                 "workspace_name": workspace.name if workspace else None,
                 "is_staff": user.is_staff,

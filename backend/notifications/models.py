@@ -1,4 +1,5 @@
 from django.db import models
+from encrypted_model_fields.fields import EncryptedTextField
 
 from core.models import TimestampedModel
 from projects.models import Project
@@ -122,3 +123,21 @@ class Broadcast(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.audience})"
+
+
+class NotificationWebhook(TimestampedModel):
+    """A chat or HTTP address a project's notifications are also sent to (Slack, Discord or a plain JSON webhook)."""
+
+    KIND_CHOICES = [("slack", "Slack"), ("discord", "Discord"), ("generic", "Generic JSON")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="webhooks")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default="generic")
+    label = models.CharField(max_length=80, blank=True)
+    # The address is a secret (anyone holding it can post to the channel), so it is stored encrypted.
+    url = EncryptedTextField()
+    enabled = models.BooleanField(default=True)
+    last_status = models.CharField(max_length=200, blank=True)
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.project} -- {self.get_kind_display()} {self.label}".strip()

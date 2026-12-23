@@ -124,7 +124,7 @@ class PlatformConfigAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Deployment", {"fields": ["deployment_mode"]}),
         ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code", "trial_days"]}),
-        ("Backups", {"fields": ["backups_enabled", "backup_target", "backup_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled"]}),
+        ("Backups", {"fields": ["backups_enabled", "backup_target", "backup_local_directory", "backup_copy_target", "backup_copy_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled"]}),
         (
             "Runcify's own database backup",
             {

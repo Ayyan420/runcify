@@ -23,6 +23,8 @@ app.autodiscover_tasks(related_name="accesslog")
 # windows. Runs via celery-beat, per docs/install/05-runcify-app-deployment.md
 # ("never scale celery-beat beyond 1 replica").
 app.conf.beat_schedule = {
+    "environments-copy-backups": {"task": "environments.tasks.copy_backups_to_second_storage", "schedule": crontab(minute=20)},
+    "environments-verify-backup-copies": {"task": "environments.tasks.verify_backup_copies", "schedule": crontab(day_of_week="monday", hour=4, minute=10)},
     "infrastructure-refresh-snapshots": {"task": "infrastructure.tasks.refresh_snapshots", "schedule": crontab(minute="*/15")},
     "infrastructure-weekly-snapshots": {"task": "infrastructure.tasks.weekly_server_snapshots", "schedule": crontab(day_of_week="sunday", hour=3, minute=30)},
     "billing-nightly-reconciliation": {

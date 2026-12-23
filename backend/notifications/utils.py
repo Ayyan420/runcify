@@ -59,8 +59,54 @@ def notify_project(project, kind: str, title: str, message: str = "", severity: 
     Also emails the project's owner and admins once the surrounding transaction commits, unless they opted out.
     """
     n = Notification.objects.create(project=project, kind=kind, severity=severity, title=title, message=message)
-    if kind not in ALREADY_EMAILED:
-        from notifications.tasks import email_notification
+    from notifications.tasks import email_notification, webhook_notification
 
+    if kind not in ALREADY_EMAILED:
         transaction.on_commit(lambda: email_notification.delay(str(n.id)))
+    transaction.on_commit(lambda: webhook_notification.delay(str(n.id)))
     return n
+
+
+def _is_public_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    from environments.monitoring import _is_public_host
+
+    parts = urlparse(url)
+    return parts.scheme == "https" and bool(parts.hostname) and _is_public_host(parts.hostname)
+
+
+def webhook_body(kind: str, n: Notification) -> dict:
+    text = f"[{n.project.name}] {n.title}" + (f"\n{n.message}" if n.message else "")
+    if kind == "slack":
+        return {"text": text}
+    if kind == "discord":
+        return {"content": text[:1900]}
+    return {"project": n.project.name, "kind": n.kind, "severity": n.severity, "title": n.title, "message": n.message}
+
+
+def send_webhooks(notification_id, only=None, notification=None) -> int:
+    """Post one notification to every enabled webhook of its project. Only https and public addresses are called."""
+    import requests
+    from django.utils import timezone
+
+    from notifications.models import NotificationWebhook
+
+    n = notification or Notification.objects.select_related("project").filter(pk=notification_id).first()
+    if not n:
+        return 0
+    sent = 0
+    hooks = [only] if only else NotificationWebhook.objects.filter(project=n.project, enabled=True)
+    for hook in hooks:
+        try:
+            if not _is_public_url(hook.url):
+                status = "blocked: the address must be https and public"
+            else:
+                r = requests.post(hook.url, json=webhook_body(hook.kind, n), timeout=8, allow_redirects=False)
+                status = f"ok {r.status_code}" if r.status_code < 300 else f"failed {r.status_code}"
+                sent += r.status_code < 300
+        except Exception as exc:
+            log.warning("webhook delivery failed: %s", type(exc).__name__)
+            status = f"failed: {type(exc).__name__}"
+        NotificationWebhook.objects.filter(pk=hook.pk).update(last_status=status[:200], last_sent_at=timezone.now())
+    return sent

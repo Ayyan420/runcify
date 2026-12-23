@@ -12,6 +12,39 @@ import { Skeleton } from "../components/Skeleton";
 import { StatusPill } from "../components/StatusPill";
 import { useToast } from "../context/ToastContext";
 
+function ProfileCard() {
+  const toast = useToast();
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    auth.me().then((me) => { setFirst(me.first_name ?? ""); setLast(me.last_name ?? ""); setEmail(me.email); }).catch(() => {});
+  }, []);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await auth.updateProfile(first, last);
+      toast("Profile saved", "success");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save your name.");
+    }
+  };
+  return (
+    <div className="card card-pad">
+      <h2 style={{ marginBottom: 14 }}>Your profile</h2>
+      <form onSubmit={save}>
+        <div className="form-field"><label>E-mail</label><input className="input" value={email} disabled /></div>
+        <div className="form-field"><label>First name</label><input className="input" maxLength={60} value={first} onChange={(e) => setFirst(e.target.value)} /></div>
+        <div className="form-field"><label>Last name</label><input className="input" maxLength={60} value={last} onChange={(e) => setLast(e.target.value)} /></div>
+        {error && <p className="form-error">{error}</p>}
+        <button className="btn btn-primary btn-sm">Save profile</button>
+      </form>
+    </div>
+  );
+}
+
 function ChangePasswordCard() {
   const toast = useToast();
   const [current, setCurrent] = useState("");
@@ -455,6 +488,7 @@ export function SettingsPage() {
             )}
           </div>
 
+          <ProfileCard />
           <ChangePasswordCard />
         </div>
 

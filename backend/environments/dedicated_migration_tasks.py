@@ -34,7 +34,7 @@ from branding.alerts import alert_operator
 from branding.models import PlatformConfig
 from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
-from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.backup_storage import BackupStorageError, checksum, get_backup_storage, read_backup
 from environments.models import BackupRecord, Deployment, Environment
 from notifications.utils import notify_project
 
@@ -197,8 +197,8 @@ def resume_dedicated_migration_deploy_wait(self, environment_id, deployment_id, 
             # re-read them from the pre_migration backup this same
             # migration created before tearing down the old container.
             backup = BackupRecord.objects.filter(environment=environment, kind="pre_migration").order_by("-created_at").first()
-            storage = get_backup_storage(PlatformConfig.objects.first())
-            data = storage.read(backup.storage_key)
+            platform = PlatformConfig.objects.first()
+            data = read_backup(platform, backup, get_backup_storage(platform))
             _finish_dedicated_migration(
                 engine, environment, migration_deployment, handle, data, original_server_id, migration_deployment.git_commit_sha
             )

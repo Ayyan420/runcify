@@ -12,6 +12,7 @@ import time
 from datetime import timedelta
 
 from celery import shared_task
+from django.db.models import Q
 from django.utils import timezone
 
 from audit.models import record
@@ -398,3 +399,67 @@ def run_scheduled_backups():
                     record("backup.scheduled", backup)
 
         _prune_scheduled_backups(environment, plan, storage)
+
+
+@shared_task
+def copy_backups_to_second_storage(limit: int = 25) -> int:
+    """Copy backups that have no second copy yet to PlatformConfig.backup_copy_target. Failures are noted and retried next run."""
+    from branding.models import PlatformConfig
+    from environments.backup_storage import BackupStorageError, checksum, get_copy_storage
+
+    platform = PlatformConfig.objects.first()
+    if not platform:
+        return 0
+    try:
+        second = get_copy_storage(platform)
+    except BackupStorageError:
+        return 0
+    if second is None:
+        return 0
+    primary = get_backup_storage(platform)
+    done = 0
+    todo = BackupRecord.objects.filter(copied_at__isnull=True).exclude(storage_key="").select_related("environment").order_by("created_at")[:limit]
+    for b in todo:
+        try:
+            data = primary.read(b.storage_key)
+            if b.checksum and checksum(data) != b.checksum:
+                raise BackupStorageError("The main copy does not match its checksum.")
+            key, _ = second.save(b.environment, data)
+            b.copy_storage_key, b.copy_target, b.copied_at, b.copy_error = key, platform.backup_copy_target, timezone.now(), ""
+            done += 1
+        except Exception as exc:  # noqa: BLE001 -- one bad backup must not stop the others
+            b.copy_error = str(exc)[:300]
+        b.save(update_fields=["copy_storage_key", "copy_target", "copied_at", "copy_error"])
+    return done
+
+
+@shared_task
+def verify_backup_copies(limit: int = 25) -> int:
+    """Weekly: read the second copies back and compare their checksum. A bad copy is cleared so it is copied again."""
+    from branding.models import PlatformConfig
+    from environments.backup_storage import BackupStorageError, checksum, get_copy_storage
+
+    platform = PlatformConfig.objects.first()
+    try:
+        second = get_copy_storage(platform) if platform else None
+    except BackupStorageError:
+        return 0
+    if second is None:
+        return 0
+    cutoff = timezone.now() - timedelta(days=7)
+    good = 0
+    qs = BackupRecord.objects.filter(copied_at__isnull=False).exclude(checksum="").filter(
+        Q(copy_verified_at__isnull=True) | Q(copy_verified_at__lt=cutoff)
+    )[:limit]
+    for b in qs:
+        try:
+            ok = checksum(second.read(b.copy_storage_key)) == b.checksum
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            b.copy_verified_at, b.copy_error = timezone.now(), ""
+            good += 1
+        else:
+            b.copied_at, b.copy_verified_at, b.copy_error = None, None, "The second copy failed its check and will be copied again."
+        b.save(update_fields=["copied_at", "copy_verified_at", "copy_error"])
+    return good

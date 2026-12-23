@@ -14,6 +14,8 @@ from environments.views import (
     EnvironmentBackupListCreateView,
     BackupAccessView,
     BackupDownloadView,
+    BackupChunkFinishView,
+    BackupChunkUploadView,
     BackupInspectImportView,
     BackupImportToProductionRequestView,
     BackupImportExecuteView,
@@ -88,6 +90,9 @@ urlpatterns = [
         EnvironmentBackupListCreateView.as_view(),
         name="environment-backup-list-create",
     ),
+    path("<uuid:environment_id>/backups/upload/", BackupChunkUploadView.as_view(), name="backup-chunk-start"),
+    path("<uuid:environment_id>/backups/upload/<str:upload_id>/", BackupChunkUploadView.as_view(), name="backup-chunk"),
+    path("<uuid:environment_id>/backups/upload/<str:upload_id>/finish/", BackupChunkFinishView.as_view(), name="backup-chunk-finish"),
     path(
         "<uuid:environment_id>/backups/inspect-import/",
         BackupInspectImportView.as_view(),

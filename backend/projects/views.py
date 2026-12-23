@@ -370,6 +370,7 @@ class ProjectRuntimeConfigView(APIView):
         project = self.get_project(request, project_id)
         config = getattr(project, "runtime_config", None)
         if not config:
+            from projects.models import ProjectRuntimeConfig
             from projects.serializers import runtime_defaults_for_stack
             from projects.models import ProjectRuntimeConfig
 
@@ -385,6 +386,7 @@ class ProjectRuntimeConfigView(APIView):
             return Response({"error": {"code": "forbidden", "message": "Only owners/admins can update project runtime settings."}}, status=403)
         config = getattr(project, "runtime_config", None)
         if not config:
+            from projects.models import ProjectRuntimeConfig
             from projects.serializers import runtime_defaults_for_stack
 
             config = ProjectRuntimeConfig.objects.create(project=project, **runtime_defaults_for_stack(project.stack))

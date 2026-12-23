@@ -39,6 +39,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
 import { billing, environments as environmentsApi, projects as projectsApi, support as supportApi } from "../api/endpoints";
+import type { Webhook } from "../api/endpoints";
 import type { CustomRole, EnterpriseInfo } from "../api/types";
 import type {
   Backup,
@@ -878,6 +879,7 @@ function BackupsTab({
   const [importTargetEnvId, setImportTargetEnvId] = useState<string>(environmentId);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const [uploadFraction, setUploadFraction] = useState(0);
   const [inspectResult, setInspectResult] = useState<InspectImportResponse | null>(null);
   const [importStep, setImportStep] = useState<"upload" | "otp">("upload");
   const [importOtpCode, setImportOtpCode] = useState("");
@@ -1006,8 +1008,9 @@ function BackupsTab({
     setImportStep("upload");
     setImportOtpCode("");
     setImportConfirmed(false);
+    setUploadFraction(0);
     try {
-      const res = await environmentsApi.inspectDatabaseImport(environmentId, file, importTargetEnvId);
+      const res = await environmentsApi.uploadDatabaseImport(environmentId, file, importTargetEnvId, setUploadFraction);
       setInspectResult(res);
     } catch (err) {
       setImportError(
@@ -1402,7 +1405,16 @@ function BackupsTab({
             {inspecting && (
               <div style={{ textAlign: "center", padding: "12px 0", color: "var(--brand)" }}>
                 <RefreshCw size={18} className="spin" style={{ display: "inline-block", verticalAlign: "middle", marginRight: 8 }} />
-                <span style={{ fontSize: "0.85rem" }}>Analyzing archive structure, database engine & table signatures…</span>
+                <span style={{ fontSize: "0.85rem" }}>
+                  {uploadFraction < 1
+                    ? `Uploading ${Math.round(uploadFraction * 100)}% — you can keep this page open, a dropped piece is retried`
+                    : "Analyzing archive structure, database engine & table signatures…"}
+                </span>
+                {uploadFraction < 1 && (
+                  <div className="progress-bar" style={{ marginTop: 8 }}>
+                    <div style={{ width: `${Math.round(uploadFraction * 100)}%`, height: 6, background: "var(--brand)", borderRadius: 3, transition: "width .2s" }} />
+                  </div>
+                )}
               </div>
             )}
 
@@ -2359,6 +2371,44 @@ function RoleMatrix() {
   );
 }
 
+function WebhooksCard({ projectId }: { projectId: string }) {
+  const toast = useToast();
+  const [hooks, setHooks] = useState<Webhook[] | null>(null);
+  const [kind, setKind] = useState("slack");
+  const [url, setUrl] = useState("");
+  const [label, setLabel] = useState("");
+  const load = () => projectsApi.webhooks(projectId).then((d) => setHooks(d.webhooks)).catch(() => setHooks(null));
+  useEffect(() => { load(); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!hooks) return null;
+  const fail = (err: unknown) => toast(err instanceof ApiError ? err.message : "Something went wrong.", "error");
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try { await projectsApi.addWebhook(projectId, kind, url, label); setUrl(""); setLabel(""); toast("Webhook added", "success"); load(); } catch (err) { fail(err); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 24 }}>
+      <h3 style={{ marginTop: 0 }}>Chat and webhook alerts</h3>
+      <p className="muted">Also send this project's notifications (failed backups, failed deploys, alerts, payments) to Slack, Discord or any web address that accepts JSON. The address is stored encrypted and never shown again. Only https addresses on the public internet work.</p>
+      {hooks.map((h) => (
+        <div key={h.id} className="check-row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <span>{h.kind} · {h.label || h.host} <span className="muted small">({h.host}){h.last_status ? ` · last: ${h.last_status}` : ""}</span></span>
+          <span style={{ display: "flex", gap: 6 }}>
+            <button className="btn btn-sm" type="button" onClick={async () => { try { const r = await projectsApi.testWebhook(projectId, h.id); toast(`Test: ${r.last_status}`, r.last_status.startsWith("ok") ? "success" : "error"); load(); } catch (err) { fail(err); } }}>Send test</button>
+            <button className="btn btn-sm" type="button" onClick={async () => { try { await projectsApi.setWebhook(projectId, h.id, !h.enabled); load(); } catch (err) { fail(err); } }}>{h.enabled ? "Pause" : "Resume"}</button>
+            <button className="btn btn-sm" type="button" onClick={async () => { try { await projectsApi.removeWebhook(projectId, h.id); load(); } catch (err) { fail(err); } }}>Remove</button>
+          </span>
+        </div>
+      ))}
+      <form onSubmit={add} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+        <select value={kind} onChange={(e) => setKind(e.target.value)}><option value="slack">Slack</option><option value="discord">Discord</option><option value="generic">Generic JSON</option></select>
+        <input placeholder="https://hooks.slack.com/…" value={url} onChange={(e) => setUrl(e.target.value)} required style={{ flex: "1 1 260px" }} />
+        <input placeholder="Label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} style={{ flex: "0 1 160px" }} />
+        <button className="btn btn-sm btn-primary">Add webhook</button>
+      </form>
+    </div>
+  );
+}
+
 function StagingAccessCard({ projectId }: { projectId: string }) {
   const toast = useToast();
   const [data, setData] = useState<{ restrict: boolean; members: { user_id: string; email: string; role: string; allowed: boolean }[] } | null>(null);
@@ -2583,6 +2633,7 @@ function TeamTab({ projectId }: { projectId: string }) {
       </div>
 
       <StagingAccessCard projectId={projectId} />
+      <WebhooksCard projectId={projectId} />
       <GithubCollaboratorsCard projectId={projectId} />
       <RoleMatrix />
 

@@ -95,7 +95,7 @@ def detect_stack_from_repo(
             return "postgres"
         if any(m in req_l for m in ["mysqlclient", "pymysql", "mysql-connector"]):
             return "mysql"
-        if any(d in req_l for m in ["pymongo", "motor"]):
+        if any(m in req_l for m in ["pymongo", "motor"]):
             return "mongodb"
         if any(r in req_l for r in ["redis", "valkey", "django-redis"]):
             return "valkey"

@@ -106,9 +106,15 @@ export const auth = {
     ),
 
   me: () =>
-    apiFetch<{ id: string; email: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
+    apiFetch<{ id: string; email: string; first_name?: string; last_name?: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
       "/auth/me/"
     ),
+
+  updateProfile: (first_name: string, last_name: string) =>
+    apiFetch<{ first_name: string; last_name: string }>("/auth/me/", {
+      method: "PATCH",
+      body: JSON.stringify({ first_name, last_name }),
+    }),
 
   changePassword: (current_password: string, new_password: string) =>
     apiFetch<{ changed: boolean }>("/auth/change-password/", {
@@ -228,6 +234,11 @@ export const projects = {
   features: (id: string) => apiFetch<{ stack: string; plan: string; role: string; results: { group: string; title: string; text: string; enabled: boolean; why: string }[] }>(`/projects/${id}/features/`),
   revision: (id: string) => apiFetch<{ pinned: boolean; image: string; commit: string; message: string; deployed: string | null }>(`/projects/${id}/revision/`),
   setRevision: (id: string, pinned: boolean) => apiFetch<{ pinned: boolean }>(`/projects/${id}/revision/`, { method: "POST", body: JSON.stringify({ pinned }) }),
+  webhooks: (id: string) => apiFetch<{ webhooks: Webhook[] }>(`/projects/${id}/webhooks/`),
+  addWebhook: (id: string, kind: string, url: string, label: string) => apiFetch<Webhook>(`/projects/${id}/webhooks/`, { method: "POST", body: JSON.stringify({ kind, url, label }) }),
+  setWebhook: (id: string, hook: string, enabled: boolean) => apiFetch<Webhook>(`/projects/${id}/webhooks/${hook}/`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
+  removeWebhook: (id: string, hook: string) => apiFetch<void>(`/projects/${id}/webhooks/${hook}/`, { method: "DELETE" }),
+  testWebhook: (id: string, hook: string) => apiFetch<Webhook>(`/projects/${id}/webhooks/${hook}/test/`, { method: "POST" }),
   stagingAccess: (id: string) => apiFetch<{ restrict: boolean; members: { user_id: string; email: string; role: string; allowed: boolean }[] }>(`/projects/${id}/staging-access/`),
   setStagingAccess: (id: string, restrict: boolean, user_ids: string[]) => apiFetch<{ restrict: boolean }>(`/projects/${id}/staging-access/`, { method: "POST", body: JSON.stringify({ restrict, user_ids }) }),
   collaborators: (id: string) => apiFetch<{ connected: boolean; repo?: string; error: string; results: { username: string; permission: "push" | "pull"; state: "added" | "invited"; avatar: string }[] }>(`/projects/${id}/github-collaborators/`),
@@ -446,6 +457,40 @@ export const environments = {
     });
   },
 
+  /** Sends a big dump in 2 MB pieces (resumable by the server, retried here) and reports progress 0..1. */
+  uploadDatabaseImport: async (
+    environmentId: string,
+    file: File,
+    targetEnvironmentId?: string,
+    onProgress?: (fraction: number) => void,
+  ) => {
+    const base = `/environments/${environmentId}/backups/upload/`;
+    const start = await apiFetch<{ upload_id: string; chunk_size: number }>(base, {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, size: file.size, target_environment_id: targetEnvironmentId ?? "" }),
+    });
+    const pieces = Math.max(1, Math.ceil(file.size / start.chunk_size));
+    for (let i = 0; i < pieces; i++) {
+      const blob = file.slice(i * start.chunk_size, (i + 1) * start.chunk_size);
+      let attempt = 0;
+      for (;;) {
+        try {
+          await apiFetch(`${base}${start.upload_id}/?index=${i}`, {
+            method: "PUT",
+            body: blob,
+            headers: { "Content-Type": "application/octet-stream" },
+          });
+          break;
+        } catch (err) {
+          if (++attempt >= 4) throw err;
+          await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      }
+      onProgress?.((i + 1) / pieces);
+    }
+    return apiFetch<InspectImportResponse>(`${base}${start.upload_id}/finish/`, { method: "POST" });
+  },
+
   requestImportToProduction: (environmentId: string, importToken: string, targetEnvironmentId: string) =>
     apiFetch<{ sent: boolean; sent_to: string }>(`/environments/${environmentId}/backups/import-to-production/request/`, {
       method: "POST",
@@ -620,3 +665,5 @@ export const operator = {
   ticket: (id: string) => apiFetch<any>(`/operator/tickets/${id}/`),
   replyTicket: (id: string, body: string, close: boolean) => apiFetch<{ status: string }>(`/operator/tickets/${id}/reply/`, { method: "POST", body: JSON.stringify({ body, close }) }),
 };
+
+export interface Webhook { id: string; kind: "slack" | "discord" | "generic"; label: string; enabled: boolean; host: string; last_status: string; last_sent_at: string | null }

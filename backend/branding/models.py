@@ -285,6 +285,12 @@ class PlatformConfig(TimestampedModel):
     backups_enabled = models.BooleanField(default=True)
     backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="local_directory")
     backup_local_directory = models.CharField(max_length=500, blank=True)
+    # A second copy of every backup in a different place, so losing one storage does not lose the backups.
+    backup_copy_target = models.CharField(
+        max_length=30, blank=True, choices=BACKUP_TARGET_CHOICES,
+        help_text="Leave empty for no second copy. Must differ from the main backup target.",
+    )
+    backup_copy_local_directory = models.CharField(max_length=500, blank=True)
     backup_times_utc = models.JSONField(default=list, blank=True)
     customer_downloads_enabled = models.BooleanField(default=True)
     staging_restore_enabled = models.BooleanField(default=True)

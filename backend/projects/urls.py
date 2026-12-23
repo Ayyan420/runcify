@@ -5,7 +5,7 @@ from environments.views import (
     ProjectEnvironmentListView,
     ProjectStagingEnvironmentCreateView,
 )
-from projects.advanced import FeaturesView, GithubCollaboratorsView, GithubUserSearchView, RevisionView, StagingAccessView, ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
+from projects.advanced import FeaturesView, NotificationWebhooksView, NotificationWebhookTestView, GithubCollaboratorsView, GithubUserSearchView, RevisionView, StagingAccessView, ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
 from projects.views import (
     ProjectCloneView,
     ProjectDeleteRequestView,
@@ -37,6 +37,9 @@ urlpatterns = [
     path("<uuid:project_id>/github-status/", ProjectGithubStatusView.as_view(), name="project-github-status"),
     path("<uuid:project_id>/features/", FeaturesView.as_view(), name="project-features"),
     path("<uuid:project_id>/revision/", RevisionView.as_view(), name="project-revision"),
+    path("<uuid:project_id>/webhooks/", NotificationWebhooksView.as_view(), name="project-webhooks"),
+    path("<uuid:project_id>/webhooks/<uuid:webhook_id>/", NotificationWebhooksView.as_view(), name="project-webhook"),
+    path("<uuid:project_id>/webhooks/<uuid:webhook_id>/test/", NotificationWebhookTestView.as_view(), name="project-webhook-test"),
     path("<uuid:project_id>/staging-access/", StagingAccessView.as_view(), name="project-staging-access"),
     path("<uuid:project_id>/github-collaborators/", GithubCollaboratorsView.as_view(), name="project-github-collaborators"),
     path("<uuid:project_id>/github-collaborators/<str:username>/", GithubCollaboratorsView.as_view(), name="project-github-collaborator"),

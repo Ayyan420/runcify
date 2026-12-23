@@ -372,6 +372,22 @@ class EncryptedBackupStorage:
         self.inner.delete(storage_key)
 
 
+def get_copy_storage(platform):
+    """Storage for the second copy, or None when no second copy is set up (or it equals the main target)."""
+    target = getattr(platform, "backup_copy_target", "") or ""
+    if not target or target == (getattr(platform, "backup_target", "") or "local_directory"):
+        return None
+    if target == "local_directory":
+        inner = LocalDirectoryBackupStorage(getattr(platform, "backup_copy_local_directory", "") or "")
+    elif target == "s3":
+        inner = S3BackupStorage(_credentials("s3"))
+    elif target == "google_drive":
+        inner = GoogleDriveBackupStorage(_credentials("google_drive"))
+    else:
+        raise BackupStorageError(f"Unknown backup copy target '{target}'.")
+    return EncryptedBackupStorage(inner)
+
+
 def get_backup_storage(platform):
     """
     Returns the storage backend for `platform.backup_target`, or raises
@@ -392,3 +408,16 @@ def get_backup_storage(platform):
 
 def checksum(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def read_backup(platform, backup, storage=None) -> bytes:
+    """Read a backup from the main storage; if that fails and a second copy exists, read the copy instead."""
+    storage = storage or get_backup_storage(platform)
+    try:
+        return storage.read(backup.storage_key)
+    except Exception as first:  # noqa: BLE001
+        if backup.copied_at and backup.copy_storage_key:
+            second = get_copy_storage(platform)
+            if second is not None:
+                return second.read(backup.copy_storage_key)
+        raise first

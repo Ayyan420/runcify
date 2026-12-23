@@ -18,7 +18,7 @@ from core.otp import generate_otp, verify_otp
 from deployment_engine.adapter import get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
-from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.backup_storage import BackupStorageError, checksum, get_backup_storage, read_backup
 from environments.db_inspection import (
     delete_temp_import,
     get_temp_import,
@@ -724,7 +724,7 @@ def _execute_backup_restore(backup, target):
         if backup.storage_key:
             platform = PlatformConfig.objects.first()
             storage = get_backup_storage(platform)
-            engine.restore_data(target, storage.read(backup.storage_key))
+            engine.restore_data(target, read_backup(platform, backup, storage))
         target.status = "running"
         target.container_ref = handle.container_ref
         target.save(update_fields=["status", "container_ref"])
@@ -941,6 +941,166 @@ class BackupInspectImportView(APIView):
                     "id": str(target_env.id),
                     "name": target_env.branch,
                     "kind": target_env.kind,
+                    "requires_otp": target_env.kind == "production",
+                },
+            }
+        )
+
+
+def _chunk_dir():
+    from environments.db_inspection import TEMP_IMPORT_DIR
+
+    return TEMP_IMPORT_DIR / "chunks"
+
+
+def _chunk_meta(request, env, upload_id):
+    meta = cache.get(f"chunk_upload:{upload_id}")
+    if not meta or meta.get("environment") != str(env.id) or meta.get("user") != request.user.pk:
+        return None
+    return meta
+
+
+from django.core.cache import cache  # noqa: E402
+
+
+class BackupChunkUploadView(APIView):
+    """
+    Upload a big dump in pieces, so a dropped connection costs one piece and not the whole file.
+
+    POST   backups/upload/                    {filename, size}      -> {upload_id, chunk_size}
+    PUT    backups/upload/<upload_id>/?index=N   raw bytes          -> {received, bytes}
+    POST   backups/upload/<upload_id>/finish/                       -> same answer as inspect-import
+    GET    backups/upload/<upload_id>/                              -> {received: [..], bytes}  (to resume)
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    CHUNK_SIZE = 2 * 1024 * 1024  # stays under Django's 2.5 MB request-body limit
+    MAX_BYTES = 20 * 1024 * 1024 * 1024
+    TTL = 6 * 3600
+
+    def _env(self, request, environment_id):
+        env = get_object_or_404(
+            Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id
+        )
+        _require_backup_access(request.user, env.project)
+        return env
+
+    def _guard(self, request, env):
+        if not _can_operate(request.user, env):
+            return _deny("You do not have permission to import backups for this environment.")
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
+        return None
+
+    def post(self, request, environment_id):
+        import secrets as _secrets
+
+        env = self._env(request, environment_id)
+        denied = self._guard(request, env)
+        if denied:
+            return denied
+        try:
+            size = int(request.data.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        name = str(request.data.get("filename") or "").strip()[:200]
+        if not name or size <= 0 or size > self.MAX_BYTES:
+            return Response(
+                {"error": {"code": "invalid_upload", "message": "Give a file name and a size between 1 byte and 20 GB."}},
+                status=400,
+            )
+        upload_id = _secrets.token_urlsafe(24)
+        _chunk_dir().joinpath(upload_id).mkdir(parents=True, exist_ok=True)
+        cache.set(
+            f"chunk_upload:{upload_id}",
+            {"environment": str(env.id), "user": request.user.pk, "filename": name, "size": size,
+             "chunk_size": self.CHUNK_SIZE, "target": request.data.get("target_environment_id") or ""},
+            timeout=self.TTL,
+        )
+        return Response({"upload_id": upload_id, "chunk_size": self.CHUNK_SIZE}, status=201)
+
+    def get(self, request, environment_id, upload_id):
+        env = self._env(request, environment_id)
+        meta = _chunk_meta(request, env, upload_id)
+        if not meta:
+            return Response({"error": {"code": "upload_not_found", "message": "This upload has expired. Start again."}}, status=404)
+        parts = sorted(int(p.name) for p in _chunk_dir().joinpath(upload_id).glob("*") if p.name.isdigit())
+        total = sum(_chunk_dir().joinpath(upload_id, str(i)).stat().st_size for i in parts)
+        return Response({"received": parts, "bytes": total, "size": meta["size"], "chunk_size": meta["chunk_size"]})
+
+    def put(self, request, environment_id, upload_id):
+        env = self._env(request, environment_id)
+        denied = self._guard(request, env)
+        if denied:
+            return denied
+        meta = _chunk_meta(request, env, upload_id)
+        if not meta:
+            return Response({"error": {"code": "upload_not_found", "message": "This upload has expired. Start again."}}, status=404)
+        try:
+            index = int(request.query_params.get("index", ""))
+        except ValueError:
+            index = -1
+        pieces = -(-meta["size"] // meta["chunk_size"])
+        if index < 0 or index >= pieces:
+            return Response({"error": {"code": "invalid_chunk", "message": "That piece number is out of range."}}, status=400)
+        body = request.body
+        expected = meta["chunk_size"] if index < pieces - 1 else meta["size"] - meta["chunk_size"] * (pieces - 1)
+        if len(body) != expected:
+            return Response(
+                {"error": {"code": "invalid_chunk", "message": f"Piece {index} should be {expected} bytes, got {len(body)}."}},
+                status=400,
+            )
+        _chunk_dir().joinpath(upload_id, str(index)).write_bytes(body)
+        done = sum(1 for p in _chunk_dir().joinpath(upload_id).glob("*") if p.name.isdigit())
+        return Response({"received": index, "pieces_done": done, "pieces_total": pieces})
+
+
+class BackupChunkFinishView(BackupChunkUploadView):
+    def post(self, request, environment_id, upload_id):
+        import shutil
+
+        env = self._env(request, environment_id)
+        denied = self._guard(request, env)
+        if denied:
+            return denied
+        meta = _chunk_meta(request, env, upload_id)
+        if not meta:
+            return Response({"error": {"code": "upload_not_found", "message": "This upload has expired. Start again."}}, status=404)
+        folder = _chunk_dir() / upload_id
+        pieces = -(-meta["size"] // meta["chunk_size"])
+        missing = [i for i in range(pieces) if not (folder / str(i)).exists()]
+        if missing:
+            return Response(
+                {"error": {"code": "upload_incomplete", "message": f"{len(missing)} piece(s) are still missing.", "details": {"missing": missing[:50]}}},
+                status=400,
+            )
+        joined = folder / "joined.bin"
+        with open(joined, "wb") as out:
+            for i in range(pieces):
+                with open(folder / str(i), "rb") as part:
+                    shutil.copyfileobj(part, out, 1024 * 1024)
+        try:
+            with open(joined, "rb") as fh:
+                inspection = inspect_database_file(fh, meta["filename"], target_project=env.project)
+                if not inspection["is_valid"]:
+                    return Response(
+                        {"error": {"code": "invalid_database_file", "message": inspection["error"], "details": inspection}},
+                        status=400,
+                    )
+                import_token = save_temp_import(fh, meta["filename"], inspection)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+            cache.delete(f"chunk_upload:{upload_id}")
+        target_env = (
+            Environment.objects.for_user(request.user).filter(pk=meta["target"] or env.pk, project=env.project).first() or env
+        )
+        return Response(
+            {
+                "valid": True,
+                "import_token": import_token,
+                "inspection": inspection,
+                "target_environment": {
+                    "id": str(target_env.id), "name": target_env.branch, "kind": target_env.kind,
                     "requires_otp": target_env.kind == "production",
                 },
             }
