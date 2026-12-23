@@ -9,8 +9,8 @@ jobs:
   frontend-typecheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - name: Install dependencies
@@ -62,9 +62,9 @@ jobs:
       VALKEY_URL: redis://localhost:6379/0
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -122,8 +122,8 @@ jobs:
       RUNCIFY_LIVE_DOCKER: "1"
       RUNCIFY_LIVE_ODOO: ${{ matrix.odoo }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -131,4 +131,10 @@ jobs:
       - run: pip install -r backend/requirements.txt
       - name: ${{ matrix.tests }} ${{ matrix.odoo }}
         working-directory: backend
-        run: python manage.py test deployment_engine.test_docker_live.LiveDockerTests.${{ matrix.tests }}
+        shell: bash
+        run: |
+          python manage.py test deployment_engine.test_docker_live.LiveDockerTests.${{ matrix.tests }} 2>&1 | tee /tmp/out.txt
+          code=${PIPESTATUS[0]}
+          # The reason goes on the run's summary page, so nobody has to dig through the log for it.
+          if [ "$code" != 0 ]; then echo "::error title=${{ matrix.tests }} ${{ matrix.odoo }}::$(grep -v '^$' /tmp/out.txt | tail -c 3500 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"; fi
+          exit "$code"
