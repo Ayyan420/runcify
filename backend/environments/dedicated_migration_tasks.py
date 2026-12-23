@@ -92,6 +92,19 @@ def migrate_environment_to_dedicated_server(self, environment_id, target_server_
     environment = Environment.objects.select_related("project", "server").get(id=environment_id)
     engine = get_engine()
     original_server_id = environment.server_id
+    if getattr(engine, "keeps_old_copy", None) is True:
+        # The built-in Docker engine can keep the old copy until the new one works; what follows is for engines that cannot.
+        from environments import long_ops
+
+        try:
+            long_ops._perform("move", environment, None, server_id=str(target_server_id))
+        except EnvironmentLocked:
+            migrate_environment_to_dedicated_server.apply_async(args=[environment_id, target_server_id], countdown=15)
+        except Exception as exc:  # noqa: BLE001
+            alert_operator(f"Dedicated-server migration failed for {environment.project.name}", f"{environment.kind} ({environment.id}): {exc}")
+        else:
+            notify_project(environment.project, "environment_migrated", f"{environment.kind.capitalize()} moved to dedicated hosting", "This environment now runs on your dedicated server.", severity="info")
+        return
 
     try:
         with environment_deploy_lock(environment.id):

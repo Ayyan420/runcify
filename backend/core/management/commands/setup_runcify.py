@@ -60,6 +60,7 @@ class Command(BaseCommand):
         parser.add_argument("--product-name", default="Runcify")
         parser.add_argument("--admin-email", help="Create a superuser with this email if none exists.")
         parser.add_argument("--no-server", action="store_true", help="Do not register this machine as a server.")
+        parser.add_argument("--server-ip", default="127.0.0.1", help="This machine's public address: what DNS must point at, and what free addresses are made of when there is no domain.")
         parser.add_argument("--region", default="local", help="Region code for the first region (default: local).")
 
     @transaction.atomic
@@ -115,7 +116,7 @@ class Command(BaseCommand):
             cpu, ram_mb, disk_gb = _machine()
             runner = "local_docker" if shutil.which("docker") else "disabled"
             Server.objects.create(
-                name="this-machine", provider="other", region=region.code, hostname_or_ip="127.0.0.1",
+                name="this-machine", provider="other", region=region.code, hostname_or_ip=opts["server_ip"],
                 total_cpu=Decimal(cpu), total_ram_mb=ram_mb, total_disk_gb=disk_gb, command_runner=runner,
             )
             made.append("server:this-machine")

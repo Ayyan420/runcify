@@ -3,6 +3,8 @@ from django.utils.html import format_html
 
 from branding.models import (FooterLink, 
     FaqItem,
+    HelpArticle,
+    PageSeo,
     FeatureCard,
     BrandConfig,
     ComparisonRow,
@@ -214,3 +216,16 @@ class EmailConfigAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(HelpArticle)
+class HelpArticleAdmin(admin.ModelAdmin):
+    list_display = ["title", "slug", "sort_order", "is_active"]
+    list_editable = ["sort_order", "is_active"]
+    search_fields = ["title", "body"]
+    prepopulated_fields = {"slug": ["title"]}
+
+
+@admin.register(PageSeo)
+class PageSeoAdmin(admin.ModelAdmin):
+    list_display = ["path", "title", "description", "hide_from_search"]

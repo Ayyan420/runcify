@@ -91,6 +91,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "environments.waker.WakeOnVisitMiddleware",  # no-op unless WAKE_ON_VISIT=True
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",  # serves the admin panel's own CSS and JavaScript when DEBUG is off
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -140,8 +141,14 @@ DATABASES = {
         "PASSWORD": config("POSTGRES_PASSWORD", default="runcify"),
         "HOST": config("POSTGRES_HOST", default="localhost"),
         "PORT": config("POSTGRES_PORT", default="5432"),
+        # Several test runs can go side by side, each with its own database: TEST_DB_NAME=test_a manage.py test billing
+        "TEST": {"NAME": config("TEST_DB_NAME", default="") or None},
     }
 }
+
+if "test" in sys.argv:
+    # Production-strength hashing makes every test login cost a good part of a second and checks nothing here.
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 AUTH_USER_MODEL = "accounts.User"
 
@@ -158,6 +165,7 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"  # filled by collectstatic when the image is built
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 # Payment receipts: never served publicly, only through an authenticated view.
@@ -447,6 +455,8 @@ UNFOLD = {
                     _nav("Team members", "badge", "admin:branding_teammember_changelist"),
                     _nav("Contact messages", "forum", "admin:branding_contactmessage_changelist"),
                     _nav("Home page FAQ", "quiz", "admin:branding_faqitem_changelist"),
+                    _nav("Help articles", "menu_book", "admin:branding_helparticle_changelist"),
+                    _nav("Page SEO", "travel_explore", "admin:branding_pageseo_changelist"),
                     _nav("Home page feature cards", "view_module", "admin:branding_featurecard_changelist"),
                     _nav("Comparison table", "compare", "admin:branding_comparisonrow_changelist"),
                     _nav("Support tickets", "support_agent", "admin:support_ticket_changelist"),

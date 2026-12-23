@@ -176,3 +176,15 @@ def weekly_server_snapshots() -> int:
             except Exception:  # noqa: BLE001
                 pass
     return made
+
+
+@shared_task
+def after_power_on(server_id: str) -> None:
+    """A minute after a server was switched on: take over a changed address and point DNS at it."""
+    from infrastructure import cloud, dns
+    from infrastructure.models import Server
+
+    server = Server.objects.get(pk=server_id)
+    if cloud.refresh_address(server):
+        for environment in server.environments.exclude(status="deleting"):
+            dns.sync_environment(environment)  # never raises

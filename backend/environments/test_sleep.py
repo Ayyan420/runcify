@@ -77,7 +77,7 @@ class SleepWakeTests(_ProjectFixtureTestCase):
             def stop(_s, env): calls.append("stop")
             def resume(_s, env): calls.append("resume")
 
-        with patch("environments.lifecycle_views.get_engine", return_value=E()):
+        with patch("environments.long_ops.get_engine", return_value=E()):
             res = self.client.post(f"/api/environments/{self.staging.id}/restart/")
         self.assertEqual((res.status_code, calls), (200, ["stop", "resume"]))
         Environment.objects.filter(pk=self.staging.pk).update(status="sleeping")
@@ -87,7 +87,7 @@ class SleepWakeTests(_ProjectFixtureTestCase):
         class E:
             def stop(_s, env): raise ConnectionError("down")
 
-        with patch("environments.lifecycle_views.get_engine", return_value=E()):
+        with patch("environments.long_ops.get_engine", return_value=E()):
             res = self.client.post(f"/api/environments/{self.staging.id}/restart/")
         self.assertEqual(res.status_code, 502)
         self.staging.refresh_from_db()
@@ -98,7 +98,7 @@ class SleepWakeTests(_ProjectFixtureTestCase):
             def stop(_s, env): pass
             def resume(_s, env): raise RuntimeError("boom")
 
-        with patch("environments.lifecycle_views.get_engine", return_value=E()):
+        with patch("environments.long_ops.get_engine", return_value=E()):
             res = self.client.post(f"/api/environments/{self.staging.id}/restart/")
         self.assertEqual(res.status_code, 502)
         self.staging.refresh_from_db()

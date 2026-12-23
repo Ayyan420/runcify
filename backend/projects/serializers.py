@@ -154,13 +154,21 @@ class ProjectListSerializer(serializers.ModelSerializer):
 
 class ProjectMemberSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email", read_only=True)
+    name = serializers.CharField(source="user.full_name", read_only=True)
+    avatar = serializers.SerializerMethodField()
     custom_role_id = serializers.UUIDField(read_only=True, allow_null=True)
     custom_role_name = serializers.CharField(source="custom_role.name", read_only=True, default="")
 
     class Meta:
         model = ProjectMember
-        fields = ["id", "email", "role", "created_at", "github_username", "github_state", "custom_role_id", "custom_role_name"]
+        fields = ["id", "email", "name", "avatar", "role", "created_at", "github_username", "github_state", "custom_role_id", "custom_role_name"]
         read_only_fields = fields
+
+
+    def get_avatar(self, obj):
+        from accounts.avatars import data_url
+
+        return data_url(obj.user)
 
 
 class ProjectInvitationSerializer(serializers.ModelSerializer):

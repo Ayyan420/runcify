@@ -25,9 +25,24 @@ class CustomDomainCreateSerializer(serializers.Serializer):
         value = value.lower().strip()
         if not _HOSTNAME_RE.match(value):
             raise serializers.ValidationError("Not a valid hostname.")
+        if is_platform_host(value):
+            raise serializers.ValidationError("This name belongs to the platform. Use a domain of your own.")
         if Domain.objects.filter(hostname=value).exists():
             raise serializers.ValidationError("This domain is already in use.")
         return value
+
+
+def is_platform_host(name: str) -> bool:
+    """The console, the API and the free addresses. If a customer could claim one, the proxy might send the platform's own visitors to their app."""
+    from urllib.parse import urlparse
+
+    from django.conf import settings
+
+    from branding.domains import default_environment_domain
+
+    base = default_environment_domain().lower()
+    own = {(urlparse(settings.FRONTEND_URL).hostname or "").lower(), *(h.lower().lstrip(".") for h in settings.ALLOWED_HOSTS if h != "*")}
+    return name in own or (bool(base) and (name == base or name.endswith("." + base)))
 
 
 class CustomSSLUploadSerializer(serializers.Serializer):

@@ -28,7 +28,7 @@ CAPABILITIES = [
     ("Repository, token, Enterprise source and project name", {"owner"}, "Owner only."),
     ("Create backups, download them, restore to staging", _TOP, "Hidden backups need access from the platform team."),
     ("Restore or import a database into production", {"owner"}, "Also needs an emailed code and a typed phrase."),
-    ("Use production data as a source for another environment", {"owner"}, "Also needs an emailed code."),
+    ("Copy production data into another environment", {"owner"}, "The copy has its e-mail and scheduled jobs switched off."),
     ("Plan, add-ons, payments and invoices", _TOP, "A Billing person can see them."),
     ("See billing and invoices", _TOP | {"billing_viewer"}, ""),
     ("Delete the project", {"owner"}, "Needs an emailed code and the project name typed."),

@@ -10,3 +10,7 @@ __pycache__
 celerybeat-schedule.db
 media
 db.sqlite3
+media
+private_media
+staticfiles
+backups

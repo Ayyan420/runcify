@@ -1,6 +1,7 @@
 import { BookOpen } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { PlainArticle } from "../components/PlainArticle";
 import { useBranding } from "../context/BrandingContext";
 
 const SECTIONS: { id: string; title: string; body: (domain: string) => React.ReactNode }[] = [
@@ -228,6 +229,8 @@ export function HelpPage() {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return SECTIONS.filter((x) => words.every((w) => x.title.toLowerCase().includes(w) || x.id.includes(w)));
   }, [q]);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const articles = brand.help_articles.filter((a) => words.every((w) => `${a.title} ${a.body}`.toLowerCase().includes(w)));
   return (
     <div className="page" style={{ maxWidth: 820 }}>
       <Link to="/" className="muted" style={{ fontSize: 13 }}>← Back to home</Link>
@@ -235,11 +238,18 @@ export function HelpPage() {
       <p className="muted" style={{ marginBottom: 20 }}>How to get things done on {brand.product_name}.</p>
       <input className="input" type="search" placeholder="Search the help topics…" aria-label="Search help topics" value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 14, maxWidth: 420 }} />
       <nav className="card card-pad" aria-label="Help topics" style={{ marginBottom: 20 }}>
+        {articles.map((a) => <a key={a.slug} href={`#${a.slug}`} style={{ display: "block", padding: "4px 0" }}>{a.title}</a>)}
         {shown.map((s) => (
           <a key={s.id} href={`#${s.id}`} style={{ display: "block", padding: "4px 0" }}>{s.title}</a>
         ))}
       </nav>
-      {shown.length === 0 && <p className="muted">No topic matches “{q}”. Try another word, or <Link to="/support">ask support</Link>.</p>}
+      {shown.length + articles.length === 0 && <p className="muted">No topic matches “{q}”. Try another word, or <Link to="/support">ask support</Link>.</p>}
+      {articles.map((a) => (
+        <section key={a.slug} id={a.slug} className="card card-pad help-section" style={{ marginBottom: 14 }}>
+          <h2 style={{ marginBottom: 8 }}>{a.title}</h2>
+          <PlainArticle text={a.body} />
+        </section>
+      ))}
       {shown.map((s) => (
         <section key={s.id} id={s.id} className="card card-pad help-section" style={{ marginBottom: 14 }}>
           <h2 style={{ marginBottom: 8 }}>{s.title}</h2>

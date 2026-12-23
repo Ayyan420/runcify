@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect } from "react";
 import { LabelLinker } from "./components/LabelLinker";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
-import { BrandingProvider } from "./context/BrandingContext";
+import { BrandingProvider, PageSeo } from "./context/BrandingContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./context/ToastContext";
 import { Layout } from "./components/Layout";
@@ -43,6 +43,7 @@ export default function App() {
       <BrandingProvider>
         <ToastProvider>
           <BrowserRouter>
+            <PageSeo />
             <LabelLinker />
             <ScrollToTop />
             <MotionEffects />

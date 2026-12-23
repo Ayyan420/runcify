@@ -83,6 +83,9 @@ def apply_staging_prefix(project) -> list[tuple[str, str, str]]:
 
             Domain.objects.create(environment=env, hostname=new, kind="default_subdomain")
         out.append((env.branch, old, new))
+        from environments import long_ops
+
+        long_ops.routes_changed(env)
         try:
             from infrastructure import dns
 

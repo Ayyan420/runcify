@@ -20,14 +20,15 @@ Set DEPLOYMENT_ENGINE=docker to use it.
 """
 
 import base64
+import io
 import json
 import logging
-import posixpath
 import re
 import secrets as pysecrets
 import shlex
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -46,7 +47,7 @@ from deployment_engine.adapter import (
     ShellTarget,
     SlowRoute,
 )
-from deployment_engine.database_backups import dump_database, restore_database, run_sql
+from deployment_engine.db_tools import NOTHING_TO_DUMP, DatabaseTools
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ _SIZE_UNITS = {"b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "kib": 1024, "mib": 1024
 
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@+-]{0,199}$")
+_REGISTRY_TROUBLE = re.compile(r"failed to resolve source metadata|failed to do request|toomanyrequests|TLS handshake timeout|i/o timeout")
 _SAFE_REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 
 
@@ -98,15 +100,23 @@ def _cpus(environment) -> str:
 
 
 class DockerEngine:
+    keeps_old_copy = True  # a move to another server can keep the old copy until the new one works (environments/long_ops.py)
+
     def __init__(self):
         self.proxy_network = config("DOCKER_PROXY_NETWORK", default="runcify-proxy")
         self.cert_resolver = config("TRAEFIK_CERT_RESOLVER", default="letsencrypt")
+        # Customer domains live in the customer's own DNS zone, so they need a resolver that proves ownership over HTTP(S), not over our DNS account.
+        self.custom_cert_resolver = config("TRAEFIK_CUSTOM_CERT_RESOLVER", default="") or self.cert_resolver
+        self.certs_volume = config("TRAEFIK_DYNAMIC_VOLUME", default="runcify-traefik-dynamic")
         self.entrypoint = config("TRAEFIK_ENTRYPOINT", default="websecure")
         self.git_base_url = config("RUNCIFY_GIT_BASE_URL", default="https://github.com").rstrip("/")
         self.health_timeout = config("DEPLOY_HEALTH_TIMEOUT_SECONDS", default=180, cast=int)
         self.build_timeout = config("DEPLOY_BUILD_TIMEOUT_SECONDS", default=1800, cast=int)
         self.probe_image = config("DEPLOY_PROBE_IMAGE", default="curlimages/curl:8.10.1")
         self.images_kept = config("IMAGES_KEPT", default=2, cast=int)
+        self.tools_image = config("DEPLOY_TOOLS_IMAGE", default="busybox:1.36")
+        self.files_backup_limit_mb = config("BACKUP_FILES_MAX_MB", default=2048, cast=int)
+        self.switch_seconds = config("DEPLOY_SWITCH_SECONDS", default=4, cast=int)
         self._static_port = None
 
     # -- docker plumbing -------------------------------------------------
@@ -296,7 +306,7 @@ class DockerEngine:
             url = f"redis://{name}:{port}/0"
             data_dir = "/data"
         # The password travels in the environment of this one docker client call, not on a command line.
-        run_env = _base_env()
+        run_env = dict(self._ssh_env(environment) or _base_env())  # keeps the SSH key of a remote server
         args = ["run", "-d", "--name", name, "--network", net, "--restart", "unless-stopped", "-v", f"{name}-data:{data_dir}",
                 "--security-opt", "no-new-privileges", *self._labels(environment, "db")]
         for key in envs:
@@ -332,7 +342,8 @@ class DockerEngine:
             token = installation_access_token(gh.installation_id)
             raw = base64.b64encode(f"x-access-token:{token}".encode()).decode()
             env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader", GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {raw}")
-        ref = commit_sha or environment.branch
+        # An all-zero commit is the platform's "not known yet" placeholder: build the branch's newest commit.
+        ref = commit_sha if (commit_sha or "").strip("0") else environment.branch
         # A value starting with "-" would be read by git as an option, and a customer chooses branch names.
         if not _SAFE_REF.match(ref or "") or ref.startswith("-") or ".." in ref:
             raise DockerEngineError(f"Refusing to check out the unsafe branch or commit name {ref!r}.")
@@ -343,6 +354,16 @@ class DockerEngine:
             done = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=600)
             if done.returncode != 0:
                 raise DockerEngineError(f"git {'clone' if 'clone' in args else 'checkout'} failed: {self._text(done.stderr)[-800:]}")
+
+    @staticmethod
+    def _missing_npm_script(context: Path, command: str) -> bool:
+        """`npm run build` is the default, but a plain server has nothing to build. Only a script that does not exist is skipped, never one that fails."""
+        match = re.fullmatch(r"(?:npm|yarn|pnpm) run ([\w:.-]+)", command.strip())
+        try:
+            scripts = json.loads((context / "package.json").read_text()).get("scripts") or {}
+        except (OSError, ValueError, AttributeError):
+            return False
+        return bool(match) and match.group(1) not in scripts
 
     def _generate_dockerfile(self, environment, context: Path) -> str | None:
         """Dockerfile text for node/python, or None when the repo's own Dockerfile should be used."""
@@ -355,7 +376,7 @@ class DockerEngine:
             version = _digits(environment.project.stack_version, "22").split(".")[0]
             install = rt.install_command or ("npm ci" if (context / "package-lock.json").exists() else "npm install")
             lines = [f"FROM node:{version}-slim AS build", "WORKDIR /app", "COPY . .", f"RUN {install}"]
-            if rt.build_command:
+            if rt.build_command and not self._missing_npm_script(context, rt.build_command):
                 lines.append(f"RUN {rt.build_command}")
             if rt.output_directory and not rt.start_command:
                 lines += ["FROM nginx:alpine", f"COPY --from=build /app/{rt.output_directory.strip('/')} /usr/share/nginx/html"]
@@ -441,7 +462,12 @@ class DockerEngine:
             image = f"runcify/{_slug(environment)}:{sha}-{int(time.time())}"
             self._say(environment, f"Building image {image.split('/')[-1]}")
             pull = [] if environment.project.pin_base_image else ["--pull"]  # follow the newest patched base image, unless the project pinned the one it has
-            code, tail = self._stream(environment, "build", "--progress=plain", *pull, "-t", image, "-f", dockerfile, *self._labels(environment, "image"), context, timeout=self.build_timeout)
+            build = ["-t", image, "-f", dockerfile, *self._labels(environment, "image"), context]
+            code, tail = self._stream(environment, "build", "--progress=plain", *pull, *build, timeout=self.build_timeout)
+            if code != 0 and pull and _REGISTRY_TROUBLE.search(tail):
+                # Docker Hub is down, slow or limiting us. That must not stop a deploy when the base image is already on the server.
+                self._say(environment, "The image registry did not answer. Building with the base image this server already has")
+                code, tail = self._stream(environment, "build", "--progress=plain", *build, timeout=self.build_timeout)
             if code != 0:
                 raise DockerEngineError("Build failed:\n" + tail[-3000:])
             if environment.project.stack == "odoo" and environment.project.edition == "enterprise":
@@ -452,22 +478,71 @@ class DockerEngine:
 
     # -- deploy ----------------------------------------------------------
 
-    def _traefik_labels(self, environment, port: int) -> list[str]:
-        hosts = list(environment.domains.values_list("hostname", flat=True))
-        if not hosts:
-            return []
+    def _traefik_labels(self, environment, port: int, release: str = "0") -> list[str]:
+        """While a new version takes over, two containers carry labels. They share one service, so Traefik spreads visitors over both and
+        `retry` moves a request on when the old one has just closed. Router names differ per release, because two routers of the same name
+        with different domains would make Traefik drop both."""
         slug = _slug(environment)
-        rule = " || ".join(f"Host(`{h}`)" for h in hosts)
-        pairs = {
-            "traefik.enable": "true", "traefik.docker.network": self.proxy_network,
-            f"traefik.http.routers.{slug}.rule": rule, f"traefik.http.routers.{slug}.entrypoints": self.entrypoint,
-            f"traefik.http.routers.{slug}.tls.certresolver": self.cert_resolver,
-            f"traefik.http.services.{slug}.loadbalancer.server.port": str(port),
-        }
+        pairs = {"traefik.enable": "true", "traefik.docker.network": self.proxy_network,
+                 f"traefik.http.services.{slug}.loadbalancer.server.port": str(port),
+                 f"traefik.http.middlewares.{slug}-retry.retry.attempts": "4", f"traefik.http.middlewares.{slug}-retry.retry.initialinterval": "100ms"}
+        routers = self._routers(environment)
+        if not routers:
+            return []
+        for name, (hosts, resolver) in routers.items():
+            router = f"traefik.http.routers.{name}-{release}"
+            pairs[f"{router}.middlewares"] = f"{slug}-retry"
+            pairs[f"{router}.rule"] = " || ".join(f"Host(`{h}`)" for h in hosts)
+            pairs[f"{router}.entrypoints"] = self.entrypoint
+            pairs[f"{router}.service"] = slug
+            pairs[f"{router}.tls"] = "true"
+            if resolver:
+                pairs[f"{router}.tls.certresolver"] = resolver
         args: list[str] = []
         for k, v in pairs.items():
             args += ["--label", f"{k}={v}"]
         return args
+
+    def _routers(self, environment) -> dict[str, tuple[list[str], str]]:
+        """{router name: (hosts, certificate resolver)}. The free addresses share one router. Each customer domain gets its own, so a
+        certificate that cannot be issued for one name never blocks another. A customer domain counts only once its DNS points here."""
+        slug, out = _slug(environment), {}
+        domains = list(environment.domains.all())
+        own = [d.hostname for d in domains if d.kind != "custom"]
+        if own:
+            out[slug] = (own, self.cert_resolver)
+        for d in domains:
+            if d.kind == "custom" and (d.dns_ok or d.ssl_source == "custom"):
+                out[f"{slug}-{str(d.id).replace('-', '')[:8]}"] = ([d.hostname], "" if d.ssl_source == "custom" else self.custom_cert_resolver)
+        return out
+
+    def sync_certificates(self, environment) -> None:
+        """Hands uploaded certificates to Traefik: one file per environment in a volume its file provider watches."""
+        slug = _slug(environment)
+        entries, files = [], {}
+        for d in environment.domains.filter(kind="custom", ssl_source="custom").exclude(custom_certificate_pem=""):
+            name = f"{slug}-{str(d.id).replace('-', '')[:8]}"
+            files[f"{name}.crt"], files[f"{name}.key"] = d.custom_certificate_pem.strip() + "\n", d.custom_private_key_pem.strip() + "\n"
+            entries.append(f"    - certFile: /dynamic/{name}.crt\n      keyFile: /dynamic/{name}.key\n")
+        if entries:
+            files[f"{slug}.yml"] = "tls:\n  certificates:\n" + "".join(entries)
+        elif self._docker(environment, "volume", "inspect", self.certs_volume, check=False).returncode != 0:
+            return  # nothing uploaded, and never was
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            for filename, text in sorted(files.items()):  # .crt and .key sort before .yml, so they exist when Traefik reads the list
+                info = tarfile.TarInfo(filename)
+                info.size, info.mode = len(text), 0o600
+                tar.addfile(info, io.BytesIO(text.encode()))
+        self._in_volume(environment, self.certs_volume, "sh", "-c", 'rm -f "/v/$1".yml "/v/$1"-*.crt "/v/$1"-*.key; tar -C /v -xf -', "sh", slug, data=buffer.getvalue())
+
+    def release(self, environment) -> DeploymentHandle:
+        """Starts a fresh container from the image that runs now, with the current variables, domains and limits, and switches to it. No build."""
+        names = self._containers(environment, "app")
+        if not names:
+            raise DockerEngineError("Deploy this environment first.")
+        image = self._out(environment, "inspect", "-f", "{{.Config.Image}}", names[0])
+        return self._release(environment, image, self._container_port(environment, names[0]), migrate=False)
 
     def _probe(self, environment, container: str, port: int, path: str) -> bool:
         url = f"http://127.0.0.1:{port}{path if path.startswith('/') else '/' + path}"
@@ -491,17 +566,25 @@ class DockerEngine:
         return handle
 
     def _deploy(self, environment, commit_sha: str) -> DeploymentHandle:
-        slug = _slug(environment)
-        net = f"{slug}-net"
         self._ensure_network(environment, self.proxy_network)
-        self._ensure_network(environment, net)
+        self._ensure_network(environment, f"{_slug(environment)}-net")
         self._say(environment, "Preparing database and network")
         self._ensure_database(environment)
-        rt = self._runtime(environment)
 
         image, _ = self._build(environment, commit_sha)
-        port = self._static_port or self._app_port(environment)
-        old = self._containers(environment, "app", running_only=True)
+        try:
+            return self._release(environment, image, self._static_port or self._app_port(environment), migrate=True)
+        except Exception:
+            self._docker(environment, "image", "rm", image, check=False)
+            raise
+
+    def _release(self, environment, image: str, port: int, migrate: bool) -> DeploymentHandle:
+        slug = _slug(environment)
+        net = f"{slug}-net"
+        rt = self._runtime(environment)
+        self._ensure_network(environment, self.proxy_network)
+        self.sync_certificates(environment)
+        old = self._containers(environment, "app")  # stopped ones too, so none is left behind
         name = f"{slug}-{int(time.time())}"
 
         env_file = tempfile.NamedTemporaryFile("w", prefix="runcify-env-", delete=False)
@@ -513,15 +596,15 @@ class DockerEngine:
             env_file.close()
             run = ["run", "-d", "--name", name, "--network", net, "--network-alias", "app", "--restart", "no",
                    "--env-file", env_file.name, "--security-opt", "no-new-privileges", "--cap-drop", "NET_RAW", "--pids-limit", "1024",
-                   "--log-opt", "max-size=10m", "--log-opt", "max-file=3", "-v", f"{slug}-data:/data", *self._labels(environment, "app"),
-                   *self._traefik_labels(environment, port)]
+                   "--log-opt", "max-size=10m", "--log-opt", "max-file=3", "-v", f"{slug}-data:/data", *self._labels(environment, "app"), "--label", f"runcify.port={port}",
+                   *self._traefik_labels(environment, port, name.rsplit("-", 1)[-1])]
             if _memory_mb(environment):
                 run += ["--memory", f"{_memory_mb(environment)}m", "--memory-swap", f"{_memory_mb(environment)}m"]
             if _cpus(environment):
                 run += ["--cpus", _cpus(environment)]
             if environment.project.stack == "odoo":
                 run += ["-v", f"{slug}-filestore:{self._filestore_path(environment)}"]
-            if getattr(rt, "migration_command", ""):
+            if migrate and getattr(rt, "migration_command", ""):
                 self._say(environment, f"Running migration: {rt.migration_command}")
                 self._migrate(environment, image, net, env_file.name, rt.migration_command)
             self._docker(environment, *run, image)
@@ -532,16 +615,15 @@ class DockerEngine:
         if not self._wait_healthy(environment, name, port, getattr(rt, "health_check_path", "/") or "/"):
             logs = self._out(environment, "logs", "--tail", "60", name, check=False)
             self._docker(environment, "rm", "-f", name, check=False)
-            self._docker(environment, "image", "rm", image, check=False)
             raise DockerEngineError(f"The new version did not pass its health check, so the running version was kept. Container output:\n{logs[-2000:]}")
 
         self._say(environment, "Healthy. Switching traffic and retiring the old version")
         # Cut over: it only restarts on its own now that it is known to be healthy.
         self._docker(environment, "update", "--restart", "unless-stopped", name)
         self._docker(environment, "network", "connect", self.proxy_network, name)
-        for old_name in old:
-            self._docker(environment, "network", "disconnect", self.proxy_network, old_name, check=False)
-        for old_name in old:
+        if old:
+            time.sleep(self.switch_seconds)  # Traefik needs a moment to see the new container; until then only the old one gets visitors
+        for old_name in old:  # SIGTERM first, so requests in progress can finish
             self._docker(environment, "stop", "-t", "15", old_name, check=False, timeout=60)
             self._docker(environment, "rm", old_name, check=False)
         self._prune_images(environment, keep=image)
@@ -607,7 +689,20 @@ class DockerEngine:
         running = bool(state.get("Running"))
         return EnvironmentStatus(running=running, healthy=running and not state.get("Restarting"), container_ref=names[0], detail=state.get("Status", ""))
 
+    def stop_app(self, environment) -> None:
+        """Stops the app but not its database, so data can be copied while nothing writes to it."""
+        for name in self._containers(environment, "app", running_only=True):
+            self._docker(environment, "stop", "-t", "15", name, check=False, timeout=60)
+
     def delete(self, environment) -> None:
+        self.remove(environment)
+        if environment.db_ref and environment.db_ref != "none":
+            # The database went with its volume. Forget it, or the next deploy (for example on another server) would not create a new one.
+            environment.db_ref, environment.db_url = "", ""
+            environment.save(update_fields=["db_ref", "db_url"])
+
+    def remove(self, environment) -> None:
+        """Removes everything this environment has on environment.server. Changes nothing in the platform's own records."""
         slug = _slug(environment)
         for name in self._containers(environment, "app") + self._containers(environment, "db"):
             self._docker(environment, "rm", "-f", name, check=False, timeout=60)
@@ -643,6 +738,20 @@ class DockerEngine:
             lower = text.lower()
             yield LogLine(timestamp=ts, text=text, level="error" if "error" in lower or "traceback" in lower else "warning" if "warn" in lower else "info")
 
+    def _disk_used_gb(self, environment) -> float:
+        """What the environment keeps on disk: its database and its files. Measured at most every ten minutes, because counting takes a while."""
+        from django.core.cache import cache
+
+        key = f"disk-used:{environment.id}"
+        used = cache.get(key)
+        if used is None:
+            volumes = self._out(environment, "volume", "ls", "-q", "--filter", f"name={_slug(environment)}-", check=False).split()
+            mounts = [part for i, name in enumerate(volumes) for part in ("-v", f"{name}:/v/{i}:ro")]
+            out = self._out(environment, "run", "--rm", "--network", "none", *mounts, self.tools_image, "du", "-sm", "/v", check=False, timeout=60) if volumes else ""
+            used = round(int(out.split()[0]) / 1024, 2) if out[:1].isdigit() else 0.0
+            cache.set(key, used, 600)
+        return used
+
     def get_metrics(self, environment) -> EnvironmentMetrics:
         names = self._containers(environment, "app", running_only=True)
         zero = EnvironmentMetrics(0.0, 0, _memory_mb(environment), 0.0, 0, 0.0, 0.0, 0.0, 0, 0, 0)
@@ -662,7 +771,7 @@ class DockerEngine:
         traffic = traffic_now(environment)
         return EnvironmentMetrics(
             cpu_percent=float(stats.get("CPUPerc", "0").strip("%") or 0), ram_used_mb=int(_to_bytes(used) / 1024**2),
-            ram_limit_mb=int(_to_bytes(limit) / 1024**2) or _memory_mb(environment), disk_used_gb=0.0,
+            ram_limit_mb=int(_to_bytes(limit) / 1024**2) or _memory_mb(environment), disk_used_gb=self._disk_used_gb(environment),
             disk_limit_gb=plan.storage_gb if plan else 0, requests_per_minute=traffic["rpm"], avg_response_ms=traffic["avg_ms"], error_rate_percent=traffic["error_rate"],
             uptime_seconds=max(uptime, 0), log_error_count_24h=sum(1 for l in lines if l.level == "error"),
             log_warning_count_24h=sum(1 for l in lines if l.level == "warning"),
@@ -709,35 +818,103 @@ class DockerEngine:
         value = getattr(self._runtime(environment), "odoo_filestore_path", "") or "/var/lib/odoo/filestore"
         return value.rstrip("/") or "/var/lib/odoo/filestore"
 
+    def _database(self, environment) -> DatabaseTools:
+        """The dump, restore and SQL tools of this environment's own database container."""
+        container = environment.db_ref
+        if environment.project.database not in NOTHING_TO_DUMP and container in ("", None, "none"):
+            raise DockerEngineError("This environment has no database yet. Deploy it first.")
+
+        def run(args, data=None):
+            user = ["-u", "postgres"] if environment.project.database == "postgres" else []
+            return self._docker(environment, "exec", "-i", *user, container, *args, input=data, timeout=3600, check=False)
+
+        return DatabaseTools(environment.project.database, _slug(environment).replace("-", "_"), run)
+
+    def _in_volume(self, environment, volume: str, *command, data=None, read_only=False) -> bytes:
+        """Runs one small command with a volume mounted at /v. Works for any app image, even one without a shell or tar."""
+        mount = f"{volume}:/v" + (":ro" if read_only else "")
+        return self._docker(environment, "run", "--rm", "-i", "--network", "none", "-v", mount, self.tools_image, *command, input=data, timeout=3600).stdout
+
+    def _dump_files(self, environment, volume: str) -> bytes:
+        if self._docker(environment, "volume", "inspect", volume, check=False).returncode != 0:
+            return b""
+        size_mb = int((self._in_volume(environment, volume, "du", "-sm", "/v", read_only=True).split() or [b"0"])[0])
+        if size_mb > self.files_backup_limit_mb:
+            raise DockerEngineError(f"The app's files are {size_mb} MB, over the {self.files_backup_limit_mb} MB limit for one backup (BACKUP_FILES_MAX_MB).")
+        return self._in_volume(environment, volume, "tar", "-C", "/v", "-czf", "-", ".", read_only=True)
+
+    def _restore_files(self, environment, volume: str, archive: bytes) -> None:
+        # Unpack next to the live files first, so a damaged archive cannot leave an empty folder behind.
+        script = "rm -rf /v/.rc-restore && mkdir /v/.rc-restore && tar -C /v/.rc-restore -xzf - && " \
+                 "find /v -mindepth 1 -maxdepth 1 ! -name .rc-restore -exec rm -rf {} + && " \
+                 "cp -a /v/.rc-restore/. /v/ && rm -rf /v/.rc-restore"
+        self._in_volume(environment, volume, "sh", "-c", script, data=archive)
+
     def dump_data(self, environment) -> bytes:
-        dump = dump_database(environment.project.database, environment.db_url)
-        if environment.project.stack != "odoo":
-            return dump
-        path = self._filestore_path(environment)
-        result = self._exec(environment, f"test -d {shlex.quote(path)} && tar -C {shlex.quote(posixpath.dirname(path) or '/')} -czf - {shlex.quote(posixpath.basename(path))} | base64 -w0 || true")
-        if result.exit_code != 0:
-            raise DockerEngineError(f"Odoo filestore dump failed: {result.output}")
-        return json.dumps({
-            "version": 1, "stack": "odoo", "database": environment.project.database,
-            "database_dump_b64": base64.b64encode(dump).decode("ascii"), "filestore_path": path,
-            "filestore_tar_gz_b64": "".join(result.output.split()),
-        }).encode("utf-8")
+        """The database plus the files the app keeps in /data (and Odoo's filestore), as one JSON bundle."""
+        slug = _slug(environment)
+        asleep = environment.project.database not in NOTHING_TO_DUMP and environment.db_ref not in ("", None, "none") and \
+            self._out(environment, "inspect", "-f", "{{.State.Running}}", environment.db_ref, check=False) == "false"
+        if asleep:  # a sleeping environment can be backed up without waking the app
+            self._docker(environment, "start", environment.db_ref)
+            self._wait_db(environment, environment.db_ref, environment.project.database)
+        try:
+            return self._bundle(environment, slug)
+        finally:
+            if asleep:
+                self._docker(environment, "stop", "-t", "15", environment.db_ref, check=False, timeout=60)
+
+    def _bundle(self, environment, slug: str) -> bytes:
+        bundle = {
+            "version": 2, "stack": environment.project.stack, "database": environment.project.database,
+            "database_dump_b64": base64.b64encode(self._database(environment).dump()).decode("ascii"),
+            "files_tar_gz_b64": base64.b64encode(self._dump_files(environment, f"{slug}-data")).decode("ascii"),
+        }
+        if environment.project.stack == "odoo":
+            bundle["filestore_path"] = self._filestore_path(environment)
+            bundle["filestore_volume_tar_gz_b64"] = base64.b64encode(self._dump_files(environment, f"{slug}-filestore")).decode("ascii")
+        return json.dumps(bundle).encode("utf-8")
+
+    # Runs on restored Odoo data before a staging copy can use it: no scheduled job or mail server of production may fire from there,
+    # not even in the seconds until `odoo neutralize` runs.
+    _ODOO_QUIET = "UPDATE ir_cron SET active = false; UPDATE ir_mail_server SET active = false; UPDATE fetchmail_server SET active = false;"
 
     def restore_data(self, environment, data: bytes) -> None:
+        """Replaces the environment's data with a backup's, then restarts the app so nothing keeps working on the old data."""
         try:
             payload = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             payload = None
-        if not isinstance(payload, dict) or payload.get("stack") != "odoo":
-            restore_database(environment.project.database, environment.db_url, data)
-            return
-        restore_database(environment.project.database, environment.db_url, base64.b64decode(payload.get("database_dump_b64") or ""))
-        blob = payload.get("filestore_tar_gz_b64") or ""
-        if blob:
-            path = payload.get("filestore_path") or self._filestore_path(environment)
-            result = self._exec(environment, f"mkdir -p {shlex.quote(posixpath.dirname(path) or '/')} && printf %s {shlex.quote(blob)} | base64 -d | tar -C {shlex.quote(posixpath.dirname(path) or '/')} -xzf -")
-            if result.exit_code != 0:
-                raise DockerEngineError(f"Odoo filestore restore failed: {result.output}")
+        bundle = payload if isinstance(payload, dict) and "database_dump_b64" in payload else None
+        dump = base64.b64decode(bundle["database_dump_b64"] or "") if bundle else data
+        slug = _slug(environment)
+        quiet = self._ODOO_QUIET if environment.project.stack == "odoo" and environment.kind != "production" else ""
+        if dump and environment.project.database not in NOTHING_TO_DUMP:
+            self._database(environment).restore(dump, before_swap=quiet)
+        bundle = bundle or {}
+        if bundle.get("files_tar_gz_b64"):
+            self._restore_files(environment, f"{slug}-data", base64.b64decode(bundle["files_tar_gz_b64"]))
+        filestore = bundle.get("filestore_volume_tar_gz_b64") or bundle.get("filestore_tar_gz_b64")
+        if filestore:
+            self._restore_filestore(environment, base64.b64decode(filestore))
+        for name in self._containers(environment, "app", running_only=True):
+            self._docker(environment, "restart", "-t", "15", name, timeout=90)
+            rt = self._runtime(environment)
+            if not self._wait_healthy(environment, name, self._container_port(environment, name), getattr(rt, "health_check_path", "/") or "/"):
+                raise DockerEngineError("The data was restored, but the app did not answer again afterwards. Check its logs.")
+
+    def _container_port(self, environment, name: str) -> int:
+        value = self._out(environment, "inspect", "-f", '{{index .Config.Labels "runcify.port"}}', name, check=False)
+        return int(value) if value.isdigit() else self._app_port(environment)
+
+    def _restore_filestore(self, environment, archive: bytes) -> None:
+        """Odoo keeps attachments in filestore/<database name>/ab/abcdef. The backup may come from another environment (another
+        database name) or from an uploaded Odoo zip, so find the folder that holds the ab/ folders and put it under THIS database's name."""
+        volume, database = f"{_slug(environment)}-filestore", _slug(environment).replace("-", "_")
+        script = 'set -e; rm -rf /v/.rc-in; mkdir /v/.rc-in; tar -C /v/.rc-in -xzf -; src=/v/.rc-in; if [ -d "$src/filestore" ]; then src=$src/filestore; fi; ' \
+                 'if [ -z "$(find "$src" -mindepth 1 -maxdepth 1 -type d -name "??")" ]; then inner=$(find "$src" -mindepth 1 -maxdepth 1 -type d | head -1); src=${inner:-$src}; fi; ' \
+                 'rm -rf "/v/$1"; mkdir "/v/$1"; cp -a "$src/." "/v/$1/"; chown -R "$(stat -c %u:%g /v)" "/v/$1"; rm -rf /v/.rc-in'
+        self._in_volume(environment, volume, "sh", "-c", script, "sh", database, data=archive)
 
     _ODOO_FLAGS = '--db_host="$HOST" --db_port="$PORT" --db_user="$USER" --db_password="$PASSWORD" --database="$DB_NAME"'
 
@@ -758,7 +935,7 @@ class DockerEngine:
         sql = getattr(self._runtime(environment), "staging_scrub_sql", "") or ""
         if not sql.strip():
             return None
-        run_sql(environment.project.database, environment.db_url, sql)
+        self._database(environment).sql(sql)
         return ShellResult(output="staging_scrub_sql applied", exit_code=0)
 
 

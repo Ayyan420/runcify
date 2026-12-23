@@ -41,6 +41,7 @@ tzlocal==5.4.4
 urllib3==2.7.0
 vine==5.1.0
 wcwidth==0.8.3
+whitenoise==6.12.0
 websockets==17.1
 pyotp==2.12.5
 qrcode==8.3.1

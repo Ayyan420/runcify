@@ -48,6 +48,7 @@ export function Layout({ children }: { children: ReactNode }) {
     PUBLIC_ROUTE_PREFIXES.some((prefix) => location.pathname.startsWith(prefix)) ||
     (location.pathname === "/help" && !authed);
   const [email, setEmail] = useState<string | null>(null);
+  const [avatar, setAvatar] = useState("");
   const [isStaff, setIsStaff] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -78,8 +79,11 @@ export function Layout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;
-    auth.me().then((me) => { setEmail(me.email); setIsStaff(!!me.is_staff); }).catch(() => {});
+    const loadMe = () => auth.me().then((me) => { setEmail(me.email); setAvatar(me.avatar ?? ""); setIsStaff(!!me.is_staff); }).catch(() => {});
+    loadMe();
+    window.addEventListener("profile-changed", loadMe);
     projectsApi.list().then((res) => setProjects(res.results)).catch(() => {});
+    return () => window.removeEventListener("profile-changed", loadMe);
   }, [authed, isPublicRoute]);
 
   useEffect(() => {
@@ -245,7 +249,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </a>
           )}
           <div className="user-chip">
-            <div className="user-avatar">{email ? initials(email) : "…"}</div>
+            {avatar ? <img className="user-avatar" src={avatar} alt="" /> : <div className="user-avatar">{email ? initials(email) : "…"}</div>}
             <div className="user-chip-email">{email ?? "Loading…"}</div>
           </div>
           <button className="app-nav-link" style={{ width: "100%", border: "none", background: "none", cursor: "pointer" }} onClick={() => setConfirmLogout(true)}>

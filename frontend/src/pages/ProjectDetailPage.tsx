@@ -914,8 +914,8 @@ function BackupsTab({
   const onCreate = async () => {
     setCreating(true);
     try {
-      await environmentsApi.createBackup(environmentId);
-      toast("Backup started", "success");
+      const res = await environmentsApi.createBackup(environmentId);
+      toast(res.started ? res.message! : "Backup ready", "success");
       load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Could not start backup", "error");
@@ -926,8 +926,8 @@ function BackupsTab({
 
   const onDownload = async (backup: Backup) => {
     try {
-      const res = await environmentsApi.downloadBackup(backup.id);
-      window.open(res.download_url, "_blank", "noopener,noreferrer");
+      toast("Preparing the download…", "info");
+      await environmentsApi.downloadBackup(backup.id);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Backup file is not available yet.", "error");
     }
@@ -946,8 +946,8 @@ function BackupsTab({
     if (!stagingRestoreTarget) return;
     setStagingRestoreBusy(true);
     try {
-      await environmentsApi.restoreBackupToStaging(stagingRestoreTarget.backup.id, stagingRestoreTarget.target.id);
-      toast(`Backup restore started for ${stagingRestoreTarget.target.branch}`, "success");
+      const res = await environmentsApi.restoreBackupToStaging(stagingRestoreTarget.backup.id, stagingRestoreTarget.target.id);
+      toast(res.started ? res.message! : `Backup restored into ${stagingRestoreTarget.target.branch}`, "success");
       setStagingRestoreTarget(null);
       onRestored();
     } catch (err) {
@@ -989,8 +989,8 @@ function BackupsTab({
     setProdRestoreBusy(true);
     setProdRestoreError(null);
     try {
-      await environmentsApi.confirmRestoreToProduction(prodRestoreBackup.id, environmentId, prodRestoreCode.trim());
-      toast("Production restore started", "success");
+      const res = await environmentsApi.confirmRestoreToProduction(prodRestoreBackup.id, environmentId, prodRestoreCode.trim());
+      toast(res.started ? res.message! : "Production restored", "success");
       setProdRestoreBackup(null);
       onRestored();
     } catch (err) {
@@ -1063,13 +1063,13 @@ function BackupsTab({
     setImportBusy(true);
     setImportError(null);
     try {
-      await environmentsApi.executeDatabaseImport(
+      const res = await environmentsApi.executeDatabaseImport(
         environmentId,
         inspectResult.import_token,
         importTargetEnvId,
         targetIsProduction ? importOtpCode.trim() : undefined
       );
-      toast(`Database imported into ${targetEnv?.branch || "target"} successfully!`, "success");
+      toast(res.started ? res.message! : `Database imported into ${targetEnv?.branch || "target"} successfully!`, "success");
       setShowImportModal(false);
       load();
       onRestored();
@@ -2300,7 +2300,7 @@ function ProjectAdvancedCard({ project, env }: { project: Project; env: Environm
             <input className="input mono" placeholder="my-shop" value={label} onChange={(e) => setLabel(e.target.value.toLowerCase())} />
             <button className="btn btn-sm" disabled={busy || label.length < 3} onClick={() => act(() => projectsApi.setAddress(project.id, env.id, label))}>Rename</button>
           </div>
-          <span className="faint">Redeploy afterwards. Your own domains are under Domains.</span>
+          <span className="faint">Live in a moment, no redeploy needed. Your own domains are under Domains.</span>
         </div>
         <div className="form-field">
           <label>GitHub connection</label>
@@ -2350,6 +2350,8 @@ function ProjectSettingsTab({ project, env }: { project: Project; env: Environme
     <div>
       <ProjectAdvancedCard project={project} env={env} />
       <RevisionCard projectId={project.id} />
+      <RegionCard project={project} />
+      {env.kind !== "production" && <CopyDataCard project={project} env={env} />}
       {project.stack === "odoo" && <MigrationCard project={project} />}
       {project.edition === "enterprise" && <EnterpriseCard project={project} />}
       <ProjectRuntimeSettings project={project} />
@@ -2525,6 +2527,67 @@ function FeaturesTab({ projectId }: { projectId: string }) {
   );
 }
 
+function RegionCard({ project }: { project: Project }) {
+  const toast = useToast();
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof projectsApi.region>> | null>(null);
+  const [choice, setChoice] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { projectsApi.region(project.id).then(setInfo).catch(() => setInfo(null)); }, [project.id]);
+  if (!info || info.dedicated || info.regions.length < 2) return null; // nowhere else to go: do not offer it
+  const name = (code: string) => info.regions.find((r) => r.code === code)?.label ?? code;
+  const move = async () => {
+    setBusy(true);
+    try { const r = await projectsApi.setRegion(project.id, choice); toast(r.message ?? "The move has started.", "success"); setAsking(false); }
+    catch (err) { toast(err instanceof ApiError ? err.message : "Could not start the move.", "error"); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Region</h3>
+      <p className="muted">This project runs in {name(info.region)}. Moving copies the database and files to a server in the new region. Each environment is offline for a few minutes while that happens. The old copy stays until the new one works, and is started again if anything goes wrong.</p>
+      <div className="inline-form" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <select className="input" style={{ maxWidth: 280 }} aria-label="New region" value={choice} onChange={(e) => setChoice(e.target.value)}>
+          <option value="">Choose a region…</option>
+          {info.regions.filter((r) => !r.current).map((r) => <option key={r.code} value={r.code} disabled={!r.available}>{r.label}{r.available ? "" : " (full right now)"}</option>)}
+        </select>
+        <button className="btn btn-secondary" type="button" disabled={!choice || project.current_user_role !== "owner"} onClick={() => setAsking(true)}>Move project</button>
+      </div>
+      {project.current_user_role !== "owner" && <p className="muted small">Only the Owner can move the project.</p>}
+      <ConfirmDialog open={asking} title={`Move ${project.name} to ${name(choice)}?`} description="Every environment goes offline for a few minutes while its data is copied. If you use an A record for your own domain, change it to the new server afterwards; a CNAME follows by itself."
+        confirmLabel={busy ? "Starting…" : "Move it"} busy={busy} onConfirm={move} onCancel={() => setAsking(false)} />
+    </div>
+  );
+}
+
+function CopyDataCard({ project, env }: { project: Project; env: Environment }) {
+  const toast = useToast();
+  const [others, setOthers] = useState<Environment[]>([]);
+  const [source, setSource] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setSource(""); projectsApi.environments(project.id).then((r) => setOthers((Array.isArray(r) ? r : r.results).filter((e: Environment) => e.id !== env.id))).catch(() => setOthers([])); }, [project.id, env.id]);
+  const from = others.find((e) => e.id === source);
+  const copy = async () => {
+    setBusy(true);
+    try { const r = await environmentsApi.copyData(env.id, source); toast(r.started ? r.message! : `Data copied from ${from?.branch}.`, "success"); setAsking(false); }
+    catch (err) { toast(err instanceof ApiError ? err.message : "Could not copy the data.", "error"); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Copy data into {env.branch}</h3>
+      <p className="muted">Replaces this environment's database and files with a copy of another environment. The code stays as it is. A safety backup of {env.branch} is taken first.</p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <select className="input" style={{ maxWidth: 280 }} aria-label="Copy from" value={source} onChange={(e) => setSource(e.target.value)}>
+          <option value="">Copy from…</option>
+          {others.map((e) => <option key={e.id} value={e.id}>{e.branch} ({e.kind})</option>)}
+        </select>
+        <button className="btn btn-secondary" type="button" disabled={!source} onClick={() => setAsking(true)}>Copy data</button>
+      </div>
+      <ConfirmDialog open={asking} title={`Replace the data of ${env.branch}?`} description={`Everything in ${env.branch} is replaced by a copy of ${from?.branch}.`} confirmLabel={busy ? "Copying…" : "Replace the data"} busy={busy} tone="danger" onConfirm={copy} onCancel={() => setAsking(false)} />
+    </div>
+  );
+}
+
 function RevisionCard({ projectId }: { projectId: string }) {
   const toast = useToast();
   const [r, setR] = useState<{ pinned: boolean; image: string; commit: string; message: string; deployed: string | null } | null>(null);
@@ -2668,7 +2731,12 @@ function TeamTab({ projectId }: { projectId: string }) {
                 <tr><td colSpan={5} className="muted">No members yet.</td></tr>
               ) : members.map((m) => (
                 <tr key={m.id}>
-                  <td>{m.email}</td>
+                  <td>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      {m.avatar && <img src={m.avatar} alt="" width={24} height={24} style={{ borderRadius: 4 }} />}
+                      <span>{m.name && <strong style={{ display: "block" }}>{m.name}</strong>}{m.email}</span>
+                    </span>
+                  </td>
                   <td style={{ textTransform: "capitalize" }}>
                     {m.role === "owner" || roles.length === 0 ? (m.custom_role_name || m.role.replace("_", " ")) : (
                       <select className="input" aria-label={`Role of ${m.email}`} value={m.custom_role_id ?? ""} onChange={async (e) => { try { await projectsApi.setMemberRole(projectId, m.id, e.target.value || null); toast("Role updated", "success"); load(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change the role", "error"); } }}>
@@ -2997,7 +3065,7 @@ export function ProjectDetailPage() {
     setRefreshingStaging(true);
     try {
       const res = await environmentsApi.refreshFromProduction(selectedEnv.id);
-      toast(`Staging rebuilt — neutralized ${res.neutralized.length} integrations`, "success");
+      toast(res.started ? res.message! : `Staging rebuilt — neutralized ${res.neutralized.length} integrations`, "success");
       loadEnvironments();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Could not refresh staging.", "error");

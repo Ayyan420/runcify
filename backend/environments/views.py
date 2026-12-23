@@ -5,6 +5,7 @@ from pathlib import Path
 from django.conf import settings
 from projects.roles import ADMIN_ROLES, PRODUCTION_DATA_ROLES
 from django.http import FileResponse
+from django.utils.text import slugify
 from django.shortcuts import get_object_or_404
 from core.pagination import LargeListPagination
 from rest_framework import generics, permissions, status
@@ -16,8 +17,9 @@ from branding.email_delivery import send_platform_email
 from branding.models import BrandConfig, PlatformConfig
 from core.otp import generate_otp, verify_otp
 from deployment_engine.adapter import get_engine
-from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
+from deployment_engine.locks import EnvironmentLocked
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
+from environments import long_ops
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage, read_backup
 from environments.db_inspection import (
     delete_temp_import,
@@ -26,7 +28,7 @@ from environments.db_inspection import (
     prepare_restore_payload,
     save_temp_import,
 )
-from environments.models import BackupRecord, Deployment, Domain, Environment
+from environments.models import BackupRecord, Domain, Environment
 from environments.models import Secret
 from environments.serializers import (
     BackupImportExecuteSerializer,
@@ -76,6 +78,14 @@ def _deny(message="You do not have permission for this project action."):
 
 def _unavailable(code, exc):
     return Response({"error": {"code": code, "message": str(exc)}}, status=503)
+
+
+def _locked_response():
+    return Response({"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}}, status=409)
+
+
+def _started(still_working: bool) -> dict:
+    return {"started": True, "message": long_ops.StillWorking.message} if still_working else {}
 
 
 def _project_region(project):
@@ -189,50 +199,16 @@ def _seed_environment_from_production(target, actor):
     production's latest data" logic behind refresh-from-production, a
     brand-new staging environment, and promoting a development environment
     to staging (docs/dev/06-odoo-pipeline.md / dev/20-staging-refresh.md).
-    One real implementation instead of three copies that could drift.
 
-    Returns the pre_migration BackupRecord if a real snapshot+restore
-    happened, or None if production has no successful deployment yet --
-    in that case `target` is deployed empty (matching how any brand-new
-    environment starts) rather than failing the whole operation.
-    May raise BackupStorageError; the caller decides how to surface that.
+    Returns (id of the production backup it used, still_working). The id is
+    None when production has no successful deployment yet: `target` is then
+    deployed empty. May raise BackupStorageError, EnvironmentLocked or
+    RuntimeError; the caller decides how to surface that.
     """
-    production = Environment.objects.filter(project=target.project, kind="production").first()
-    engine = get_engine()
-    latest_deployment = (
-        production.deployments.filter(status="succeeded").order_by("-created_at").first() if production else None
-    )
-
-    if not production or not latest_deployment:
-        target.status = "provisioning"
-        target.save(update_fields=["status"])
-        handle = engine.deploy(target, "0" * 40)
-        target.status = "running"
-        target.container_ref = handle.container_ref
-        target.save(update_fields=["status", "container_ref"])
-        return None
-
-    platform = PlatformConfig.objects.first()
-    storage = get_backup_storage(platform)
-    dump = engine.dump_data(production)
-    storage_key, size_bytes = storage.save(production, dump)
-    pre_migration_backup = BackupRecord.objects.create(
-        environment=production, kind="pre_migration", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(dump)
-    )
-    record("backup.created", pre_migration_backup, actor=actor, reason="staging_seed")
-
-    target.status = "provisioning"
-    target.save(update_fields=["status"])
-    handle = engine.deploy(target, latest_deployment.git_commit_sha)
-    engine.restore_data(target, dump)
-    # docs/dev/20-staging-refresh.md's neutralize step -- target is always
-    # staging/development here (every caller of this function), never
-    # production, so this never runs against real production data.
-    engine.neutralize(target)
-    target.status = "running"
-    target.container_ref = handle.container_ref
-    target.save(update_fields=["status", "container_ref"])
-    return pre_migration_backup
+    try:
+        return long_ops.run("seed", target, actor), False
+    except long_ops.StillWorking:
+        return None, True
 
 
 def _no_production(user, env) -> bool:
@@ -612,34 +588,24 @@ class EnvironmentBackupListCreateView(generics.ListCreateAPIView):
         env = self._get_environment()
         return backup_access.visible_backups(self.request.user, env.project, env.backups.all())
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
         from environments import backup_access
 
         env = self._get_environment()
-        backup_access.require_all(self.request.user, env.project)
-        if not _can_operate(self.request.user, env):
-            from rest_framework.exceptions import PermissionDenied
-
-            raise PermissionDenied("Only owners/admins can back up production. Developers can back up staging/development only.")
+        backup_access.require_all(request.user, env.project)
+        if not _can_operate(request.user, env):
+            return _deny("Only owners/admins can back up production. Developers can back up staging/development only.")
         if _subscription_locked(env.project):
             _raise_subscription_locked()
-        platform = PlatformConfig.objects.first()
         try:
-            storage = get_backup_storage(platform)
-            data = get_engine().dump_data(env)
-            storage_key, size_bytes = storage.save(env, data)
+            backup_id = long_ops.run("backup", env, request.user)
+        except long_ops.StillWorking:
+            return Response({**_started(True), "message": "The backup has started. It appears in this list when it is ready."}, status=202)
         except BackupStorageError as exc:
-            from rest_framework.exceptions import ValidationError
-
-            raise ValidationError({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}})
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=400)
         except (NotImplementedError, RuntimeError) as exc:
-            from rest_framework.exceptions import ValidationError
-
-            raise ValidationError({"error": {"code": "backup_engine_unavailable", "message": str(exc)}})
-        backup = serializer.save(
-            environment=env, kind="manual", storage_key=storage_key, size_bytes=size_bytes, checksum=checksum(data)
-        )
-        record("backup.created", backup, actor=self.request.user)
+            return Response({"error": {"code": "backup_engine_unavailable", "message": str(exc)}}, status=400)
+        return Response(self.get_serializer(BackupRecord.objects.get(pk=backup_id)).data, status=status.HTTP_201_CREATED)
 
 
 class BackupDownloadView(APIView):
@@ -674,60 +640,32 @@ class BackupDownloadView(APIView):
             # Some backends (Google Drive) have no S3-style presigned-URL
             # concept for a private file -- stream the bytes back directly
             # instead of a redirect, same as the local-directory path above.
-            data = storage.read(backup.storage_key)
+            data = read_backup(platform, backup, storage)
         except BackupStorageError as exc:
             return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
-        return FileResponse(BytesIO(data), as_attachment=True, filename=f"{backup.id}.dump")
+        from environments.backup_export import to_zip
+
+        name = f"{slugify(backup.environment.project.name) or 'backup'}-{backup.environment.kind}-{backup.created_at:%Y%m%d-%H%M}.zip"
+        return FileResponse(BytesIO(to_zip(data)), as_attachment=True, filename=name)
 
 
-def _execute_backup_restore(backup, target):
-    """
-    Shared body of restore-to-staging and restore-to-production: deploy
-    `target` at the source environment's latest successful commit, then
-    restore the backup's data into it -- a real restore (engine.deploy() +
-    engine.restore_data()), not a stub. Raises BackupStorageError,
-    NotImplementedError, or RuntimeError on failure -- callers translate
-    those into a Response and reset target.status themselves.
-
-    Wrapped in the same environment_deploy_lock() every Celery-task-driven
-    deploy path already uses (run_deployment, run_odoo_deployment, the
-    dedicated-server migration tasks) -- this one, called synchronously
-    from the request itself, was the only real deploy path in the codebase
-    that skipped it. A live test that sent two overlapping restore
-    requests for the same environment hit a genuine Coolify-side conflict
-    from both racing engine.deploy() at once; this makes the second one
-    fail fast and cleanly (EnvironmentLocked) instead.
-    """
-    with environment_deploy_lock(target.id):
-        target.status = "provisioning"
-        target.save(update_fields=["status"])
-        engine = get_engine()
-        latest_deployment = backup.environment.deployments.filter(status="succeeded").order_by("-created_at").first()
-        if latest_deployment:
-            commit_sha = latest_deployment.git_commit_sha
-        else:
-            # No successful deployment on record for the source environment
-            # (a backup taken before any deploy ever succeeded, or a fixture
-            # gap) -- same all-zero-placeholder bug already fixed for the
-            # Redeploy button and first-deploy-at-project-creation: a real
-            # deployment engine does a real git fetch of the given sha and
-            # 128s ("not our ref") on "0"*40. Resolve the real branch HEAD
-            # instead, same as those two call sites.
-            commit_sha = "0" * 40
-            gh = getattr(target.project, "github_installation", None)
-            if gh and not gh.installation_id.startswith("manual-"):
-                try:
-                    commit_sha = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=target.branch)["sha"]
-                except GitHubIntegrationError:
-                    pass
-        handle = engine.deploy(target, commit_sha)
-        if backup.storage_key:
-            platform = PlatformConfig.objects.first()
-            storage = get_backup_storage(platform)
-            engine.restore_data(target, read_backup(platform, backup, storage))
-        target.status = "running"
-        target.container_ref = handle.container_ref
-        target.save(update_fields=["status", "container_ref"])
+def _restore_response(request, backup, target, event):
+    """Shared body of restore-to-staging and restore-to-production (environments/long_ops.py does the work, under the deploy lock)."""
+    started = False
+    try:
+        long_ops.run("restore", target, request.user, backup_id=str(backup.id))
+    except long_ops.StillWorking:
+        started = True
+    except EnvironmentLocked:
+        # Another deploy/restore is already in progress on this exact
+        # environment -- its own in-progress status is real and stays.
+        return _locked_response()
+    except BackupStorageError as exc:
+        return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
+    except (NotImplementedError, RuntimeError) as exc:
+        return _unavailable("backup_engine_unavailable", exc)
+    record(event, backup, actor=request.user, target_environment_id=str(target.id))
+    return Response({"restored": not started, "target_environment_id": str(target.id), **_started(started)}, status=202 if started else 200)
 
 
 class BackupRestoreToStagingView(APIView):
@@ -752,26 +690,7 @@ class BackupRestoreToStagingView(APIView):
         )
         if _subscription_locked(backup.environment.project):
             return _subscription_locked_response()
-        try:
-            _execute_backup_restore(backup, target)
-        except EnvironmentLocked:
-            # Another deploy/restore is already in progress on this exact
-            # environment -- its own in-progress status is real and must
-            # not be stomped on here, unlike the other except clauses below.
-            return Response(
-                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
-                status=409,
-            )
-        except BackupStorageError as exc:
-            target.status = "failed"
-            target.save(update_fields=["status"])
-            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
-        except (NotImplementedError, RuntimeError) as exc:
-            target.status = "failed"
-            target.save(update_fields=["status"])
-            return _unavailable("backup_engine_unavailable", exc)
-        record("backup.restored_to_staging", backup, actor=request.user, target_environment_id=str(target.id))
-        return Response({"restored": True, "target_environment_id": str(target.id)})
+        return _restore_response(request, backup, target, "backup.restored_to_staging")
 
 
 RESTORE_TO_PRODUCTION_PURPOSE = "restore_to_production"
@@ -860,26 +779,7 @@ class BackupRestoreToProductionConfirmView(APIView):
         if not verify_otp(RESTORE_TO_PRODUCTION_PURPOSE, identifier, serializer.validated_data["code"]):
             return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
 
-        try:
-            _execute_backup_restore(backup, target)
-        except EnvironmentLocked:
-            # Another deploy/restore is already in progress on this exact
-            # environment -- its own in-progress status is real and must
-            # not be stomped on here, unlike the other except clauses below.
-            return Response(
-                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
-                status=409,
-            )
-        except BackupStorageError as exc:
-            target.status = "failed"
-            target.save(update_fields=["status"])
-            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
-        except (NotImplementedError, RuntimeError) as exc:
-            target.status = "failed"
-            target.save(update_fields=["status"])
-            return _unavailable("backup_engine_unavailable", exc)
-        record("backup.restored_to_production", backup, actor=request.user, target_environment_id=str(target.id))
-        return Response({"restored": True, "target_environment_id": str(target.id)})
+        return _restore_response(request, backup, target, "backup.restored_to_production")
 
 
 IMPORT_TO_PRODUCTION_PURPOSE = "import_to_production"
@@ -1249,42 +1149,20 @@ class BackupImportExecuteView(APIView):
             checksum=checksum(payload),
         )
 
+        started = False
         try:
-            with environment_deploy_lock(target.id):
-                target.status = "provisioning"
-                target.save(update_fields=["status"])
-                engine = get_engine()
-
-                if not target.container_ref:
-                    latest_deployment = target.deployments.filter(status="succeeded").order_by("-created_at").first()
-                    commit_sha = latest_deployment.git_commit_sha if latest_deployment else "0" * 40
-                    handle = engine.deploy(target, commit_sha)
-                    target.container_ref = handle.container_ref
-
-                engine.restore_data(target, payload)
-
-                if target.kind in ("staging", "development"):
-                    try:
-                        engine.neutralize(target)
-                    except Exception:
-                        pass
-
-                target.status = "running"
-                target.save(update_fields=["status", "container_ref"])
+            long_ops.run("import", target, request.user, backup_id=str(backup.id))
+        except long_ops.StillWorking:
+            started = True
         except EnvironmentLocked:
-            return Response(
-                {"error": {"code": "environment_locked", "message": "This environment has a deployment or restore already in progress."}},
-                status=409,
-            )
+            return _locked_response()
         except Exception as exc:
-            target.status = "failed"
-            target.save(update_fields=["status"])
             return _unavailable("import_engine_unavailable", exc)
         finally:
             delete_temp_import(import_token)
 
         record("backup.imported", backup, actor=request.user, target_environment_id=str(target.id))
-        return Response({"imported": True, "target_environment_id": str(target.id), "backup_id": str(backup.id)})
+        return Response({"imported": not started, "target_environment_id": str(target.id), "backup_id": str(backup.id), **_started(started)}, status=202 if started else 200)
 
 
 
@@ -1344,6 +1222,18 @@ class EnvironmentSecretDeleteView(generics.DestroyAPIView):
         record("environment.secret_removed", env, actor=self.request.user, key=key)
 
 
+def _check_new_domain(env, domain):
+    """Often the DNS record already exists: then the domain goes live without pressing Verify."""
+    from environments import dnscheck
+
+    default = env.domains.filter(kind="default_subdomain").first()
+    ok, message = dnscheck.check(domain.hostname, default.hostname if default else "", env.server.hostname_or_ip if env.server_id else "")
+    domain.dns_ok, domain.dns_message, domain.dns_checked_at = ok, message, datetime.now(timezone.utc)
+    domain.save(update_fields=["dns_ok", "dns_message", "dns_checked_at"])
+    if ok:
+        long_ops.routes_changed(env)
+
+
 class EnvironmentDomainListCreateView(generics.ListCreateAPIView):
     """
     docs/dev/15-custom-domains.md: GET/POST /environments/{id}/domains/.
@@ -1374,6 +1264,7 @@ class EnvironmentDomainListCreateView(generics.ListCreateAPIView):
             environment=env, hostname=serializer.validated_data["hostname"], kind="custom"
         )
         record("domain.added", domain, actor=request.user)
+        _check_new_domain(env, domain)
         output = DomainSerializer(domain)
         return Response(output.data, status=status.HTTP_201_CREATED)
 
@@ -1400,7 +1291,9 @@ class EnvironmentDomainDeleteView(generics.DestroyAPIView):
 
     def perform_destroy(self, instance):
         record("domain.removed", instance, actor=self.request.user, hostname=instance.hostname)
+        env = instance.environment
         instance.delete()
+        long_ops.routes_changed(env)
 
 
 class DomainSSLUploadView(APIView):
@@ -1436,6 +1329,7 @@ class DomainSSLUploadView(APIView):
         domain.custom_ssl_uploaded_at = datetime.now(timezone.utc)
         domain.save(update_fields=["custom_certificate_pem", "custom_private_key_pem", "ssl_source", "ssl_status", "custom_ssl_uploaded_at"])
         record("domain.custom_ssl_uploaded", domain, actor=request.user)
+        long_ops.routes_changed(env)
         return Response(DomainSerializer(domain).data)
 
 
@@ -1458,6 +1352,7 @@ class DomainSSLResetToAutoView(APIView):
         domain.custom_ssl_uploaded_at = None
         domain.save(update_fields=["custom_certificate_pem", "custom_private_key_pem", "ssl_source", "ssl_status", "custom_ssl_uploaded_at"])
         record("domain.custom_ssl_removed", domain, actor=request.user)
+        long_ops.routes_changed(env)
         return Response(DomainSerializer(domain).data)
 
 
@@ -1535,20 +1430,20 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
         if development_database_mode == "none":
             env.db_ref = "none"
             env.save(update_fields=["db_ref"])
-        elif development_database_mode == "copy_from_source":
+        from branding.domains import default_environment_domain
+        from projects import addresses
+
+        # Before the first deploy: the container gets its address when it is created.
+        Domain.objects.create(environment=env, hostname=addresses.unique_hostname(addresses.label_for(project, env.kind, branch), default_environment_domain()))
+        if development_database_mode == "copy_from_source":
             try:
                 _seed_environment_from_production(env, request.user)
+            except EnvironmentLocked:
+                return _locked_response()
             except BackupStorageError as exc:
                 return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
             except (NotImplementedError, RuntimeError) as exc:
                 return _unavailable("backup_engine_unavailable", exc)
-
-        from branding.domains import default_environment_domain
-
-        brand_domain = default_environment_domain()
-        from projects import addresses
-
-        Domain.objects.create(environment=env, hostname=addresses.unique_hostname(addresses.label_for(project, env.kind, branch), brand_domain))
 
         record(
             "environment.created",
@@ -1690,6 +1585,8 @@ class ProjectStagingEnvironmentCreateView(APIView):
         # empty, unlike a development environment.
         try:
             _seed_environment_from_production(env, request.user)
+        except EnvironmentLocked:
+            return _locked_response()
         except BackupStorageError as exc:
             return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
@@ -1782,7 +1679,9 @@ class EnvironmentRefreshFromProductionView(APIView):
         # _seed_environment_from_production (which itself calls
         # engine.neutralize() right after restore_data()).
         try:
-            pre_refresh_backup = _seed_environment_from_production(staging, request.user)
+            source_backup_id, started = _seed_environment_from_production(staging, request.user)
+        except EnvironmentLocked:
+            return _locked_response()
         except BackupStorageError as exc:
             return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
         except (NotImplementedError, RuntimeError) as exc:
@@ -1807,17 +1706,64 @@ class EnvironmentRefreshFromProductionView(APIView):
             "environment.refreshed_from_production",
             staging,
             actor=request.user,
-            source_backup_id=str(pre_refresh_backup.id) if pre_refresh_backup else None,
+            source_backup_id=source_backup_id,
             neutralized=neutralized,
         )
         return Response(
             {
-                "refreshed": True,
-                "source_backup_id": str(pre_refresh_backup.id) if pre_refresh_backup else None,
+                **_started(started),
+                "refreshed": not started,
+                "source_backup_id": source_backup_id,
                 "neutralization_note": neutralization_note,
                 "neutralized": neutralized,
             }
         )
+
+
+class EnvironmentCopyDataView(APIView):
+    """
+    POST /environments/{id}/copy-data/ {source_environment_id} -- replaces this staging or development environment's data with a copy of
+    another environment of the same project. A safety backup of this environment is taken first. Production can be the source, never the
+    target: replacing live data stays with restore and import, which ask the owner for an e-mailed code.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id):
+        from environments import backup_access
+
+        target = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id)
+        source = get_object_or_404(Environment.objects.for_user(request.user), pk=request.data.get("source_environment_id"), project=target.project)
+        if target.kind == "production":
+            return Response({"error": {"code": "production_target", "message": "Production's data is only replaced by a restore or an import."}}, status=400)
+        if source.pk == target.pk:
+            return Response({"error": {"code": "same_environment", "message": "Choose another environment to copy from."}}, status=400)
+        if not _can_operate(request.user, target):
+            return _deny("You cannot change this environment.")
+        if source.kind == "production":
+            # The same rule the role table states: production's data is the owner's to hand out.
+            if _project_role(request.user, target.project) not in PRODUCTION_DATA_ROLES and not request.user.is_superuser:
+                return _deny("Only the project owner can copy production's data.")
+        else:
+            backup_access.require_all(request.user, target.project)
+        if _subscription_locked(target.project):
+            return _subscription_locked_response()
+        for env in (source, target):
+            if not env.container_ref:
+                return Response({"error": {"code": "not_deployed", "message": f"{env.branch} has never been deployed."}}, status=409)
+        started, safety = False, None
+        try:
+            safety = long_ops.run("copy", target, request.user, source_id=str(source.pk))
+        except long_ops.StillWorking:
+            started = True
+        except EnvironmentLocked:
+            return _locked_response()
+        except BackupStorageError as exc:
+            return Response({"error": {"code": "backup_storage_unavailable", "message": _storage_message(exc)}}, status=503)
+        except (NotImplementedError, RuntimeError) as exc:
+            return _unavailable("copy_failed", exc)
+        record("environment.data_copied", target, actor=request.user, source=source.branch)
+        return Response({"copied": not started, "safety_backup_id": safety, **_started(started)}, status=202 if started else 200)
 
 
 class EnvironmentMoveView(APIView):
@@ -1873,10 +1819,12 @@ class EnvironmentMoveView(APIView):
         env.kind = to_kind
         env.save(update_fields=["kind"])
 
-        pre_refresh_backup = None
+        source_backup_id = None
         if to_kind == "staging":
             try:
-                pre_refresh_backup = _seed_environment_from_production(env, request.user)
+                source_backup_id, _ = _seed_environment_from_production(env, request.user)
+            except EnvironmentLocked:
+                return _locked_response()
             except BackupStorageError as exc:
                 # Don't leave a half-promoted environment if seeding fails.
                 env.kind = previous_kind
@@ -1895,7 +1843,7 @@ class EnvironmentMoveView(APIView):
             actor=request.user,
             from_kind=previous_kind,
             to_kind=to_kind,
-            source_backup_id=str(pre_refresh_backup.id) if pre_refresh_backup else None,
+            source_backup_id=source_backup_id,
         )
         return Response(EnvironmentSerializer(env).data)
 

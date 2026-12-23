@@ -58,7 +58,7 @@ class ProjectVersionView(APIView):
 
 
 class ProjectAddressView(APIView):
-    """POST {environment_id, label} renames the platform-generated address (label.<platform domain>). Needs a redeploy to take effect."""
+    """POST {environment_id, label} renames the platform-generated address (label.<platform domain>). The proxy is updated right away, without a build."""
 
     permission_classes = [permissions.IsAuthenticated]
 
@@ -88,8 +88,11 @@ class ProjectAddressView(APIView):
             dns.sync_environment(env)
         except Exception:  # noqa: BLE001  (DNS trouble is reported by the DNS module itself)
             pass
+        from environments import long_ops
+
+        long_ops.routes_changed(env)
         record("environment.address_changed", project, actor=request.user)
-        return Response({"hostname": new, "previous": old, "message": "Saved. Redeploy to start serving the new address; the old one stops working."})
+        return Response({"hostname": new, "previous": old, "message": "Saved. The new address starts working in a moment; the old one stops."})
 
 
 class ProjectGithubStatusView(APIView):
@@ -495,3 +498,66 @@ class ProjectBranchesView(APIView):
             return Response({"branches": list_branches(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name), "connected": True})
         except GitHubIntegrationError as exc:
             return Response({"branches": [], "connected": True, "error": str(exc)})
+
+
+class ProjectRegionView(APIView):
+    """GET: where the project runs, and the regions it could move to. POST {region}: moves every environment there (Owner only).
+    Each environment is offline while its data is copied; the old copy stays until the new one works."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _plan(self, project):
+        return getattr(getattr(project, "subscription", None), "plan", None)
+
+    def get(self, request, project_id):
+        from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
+        from environments.views import _project_region
+        from infrastructure.models import DeploymentRegion
+
+        project = _project(request, project_id)
+        plan, now = self._plan(project), _project_region(project) or ""
+        dedicated = bool(plan and plan.requires_dedicated_server)
+        out = []
+        for region in DeploymentRegion.objects.filter(is_active=True):
+            room = region.code == now
+            if plan and not room and not dedicated:
+                try:
+                    select_server_for_environment(project.workspace, plan, "production", region.code)
+                    room = True
+                except NoCapacityAvailable:
+                    pass
+            out.append({"code": region.code, "label": region.label, "available": room, "current": region.code == now})
+        return Response({"region": now, "regions": out, "dedicated": dedicated})
+
+    def post(self, request, project_id):
+        from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
+        from environments import long_ops
+        from environments.views import _project_region, _subscription_locked, _subscription_locked_response
+        from infrastructure.models import DeploymentRegion
+        from projects.views import _is_project_owner
+
+        project = _project(request, project_id)
+        if not _is_project_owner(request.user, project):
+            return _err("forbidden", "Only the project owner can move it to another region.", 403)
+        if _subscription_locked(project):
+            return _subscription_locked_response()
+        code, plan = str(request.data.get("region", "")), self._plan(project)
+        if not DeploymentRegion.objects.filter(code=code, is_active=True).exists():
+            return _err("unknown_region", "Choose one of the listed regions.")
+        if code == _project_region(project):
+            return _err("same_region", "The project already runs there.")
+        if not plan:
+            return _err("no_plan", "This project has no plan yet.", 409)
+        if plan.requires_dedicated_server:
+            return _err("dedicated", "This project runs on your own dedicated server. Contact support to move it.", 409)
+        environments = list(project.environments.exclude(status="deleting").select_related("server"))
+        if any(e.status in ("provisioning", "migrating") for e in environments):
+            return _err("busy", "A deployment is in progress. Try again when it has finished.", 409)
+        try:
+            servers = {e.pk: select_server_for_environment(project.workspace, plan, "production" if e.kind == "production" else "staging", code) for e in environments}
+        except NoCapacityAvailable:
+            return _err("no_capacity", "That region has no room for this project right now. We can add more: contact support.", 409)
+        record("project.region_change_started", project, actor=request.user, region=code)
+        for e in sorted(environments, key=lambda e: e.kind == "production"):  # tests first: if it does not work there, production has not moved yet
+            long_ops.start("move", e, request.user, server_id=str(servers[e.pk].pk))
+        return Response({"started": True, "message": "The move has started. Each environment is offline for a few minutes while its data is copied."}, status=202)

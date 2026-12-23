@@ -454,6 +454,40 @@ class FaqItem(TimestampedModel):
         return self.question
 
 
+class HelpArticle(TimestampedModel):
+    """A page of your own under Help. Shown before the built-in topics."""
+
+    title = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=80, unique=True, help_text="The link: /help#this-word.")
+    body = models.TextField(max_length=20000, help_text="Plain text. An empty line starts a new paragraph, a line starting with # is a heading, with - a list item. `code`, **bold** and [link](https://...) work too.")
+    sort_order = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField("Published", default=True)
+
+    class Meta:
+        ordering = ["sort_order", "title"]
+
+    def __str__(self):
+        return self.title
+
+
+class PageSeo(TimestampedModel):
+    """Title and description of one public page, for search engines and shared links. A page without one uses the general SEO text."""
+
+    PATH_CHOICES = [("/", "Home"), ("/signup", "Sign up"), ("/login", "Sign in"), ("/help", "Help"), ("/terms", "Terms"), ("/privacy", "Privacy")]
+
+    path = models.CharField(max_length=40, choices=PATH_CHOICES, unique=True)
+    title = models.CharField(max_length=70)
+    description = models.CharField(max_length=200, blank=True)
+    hide_from_search = models.BooleanField(default=False, help_text="Asks search engines not to list this page, and leaves it out of the sitemap.")
+
+    class Meta:
+        verbose_name = verbose_name_plural = "Page SEO"
+        ordering = ["path"]
+
+    def __str__(self):
+        return self.get_path_display()
+
+
 class FeatureCard(TimestampedModel):
     """A feature card in the home page grid. With none active, the built-in cards are shown."""
 

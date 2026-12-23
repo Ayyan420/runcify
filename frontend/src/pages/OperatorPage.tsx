@@ -578,15 +578,27 @@ function Billing() {
 }
 
 function Servers() {
-  const rows = useList(() => operator.servers(), []);
+  const toast = useToast();
+  const [n, setN] = useState(0);
+  const rows = useList(() => operator.servers(), [n]);
+  const power = async (s: any, on: boolean, force = false): Promise<void> => {
+    if (!on && !force && !window.confirm(`Switch ${s.name} off at the provider? The provider goes on charging for it.`)) return;
+    try { await operator.serverPower(s.id, on, force); toast(on ? "Starting. It can take a minute." : "Switching off.", "success"); setN((x) => x + 1); }
+    catch (e) {
+      const text = e instanceof Error ? e.message : "It did not work";
+      if (!on && !force && s.environments && window.confirm(`${text}\n\nSwitch it off anyway?`)) return power(s, on, true);
+      toast(text, "error");
+    }
+  };
   return (
     <>
       <Note title="The machines that run your customers' apps">Add servers, take snapshots and create cloud servers in the admin panel. This list shows what is promised to customers against what is installed.</Note>
-      <Table head={["Server", "Where", "Status", "RAM promised", "Free disk", "Apps", "Cost"]} rows={(rows ?? []).map((s) => [
+      <Table head={["Server", "Where", "Status", "RAM promised", "Free disk", "Apps", "Cost", ""]} rows={(rows ?? []).map((s) => [
         <><strong>{s.name}</strong><div className="faint">{s.ip}{s.dedicated ? " · dedicated" : ""}</div></>, `${s.provider} · ${s.region}`,
         <><span className={`pill pill-${s.status === "active" ? "success" : "neutral"}`}>{s.status}</span>{s.draining && <span className="pill pill-warning" style={{ marginLeft: 6 }} title="No new environments are placed here">draining</span>}</>,
         <div className="meter" title={`${s.ram_used_pct}% of ${(s.ram_mb / 1024).toFixed(1)} GB`}><div style={{ width: `${s.ram_used_pct}%` }} className={s.ram_used_pct > 85 ? "hot" : ""} /><span>{s.ram_used_pct}%</span></div>,
         `${s.free_disk_gb} of ${s.disk_gb} GB`, s.environments, s.monthly_cost_cents ? money(s.monthly_cost_cents) : "—",
+        s.cloud ? <button className="btn btn-secondary btn-sm" onClick={() => power(s, s.status !== "active")}>{s.status === "active" ? "Switch off" : "Switch on"}</button> : null,
       ])} />
     </>
   );

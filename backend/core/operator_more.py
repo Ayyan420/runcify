@@ -401,3 +401,25 @@ class ProjectDeleteView(_Base):
         except Exception:  # noqa: BLE001  (the project is gone either way)
             pass
         return Response({"deleted": True})
+
+
+class ServerPowerView(_Base):
+    """POST {on, force}: switch a cloud server on or off at the provider. Superusers only, and recorded."""
+
+    def post(self, request, server_id):
+        from infrastructure import cloud
+        from infrastructure.models import Server
+        from infrastructure.tasks import after_power_on
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can switch servers on and off.", 403)
+        server = get_object_or_404(Server, pk=server_id)
+        on = bool(request.data.get("on"))
+        try:
+            cloud.power(server, on, force=bool(request.data.get("force")))
+        except cloud.ProvisioningError as exc:
+            return _err("power_failed", str(exc), 409)
+        if on:
+            after_power_on.apply_async(args=[str(server.pk)], countdown=60)
+        record("operator.server_power", server, actor=request.user, on=on, forced=bool(request.data.get("force")))
+        return Response({"status": server.status})

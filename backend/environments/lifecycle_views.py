@@ -8,6 +8,8 @@ from rest_framework.views import APIView
 
 from audit.models import record
 from deployment_engine.adapter import get_engine
+from deployment_engine.locks import EnvironmentLocked
+from environments import long_ops
 from environments.models import Environment
 from projects.roles import ADMIN_ROLES
 from environments.views import _can_operate, _deny, _project_role, _subscription_locked, _subscription_locked_response
@@ -54,7 +56,7 @@ class EnvironmentWakeView(_Base):
 
 
 class EnvironmentRestartView(_Base):
-    """Stop and start the running container again, without building. For a stuck app or after changing a variable by hand."""
+    """Start the app again without building, with the variables and domains it has now. For a stuck app, or after changing a variable."""
 
     def post(self, request, environment_id):
         env, denied = self.load(request, environment_id)
@@ -62,18 +64,15 @@ class EnvironmentRestartView(_Base):
             return denied
         if env.status != "running":
             return Response({"error": {"code": "not_running", "message": f"This environment is {env.status}. Only a running one can be restarted."}}, status=409)
-        engine = get_engine()
         try:
-            engine.stop(env)
-        except Exception:
-            record("environment.restart_failed", env, actor=request.user)
-            return Response({"error": {"code": "restart_failed", "message": "The hosting engine did not answer, so nothing was changed. Try again in a moment."}}, status=502)
-        try:
-            engine.resume(env)
-        except Exception:
-            Environment.objects.filter(pk=env.pk).update(status="sleeping")
-            record("environment.restart_failed", env, actor=request.user)
-            return Response({"error": {"code": "restart_failed", "message": "It stopped but could not start again. Use Wake, or deploy it again."}}, status=502)
+            long_ops.run("release", env, request.user)
+        except long_ops.StillWorking:
+            return Response({"status": "running", "started": True}, status=202)
+        except EnvironmentLocked:
+            return Response({"error": {"code": "environment_locked", "message": "A deployment is in progress. It restarts the app by itself."}}, status=409)
+        except Exception as exc:  # noqa: BLE001
+            record("environment.restart_failed", env, actor=request.user, error=str(exc)[:300])
+            return Response({"error": {"code": "restart_failed", "message": f"It could not be restarted: {str(exc)[:500]}"}}, status=502)
         record("environment.restarted", env, actor=request.user)
         return Response({"status": "running"})
 
@@ -150,9 +149,12 @@ class EnvironmentDomainVerifyView(_Base):
             return _deny("Only owners/admins can check domains.")
         domain = get_object_or_404(Domain, pk=domain_id, environment=env)
         default = env.domains.filter(kind="default_subdomain").first()
+        was_ok = domain.dns_ok
         ok, message = dnscheck.check(domain.hostname, default.hostname if default else "", env.server.hostname_or_ip if env.server_id else "")
         domain.dns_ok, domain.dns_message, domain.dns_checked_at = ok, message, timezone.now()
         domain.save(update_fields=["dns_ok", "dns_message", "dns_checked_at"])
+        if ok != was_ok:
+            long_ops.routes_changed(env)
         return Response(DomainSerializer(domain).data)
 
 

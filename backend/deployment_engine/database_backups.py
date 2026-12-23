@@ -120,7 +120,7 @@ def _resolve_docker_network(hostname: str) -> str | None:
     return network or None
 
 
-def _run_postgres_tool(tool: str, args: list[str], db_url: str, *, input_data: bytes | None = None) -> bytes:
+def _run_postgres_tool(tool: str, args: list[str], db_url: str, *, input_data: bytes | None = None, own_database: bool = False) -> bytes:
     """
     Runs pg_dump/psql via a postgres:16-alpine container on the same
     Docker network as the target database (Docker's own DNS there
@@ -139,6 +139,10 @@ def _run_postgres_tool(tool: str, args: list[str], db_url: str, *, input_data: b
     parsed = urlparse(db_url)
     network = _resolve_docker_network(parsed.hostname) if parsed.hostname else None
     if not network:
+        # psql runs shell commands written in the file it reads. A customer's file may only ever be read inside a container, never by the
+        # psql of this machine: that is for the platform's own database.
+        if not own_database and tool != "pg_dump":
+            raise DatabaseBackupError("This database is not reachable through Docker from here, so the file was not loaded.")
         return _run([tool, *args], input_data=input_data)
     return _run(["docker", "run", "-i", "--rm", "--network", network, "postgres:16-alpine", tool, *args], input_data=input_data)
 
@@ -183,7 +187,7 @@ def run_sql(database: str, db_url: str, sql: str) -> None:
     _run(["mysql", *_mysql_args(db_url)], input_data=payload)
 
 
-def restore_database(database: str, db_url: str, data: bytes) -> None:
+def restore_database(database: str, db_url: str, data: bytes, own_database: bool = False) -> None:
     backup_database, fmt, payload = _unwrap(data)
     if backup_database != database:
         raise DatabaseBackupError(f"Backup is for {backup_database}, not {database}.")
@@ -193,10 +197,10 @@ def restore_database(database: str, db_url: str, data: bytes) -> None:
         raise DatabaseBackupError("This environment has no internal database URL to restore into.")
 
     if database == "postgres" and fmt == "plain-sql":
-        _run_postgres_tool("psql", [db_url], db_url, input_data=payload)
+        _run_postgres_tool("psql", [db_url], db_url, input_data=payload, own_database=own_database)
         return
     if database == "postgres" and fmt in ("postgres-custom-dump", "custom-dump", "pgdump"):
-        _run_postgres_tool("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-privileges", "-d", db_url], db_url, input_data=payload)
+        _run_postgres_tool("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-privileges", "-d", db_url], db_url, input_data=payload, own_database=own_database)
         return
     db_url = _resolve_local_docker_host(db_url)
     if database in ("mysql", "mariadb") and fmt == "plain-sql":

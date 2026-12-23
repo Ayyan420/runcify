@@ -21,6 +21,19 @@ class BrandConfigSerializer(serializers.ModelSerializer):
 
         return bool(settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET)
 
+    page_seo = serializers.SerializerMethodField()
+    help_articles = serializers.SerializerMethodField()
+
+    def get_page_seo(self, obj):
+        from branding.models import PageSeo
+
+        return {p.path: {"title": p.title, "description": p.description, "hidden": p.hide_from_search} for p in PageSeo.objects.all()}
+
+    def get_help_articles(self, obj):
+        from branding.models import HelpArticle
+
+        return [{"slug": a.slug, "title": a.title, "body": a.body} for a in HelpArticle.objects.filter(is_active=True)]
+
     def get_faqs(self, obj):
         from branding.models import FaqItem
 
@@ -55,6 +68,8 @@ class BrandConfigSerializer(serializers.ModelSerializer):
             "hero_title",
             "hero_subtitle",
             "faqs",
+            "page_seo",
+            "help_articles",
             "features",
             "comparison",
             "github_login_enabled",

@@ -23,6 +23,12 @@ SUSPENDED_GRACE_PERIOD = timedelta(days=14)  # longer than trial's -- see dev/07
 TRIAL_REMINDER_DAYS = [14, 7, 3, 1]
 
 
+def billing_addresses(project) -> list[str]:
+    """The owner, and everyone with the Billing role: an accountant hears about a payment without getting any other access."""
+    contacts = project.members.filter(role="billing_viewer", user__is_active=True).values_list("user__email", flat=True)
+    return list(dict.fromkeys([project.workspace.owner.email, *contacts]))
+
+
 @shared_task
 def nightly_reconciliation():
     _expire_overdue_trials()
@@ -144,7 +150,8 @@ def _escalate_past_due():
             "Update your payment method now -- continued non-payment will suspend this project."
         )
         notify_project(sub.project, "subscription_past_due", title, message, severity="critical")
-        send_platform_email(sub.project.workspace.owner.email, title, message)
+        for address in billing_addresses(sub.project):
+            send_platform_email(address, title, message)
 
     to_suspend = Subscription.objects.filter(status="grace", past_due_at__lt=now - SUSPENDED_GRACE_PERIOD).select_related("project")
     for sub in to_suspend:
@@ -168,7 +175,8 @@ def _escalate_past_due():
             "invoices. Your data and backups are untouched -- update your payment method to bring it back online."
         )
         notify_project(sub.project, "subscription_expired", title, message, severity="critical")
-        send_platform_email(sub.project.workspace.owner.email, title, message)
+        for address in billing_addresses(sub.project):
+            send_platform_email(address, title, message)
 
 
 def _rule_price(resource_type: str, stack: str) -> int:
@@ -260,5 +268,5 @@ def _reminder_emails():
             "Add a payment method before then to keep it running without interruption."
         )
         notify_project(sub.project, "trial_ending", title, message, severity="critical" if days_left <= 3 else "warning")
-        owner_email = sub.project.workspace.owner.email
-        send_platform_email(owner_email, title, message)
+        for address in billing_addresses(sub.project):
+            send_platform_email(address, title, message)

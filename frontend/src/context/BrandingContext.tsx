@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 // docs/dev/11-branding-and-white-label.md: fetched once at root, applied
 // as CSS custom properties -- "Runcify" in this codebase is only the
 // engineering codename, this is what actually renders for the customer.
@@ -21,6 +22,8 @@ const FALLBACK_BRAND: Brand = {
   hero_title: "",
   hero_subtitle: "",
   faqs: [],
+  page_seo: {},
+  help_articles: [],
   features: [],
   comparison: { names: [], rows: [] },
   seo_title: "Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker",
@@ -184,6 +187,26 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, [brand]);
 
   return <BrandingContext.Provider value={brand}>{children}</BrandingContext.Provider>;
+}
+
+/** Title and description of the page being shown (Admin, Page SEO). Pages without an entry keep the general ones. */
+export function PageSeo() {
+  const brand = useBranding();
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const own = brand.page_seo?.[pathname];
+    const title = own?.title || brand.seo_title || `${brand.product_name} — Cloud Platform for Odoo, Node & Python`;
+    const description = own?.description || brand.seo_description || FALLBACK_BRAND.seo_description;
+    document.title = title;
+    setMetaTag("property", "og:title", title);
+    setMetaTag("name", "twitter:title", title);
+    setMetaTag("name", "description", description);
+    setMetaTag("property", "og:description", description);
+    setMetaTag("name", "twitter:description", description);
+    setMetaTag("name", "robots", own?.hidden ? "noindex, nofollow" : "index, follow");
+    document.getElementById("canonical-url")?.setAttribute("href", window.location.origin + pathname);
+  }, [brand, pathname]);
+  return null;
 }
 
 export function useBranding() {

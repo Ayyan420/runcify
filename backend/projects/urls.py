@@ -5,7 +5,7 @@ from environments.views import (
     ProjectEnvironmentListView,
     ProjectStagingEnvironmentCreateView,
 )
-from projects.advanced import FeaturesView, ProjectBranchesView, NotificationWebhooksView, NotificationWebhookTestView, GithubCollaboratorsView, GithubUserSearchView, RevisionView, StagingAccessView, ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
+from projects.advanced import FeaturesView, ProjectBranchesView, ProjectRegionView, NotificationWebhooksView, NotificationWebhookTestView, GithubCollaboratorsView, GithubUserSearchView, RevisionView, StagingAccessView, ProjectStagingPrefixView, CustomRoleDetailView, CustomRoleView, ProjectAddressView, ProjectGithubStatusView, ProjectVersionView
 from projects.views import (
     ProjectCloneView,
     ProjectDeleteRequestView,
@@ -38,6 +38,7 @@ urlpatterns = [
     path("<uuid:project_id>/github-status/", ProjectGithubStatusView.as_view(), name="project-github-status"),
     path("<uuid:project_id>/features/", FeaturesView.as_view(), name="project-features"),
     path("<uuid:project_id>/revision/", RevisionView.as_view(), name="project-revision"),
+    path("<uuid:project_id>/region/", ProjectRegionView.as_view(), name="project-region"),
     path("<uuid:project_id>/branches/", ProjectBranchesView.as_view(), name="project-branches"),
     path("<uuid:project_id>/webhooks/", NotificationWebhooksView.as_view(), name="project-webhooks"),
     path("<uuid:project_id>/webhooks/<uuid:webhook_id>/", NotificationWebhooksView.as_view(), name="project-webhook"),

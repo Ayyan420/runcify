@@ -173,7 +173,9 @@ class DatabaseImportAPITests(TestCase):
         data = resp.json()
         self.assertEqual(data["error"]["code"], "invalid_database_file")
 
-    @patch("environments.views.get_engine")
+    @patch("environments.long_ops.get_engine")
+    @patch("environments.long_ops.read_backup", new=lambda *a: b"dump")
+    @patch("environments.long_ops.get_backup_storage", new=MagicMock())
     @patch("environments.views.get_backup_storage")
     def test_import_execute_to_staging_without_otp(self, mock_get_storage, mock_get_engine):
         mock_storage = MagicMock()
@@ -181,6 +183,7 @@ class DatabaseImportAPITests(TestCase):
         mock_get_storage.return_value = mock_storage
 
         mock_engine = MagicMock()
+        mock_engine.neutralize.return_value = None
         mock_get_engine.return_value = mock_engine
 
         # First inspect
@@ -228,7 +231,9 @@ class DatabaseImportAPITests(TestCase):
         self.assertEqual(resp_req.json()["sent_to"], self.user.email)
         self.assertTrue(mock_send_email.called)
 
-    @patch("environments.views.get_engine")
+    @patch("environments.long_ops.get_engine")
+    @patch("environments.long_ops.read_backup", new=lambda *a: b"dump")
+    @patch("environments.long_ops.get_backup_storage", new=MagicMock())
     @patch("environments.views.get_backup_storage")
     def test_import_execute_to_production_requires_otp(self, mock_get_storage, mock_get_engine):
         mock_storage = MagicMock()
@@ -236,6 +241,7 @@ class DatabaseImportAPITests(TestCase):
         mock_get_storage.return_value = mock_storage
 
         mock_engine = MagicMock()
+        mock_engine.neutralize.return_value = None
         mock_get_engine.return_value = mock_engine
 
         # Inspect

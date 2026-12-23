@@ -231,6 +231,10 @@ def get_engine() -> DeploymentEngine:
 
     engine = config("DEPLOYMENT_ENGINE", default="fake")
     if "test" not in sys.argv and engine == "docker":
+        from deployment_engine.remote import WorkerEngine, use_worker
+
+        if use_worker():
+            return WorkerEngine()
         from deployment_engine.docker_engine import DockerEngine
 
         return DockerEngine()

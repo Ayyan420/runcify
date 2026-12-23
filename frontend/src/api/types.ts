@@ -31,6 +31,8 @@ export interface Brand {
   hero_title: string;
   hero_subtitle: string;
   faqs: { q: string; a: string }[];
+  page_seo: Record<string, { title: string; description: string; hidden: boolean }>;
+  help_articles: { slug: string; title: string; body: string }[];
   features: { icon: string; title: string; text: string; wide: boolean; tags: string[] }[];
   comparison: { names: string[]; rows: { feature: string; detail: string; ours: boolean | string; others: (boolean | string)[] }[] };
   seo_title: string;
@@ -344,6 +346,8 @@ export interface DeploymentRegion {
 export interface ProjectMember {
   id: string;
   email: string;
+  name?: string;
+  avatar?: string;
   role: "owner" | "manager" | "admin" | "developer" | "tester" | "billing_viewer" | "viewer";
   created_at: string;
   github_username?: string;

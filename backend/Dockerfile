@@ -27,6 +27,9 @@ RUN pip install --no-cache-dir -r requirements.txt && \
 
 COPY . .
 
+# Only collects files, no secrets or database needed: DEBUG lets it start with the development defaults.
+RUN DEBUG=True python manage.py collectstatic --noinput -v0
+
 EXPOSE 8000
 
 CMD ["gunicorn", "runcify.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3", "--timeout", "120"]

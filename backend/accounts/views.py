@@ -14,6 +14,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts import avatars
 from accounts.impersonation import consume_impersonation_code
 from accounts import devices, twofactor
 from accounts.models import SSHPublicKey, User
@@ -227,11 +228,36 @@ class MeView(APIView):
                 "email": user.email,
                 "first_name": user.first_name,
                 "last_name": user.last_name,
+                "avatar": avatars.data_url(user),
                 "email_verified": user.email_verified,
                 "workspace_name": workspace.name if workspace else None,
                 "is_staff": user.is_staff,
             }
         )
+
+
+class AvatarView(APIView):
+    """POST a picture (multipart field `file`), DELETE to go back to the initials."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        upload = request.FILES.get("file")
+        try:
+            if not upload:
+                raise avatars.BadPicture("Choose a picture.")
+            if upload.size > avatars.MAX_BYTES:
+                raise avatars.BadPicture("The picture is larger than 8 MB.")
+            request.user.avatar = avatars.make(upload.read())
+        except avatars.BadPicture as exc:
+            return Response({"error": {"code": "bad_picture", "message": str(exc)}}, status=400)
+        request.user.save(update_fields=["avatar"])
+        return Response({"avatar": avatars.data_url(request.user)})
+
+    def delete(self, request):
+        request.user.avatar = None
+        request.user.save(update_fields=["avatar"])
+        return Response({"avatar": ""})
 
 
 class ChangePasswordView(APIView):

@@ -30,7 +30,7 @@ from deployment_engine.database_backups import _wrap
 
 logger = logging.getLogger(__name__)
 
-TEMP_IMPORT_DIR = getattr(settings, "MEDIA_ROOT", Path("/tmp")) / "temp_imports"
+TEMP_IMPORT_DIR = Path(settings.PRIVATE_MEDIA_ROOT) / "temp_imports"  # customer databases: never in the public media folder
 IMPORT_TTL_SECONDS = 30 * 60  # 30 minutes to complete confirmation and import
 
 ODOO_SIGNATURE_TABLES = {

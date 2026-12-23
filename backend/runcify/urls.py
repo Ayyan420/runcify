@@ -1,7 +1,7 @@
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.http import JsonResponse
 from django.shortcuts import redirect
+from django.views.static import serve
 from django.urls import include, path
 from django.conf import settings
 
@@ -68,6 +68,7 @@ urlpatterns = [
     path("api/operator/invoices/", operator_more.InvoicesView.as_view()),
     path("api/operator/invoices/export/", operator_more.InvoicesCsvView.as_view()),
     path("api/operator/infrastructure/", operator_more.InfrastructureView.as_view()),
+    path("api/operator/servers/<uuid:server_id>/power/", operator_more.ServerPowerView.as_view()),
     path("api/operator/test-email/", operator_more.TestEmailView.as_view()),
     path("api/operator/projects/<uuid:project_id>/version/", operator_more.ProjectVersionOverrideView.as_view()),
     path("api/operator/tickets/", operator_more.TicketsView.as_view()),
@@ -89,7 +90,6 @@ urlpatterns = [
     path("api/webhooks/<str:provider>/", PaymentWebhookView.as_view(), name="webhook-payment"),
 ]
 
-if settings.DEBUG:
-    # Uploaded branding assets (logo/favicon/OG image/team photos) --
-    # served by the reverse proxy in production, by Django itself in dev.
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# Uploaded branding pictures (logo, favicon, share image, team photos). They are few, small and public, so Django serves them itself and an
+# install needs no extra web server. Only this folder: nothing else under MEDIA_ROOT is ever public.
+urlpatterns += [path("media/branding/<path:path>", serve, {"document_root": settings.MEDIA_ROOT / "branding"})]

@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from accounts.views import (
+    AvatarView,
     ChangePasswordView,
     EmailOTPRequestView,
     EmailOTPVerifyView,
@@ -36,6 +37,7 @@ urlpatterns = [
     path("impersonate/exchange/", ImpersonationExchangeView.as_view(), name="impersonate-exchange"),
     path("refresh/", TokenRefreshView.as_view(), name="refresh"),
     path("me/", MeView.as_view(), name="me"),
+    path("me/avatar/", AvatarView.as_view(), name="avatar"),
     path("github/url/", GitHubLoginUrlView.as_view(), name="github-login-url"),
     path("github/", GitHubLoginView.as_view(), name="github-login"),
     path("sso/2fa/", SSOTwoFactorView.as_view(), name="sso-2fa"),

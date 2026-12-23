@@ -11,12 +11,21 @@ from django.test import SimpleTestCase
 from deployment_engine.docker_engine import DockerEngine, DockerEngineError, _digits, _slug, _to_bytes
 
 
-class _Domains:
-    def __init__(self, hosts):
-        self.hosts = hosts
+class _Domains(list):
+    """Stands in for environment.domains; each entry is a row with the fields the engine reads."""
 
-    def values_list(self, *_a, **_k):
-        return self.hosts
+    def __init__(self, hosts, **fields):
+        base = {"kind": "default_subdomain", "dns_ok": False, "ssl_source": "auto", "custom_certificate_pem": ""}
+        super().__init__(SimpleNamespace(id=h.replace(".", ""), hostname=h, **{**base, **fields}) for h in hosts)
+
+    def all(self):
+        return list(self)
+
+    def filter(self, **_k):
+        return self
+
+    def exclude(self, **_k):
+        return [d for d in self if d.custom_certificate_pem]
 
 
 def _env(stack="node", **rt):
@@ -74,6 +83,15 @@ class DockerfileTests(SimpleTestCase):
         self.assertIn("pip install --no-cache-dir -r requirements.txt", text)
         self.assertIn("USER app", text)
 
+    def test_default_build_command_is_skipped_only_when_the_script_does_not_exist(self):
+        env = _env("node")
+        env.project.runtime_config.build_command = "npm run build"
+        for package, expected in (('{"scripts": {"start": "x"}}', False), ('{"scripts": {"build": "tsc"}}', True), ("", True)):
+            with TemporaryDirectory() as d:
+                if package:
+                    (Path(d) / "package.json").write_text(package)
+                self.assertEqual("RUN npm run build" in self.engine._generate_dockerfile(env, Path(d)), expected, package)
+
     def test_dockerfile_and_odoo_stacks_use_the_repos_own_dockerfile(self):
         for stack in ("dockerfile", "odoo"):
             with TemporaryDirectory() as d:
@@ -91,6 +109,20 @@ class RoutingTests(SimpleTestCase):
     def test_no_domains_means_no_public_route(self):
         env = _env(); env.domains = _Domains([])
         self.assertEqual(DockerEngine()._traefik_labels(env, 3000), [])
+
+
+    def test_customer_domain_waits_for_dns_and_has_its_own_router_and_certificate(self):
+        env = _env()
+        env.domains = _Domains(["shop.example.net"], kind="custom")
+        self.assertEqual(DockerEngine()._traefik_labels(env, 3000), [])
+        env.domains = _Domains(["app.example.com"])
+        env.domains.extend(_Domains(["shop.example.net"], kind="custom", dns_ok=True))
+        env.domains.extend(_Domains(["own.example.org"], kind="custom", ssl_source="custom"))
+        engine = DockerEngine()
+        engine.custom_cert_resolver = "http"
+        routers = engine._routers(env)
+        self.assertEqual(sorted(routers.values()), [(["app.example.com"], "letsencrypt"), (["own.example.org"], ""), (["shop.example.net"], "http")])
+        self.assertEqual(len(routers), 3)
 
 
 class CloneSecurityTests(SimpleTestCase):
@@ -136,6 +168,9 @@ class CloneSecurityTests(SimpleTestCase):
             self.assertEqual(len(self._clone_with(branch=ok)), 2)
         self.assertEqual(len(self._clone_with(sha="a" * 40)), 2)
 
+    def test_placeholder_commit_builds_the_branch(self):
+        self.assertEqual(self._clone_with(sha="0" * 40, branch="release")[1][-1], "release")
+
     def test_malformed_repository_names_are_refused(self):
         for bad in ("../../etc", "o/r --upload-pack=x", "onlyone", "o/r/extra"):
             with self.assertRaises(DockerEngineError, msg=bad):
@@ -145,7 +180,7 @@ class CloneSecurityTests(SimpleTestCase):
 class CutoverTests(SimpleTestCase):
     def _engine(self, healthy):
         engine = DockerEngine()
-        engine.calls = []
+        engine.calls, engine.switch_seconds = [], 0
 
         def docker(environment, *args, **kw):
             engine.calls.append(args)
@@ -178,8 +213,7 @@ class CutoverTests(SimpleTestCase):
         engine = self._engine(healthy=True)
         engine.deploy(self._env(), "sha")
         order = [(c[0], c[1] if len(c) > 1 else "") for c in engine.calls]
-        self.assertLess(order.index(("network", "connect")), order.index(("network", "disconnect")))
-        self.assertIn(("stop", "-t"), order)
+        self.assertLess(order.index(("network", "connect")), order.index(("stop", "-t")))
 
 
 class SshKeyTests(SimpleTestCase):

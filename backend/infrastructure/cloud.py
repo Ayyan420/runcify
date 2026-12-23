@@ -79,6 +79,9 @@ class LinodeClient:
     def delete(self, instance_id: int) -> None:
         self._call("DELETE", f"/linode/instances/{instance_id}")
 
+    def power(self, instance_id, on: bool) -> None:
+        self._call("POST", f"/linode/instances/{instance_id}/{'boot' if on else 'shutdown'}")
+
     # Whole-server snapshots: a Linode "image" made from the main disk (works without the paid Backups add-on).
     def snapshot(self, instance_id, label: str) -> str:
         disks = self._call("GET", f"/linode/instances/{instance_id}/disks").get("data") or []
@@ -140,6 +143,9 @@ class HetznerClient:
 
     def delete(self, instance_id: int) -> None:
         self._call("DELETE", f"/servers/{instance_id}")
+
+    def power(self, instance_id, on: bool) -> None:
+        self._call("POST", f"/servers/{instance_id}/actions/{'poweron' if on else 'shutdown'}")
 
     def snapshot(self, instance_id, label: str) -> str:
         body = {"type": "snapshot", "description": label[:60], "labels": {"managed-by": "runcify"}}
@@ -247,6 +253,9 @@ class AwsClient:
 
     def delete(self, instance_id) -> None:
         self._guard(self.ec2.terminate_instances, InstanceIds=[str(instance_id)])
+
+    def power(self, instance_id, on: bool) -> None:
+        self._guard(self.ec2.start_instances if on else self.ec2.stop_instances, InstanceIds=[str(instance_id)])
 
     def snapshot(self, instance_id, label: str) -> str:
         # NoReboot keeps customer sites up; the image is crash-consistent (like pulling the plug), which Postgres and Docker survive.
@@ -391,6 +400,31 @@ def destroy(req, *, client_factory=None) -> None:
         server.status = "decommissioned"
         server.save(update_fields=["status"])
     req.set_status("destroyed", "The machine was deleted.")
+
+
+def power(server, on: bool, *, force: bool = False, client_factory=None) -> None:
+    """Switches a cloud machine on or off at the provider. Off is refused while customer apps run there, unless forced.
+    A machine that is off gets no new projects. Providers go on charging for one that is only switched off."""
+    req = getattr(server, "provision_request", None)
+    if not req or not req.instance_id:
+        raise ProvisioningError("Only servers created through cloud provisioning can be switched on and off from here.")
+    running = server.environments.filter(status="running").count()
+    if not on and running and not force:
+        raise ProvisioningError(f"{running} customer environment(s) run on this server and would go offline. Move them first, or confirm that you want this.")
+    make_client(client_factory or client_class(req.account), token_for(req.account), req.region).power(req.instance_id, on)
+    server.status = "active" if on else "maintenance"
+    server.save(update_fields=["status"])
+
+
+def refresh_address(server, *, client_factory=None) -> bool:
+    """An AWS machine gets a new public address every time it is switched on. Returns True when the address changed."""
+    req = server.provision_request
+    found = make_client(client_factory or client_class(req.account), token_for(req.account), req.region).get(req.instance_id).get("ipv4") or []
+    if found and found[0] != server.hostname_or_ip:
+        server.hostname_or_ip = found[0]
+        server.save(update_fields=["hostname_or_ip"])
+        return True
+    return False
 
 
 def take_snapshot(snap, *, client_factory=None) -> None:

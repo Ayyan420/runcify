@@ -17,9 +17,20 @@ function ProfileCard() {
   const [first, setFirst] = useState("");
   const [last, setLast] = useState("");
   const [email, setEmail] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const picture = async (file?: File) => {
+    try {
+      const res = file ? await auth.setAvatar(file) : await auth.removeAvatar();
+      setAvatar(res.avatar);
+      window.dispatchEvent(new CustomEvent("profile-changed"));
+      toast(file ? "Picture saved" : "Picture removed", "success");
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Could not save the picture.", "error");
+    }
+  };
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    auth.me().then((me) => { setFirst(me.first_name ?? ""); setLast(me.last_name ?? ""); setEmail(me.email); }).catch(() => {});
+    auth.me().then((me) => { setAvatar(me.avatar ?? ""); setFirst(me.first_name ?? ""); setLast(me.last_name ?? ""); setEmail(me.email); }).catch(() => {});
   }, []);
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -34,6 +45,13 @@ function ProfileCard() {
   return (
     <div className="card card-pad">
       <h2 style={{ marginBottom: 14 }}>Your profile</h2>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+        {avatar ? <img src={avatar} alt="Your picture" width={56} height={56} style={{ borderRadius: 8, border: "1px solid var(--border)" }} /> : <div className="user-avatar" style={{ width: 56, height: 56, fontSize: 18 }}>{(first[0] ?? email[0] ?? "?").toUpperCase()}</div>}
+        <label className="btn btn-secondary btn-sm">{avatar ? "Change picture" : "Add a picture"}
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Profile picture" style={{ position: "absolute", width: 1, height: 1, opacity: 0 }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) picture(f); }} />
+        </label>
+        {avatar && <button type="button" className="btn btn-ghost btn-sm" onClick={() => picture()}>Remove</button>}
+      </div>
       <form onSubmit={save}>
         <div className="form-field"><label>E-mail</label><input className="input" value={email} disabled /></div>
         <div className="form-field"><label>First name</label><input className="input" maxLength={60} value={first} onChange={(e) => setFirst(e.target.value)} /></div>

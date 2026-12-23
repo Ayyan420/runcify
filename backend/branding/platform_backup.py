@@ -122,6 +122,6 @@ def restore_platform_database(data: bytes) -> None:
     platform's data if run against the wrong target.
     """
     try:
-        restore_database("postgres", platform_db_url(), data)
+        restore_database("postgres", platform_db_url(), data, own_database=True)
     except DatabaseBackupError as exc:
         raise BackupStorageError(str(exc)) from exc

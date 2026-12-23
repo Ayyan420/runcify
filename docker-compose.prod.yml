@@ -1,11 +1,50 @@
+# Start everything with ./install.sh, or by hand: see docs/install/05-runcify-app-deployment.md
+#
+# Values such as ${DOMAIN} come from the .env file next to this one; the app's own settings from backend/.env.
 services:
+  # The web server in front of everything: HTTPS certificates, your console and every customer app.
+  # Leave this profile out (COMPOSE_PROFILES= in .env) if you already run a Traefik on the traefik-public network.
+  traefik:
+    image: traefik:v3.6
+    profiles: ["proxy"]
+    restart: always
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=traefik-public
+      - --providers.file.directory=/dynamic   # certificates customers upload themselves
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.transport.respondingTimeouts.readTimeout=0   # large uploads on slow lines
+      # During a deploy the old container closes. A visitor sent there is moved to the new one after this long, instead of waiting 30 seconds.
+      - --serversTransport.forwardingTimeouts.dialTimeout=1s
+      # Each name gets its own free certificate the first time it is used. No DNS account needed.
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.filepath=/logs/access.log
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - runcify_letsencrypt:/letsencrypt
+      - runcify_dynamic:/dynamic:ro
+      - runcify_proxy_logs:/logs
+    networks:
+      - traefik-public
+
   postgres:
     image: postgres:16-alpine
     restart: always
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-runcify}
       POSTGRES_USER: ${POSTGRES_USER:-runcify}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runcify_secure_pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - runcify_postgres_data:/var/lib/postgresql/data
     networks:
@@ -29,17 +68,15 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  # Runs once at every start: brings the database up to date before anything uses it.
+  migrate:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    restart: always
+    image: runcify-backend
+    command: python manage.py migrate --noinput
+    restart: "no"
     env_file: ./backend/.env
-    volumes:
-      - runcify_media:/app/media
-      - runcify_static:/app/static
-      - runcify_private:/app/private_media  # payment receipts and ticket attachments
-      - runcify_backups:/app/backups  # backups when the target is "Local directory" (the default)
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,49 +84,72 @@ services:
         condition: service_healthy
     networks:
       - runcify-internal
+
+  backend:
+    image: runcify-backend
+    pull_policy: never
+    restart: always
+    env_file: ./backend/.env
+    volumes:
+      - runcify_media:/app/media
+      - runcify_private:/app/private_media  # payment receipts and ticket attachments
+      - runcify_backups:/app/backups  # backups when the target is "Local directory" (the default)
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - runcify-internal
       - traefik-public
     labels:
       - "traefik.enable=true"
+      # Above every customer app, whatever hostnames those carry.
+      - "traefik.http.routers.runcify-api.priority=100000"
       - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`))"
       - "traefik.http.routers.runcify-api.entrypoints=websecure"
       - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-api.loadbalancer.server.port=8000"
     environment:
       TERM_GATEWAY_PUBLIC_URL: wss://${DOMAIN}/ws/term/
+      # This process has no Docker access on purpose. Logs, metrics, stop and start are asked from the workers below.
+      ENGINE_VIA_WORKER: "True"
 
-  celery-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: celery -A runcify worker -l info --concurrency=4
+  # Builds, backups and scheduled jobs.
+  celery-worker: &worker
+    image: runcify-backend
+    pull_policy: never
+    command: celery -A runcify worker -l info --concurrency=4 -Q celery,ops -n builds@%h
     restart: always
     env_file: ./backend/.env
     environment:
       # The built-in Docker engine (DEPLOYMENT_ENGINE=docker) starts customer
       # containers through the host's Docker daemon and routes them via Traefik.
       DOCKER_PROXY_NETWORK: traefik-public
+      TRAEFIK_ACCESS_LOG: /proxy-logs/access.log
     volumes:
       - runcify_media:/app/media
       - runcify_private:/app/private_media
       - runcify_backups:/app/backups
-      # Gives this worker control of the host's Docker. Only the worker gets it, never the web API.
+      - runcify_proxy_logs:/proxy-logs
+      # Gives this worker control of the host's Docker. Only the workers and the shell get it, never the web API.
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
-      backend:
-        condition: service_started
-      valkey:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - runcify-internal
       - traefik-public
+
+  # Only the short questions of the console (logs, metrics, stop, start), so four long builds never make a page wait.
+  celery-ops:
+    <<: *worker
+    command: celery -A runcify worker -l info --concurrency=4 -Q ops -n ops@%h
 
   # Browser shell (the Shell tab). It starts a sandbox container per session through the host's Docker,
   # so like the worker it gets the Docker socket. Visitors reach it only through the proxy route below,
   # and every connection needs a one-time ticket issued to a signed-in user who may open a shell.
   termd:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: runcify-backend
+    pull_policy: never
     command: python manage.py runtermd --host 0.0.0.0
     restart: always
     env_file: ./backend/.env
@@ -105,23 +165,21 @@ services:
       - traefik-public
     labels:
       - "traefik.enable=true"
+      - "traefik.http.routers.runcify-term.priority=100002"
       - "traefik.http.routers.runcify-term.rule=Host(`${DOMAIN}`) && PathPrefix(`/ws/term`)"
       - "traefik.http.routers.runcify-term.entrypoints=websecure"
       - "traefik.http.routers.runcify-term.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-term.loadbalancer.server.port=2223"
 
   celery-beat:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: celery -A runcify beat -l info
+    image: runcify-backend
+    pull_policy: never
+    command: celery -A runcify beat -l info -s /tmp/celerybeat-schedule
     restart: always
     env_file: ./backend/.env
     depends_on:
-      backend:
-        condition: service_started
-      valkey:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - runcify-internal
 
@@ -136,6 +194,7 @@ services:
       - traefik-public
     labels:
       - "traefik.enable=true"
+      - "traefik.http.routers.runcify-web.priority=99999"
       - "traefik.http.routers.runcify-web.rule=Host(`${DOMAIN}`)"
       - "traefik.http.routers.runcify-web.entrypoints=websecure"
       - "traefik.http.routers.runcify-web.tls.certresolver=letsencrypt"
@@ -145,7 +204,10 @@ volumes:
   runcify_postgres_data:
   runcify_valkey_data:
   runcify_media:
-  runcify_static:
+  runcify_letsencrypt:
+  runcify_proxy_logs:
+  runcify_dynamic:
+    name: runcify-traefik-dynamic   # the engine writes uploaded certificates here (TRAEFIK_DYNAMIC_VOLUME)
   runcify_private:
   runcify_backups:
 

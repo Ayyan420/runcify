@@ -30,8 +30,8 @@ backend/backups/
 backend/private_media/
 
 # Local scratch and credentials that must never be published
-/more/
-/prompt/
-/test/
+/more
+/prompt
+/test
 *private-key*
 personal_access_token*

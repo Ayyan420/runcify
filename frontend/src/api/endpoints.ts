@@ -1,4 +1,4 @@
-import { apiFetch, setTokens } from "./client";
+import { apiFetch, downloadFile, setTokens } from "./client";
 import type {
   AppNotification,
   Backup,
@@ -106,10 +106,16 @@ export const auth = {
     ),
 
   me: () =>
-    apiFetch<{ id: string; email: string; first_name?: string; last_name?: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
+    apiFetch<{ id: string; email: string; first_name?: string; last_name?: string; avatar?: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
       "/auth/me/"
     ),
 
+  setAvatar: (file: File) => {
+    const data = new FormData();
+    data.append("file", file);
+    return apiFetch<{ avatar: string }>("/auth/me/avatar/", { method: "POST", body: data });
+  },
+  removeAvatar: () => apiFetch<{ avatar: string }>("/auth/me/avatar/", { method: "DELETE" }),
   updateProfile: (first_name: string, last_name: string) =>
     apiFetch<{ first_name: string; last_name: string }>("/auth/me/", {
       method: "PATCH",
@@ -234,6 +240,8 @@ export const projects = {
   features: (id: string) => apiFetch<{ stack: string; plan: string; role: string; results: { group: string; title: string; text: string; enabled: boolean; why: string }[] }>(`/projects/${id}/features/`),
   revision: (id: string) => apiFetch<{ pinned: boolean; image: string; commit: string; message: string; deployed: string | null }>(`/projects/${id}/revision/`),
   setRevision: (id: string, pinned: boolean) => apiFetch<{ pinned: boolean }>(`/projects/${id}/revision/`, { method: "POST", body: JSON.stringify({ pinned }) }),
+  region: (id: string) => apiFetch<{ region: string; dedicated: boolean; regions: { code: string; label: string; available: boolean; current: boolean }[] }>(`/projects/${id}/region/`),
+  setRegion: (id: string, region: string) => apiFetch<Started>(`/projects/${id}/region/`, { method: "POST", body: JSON.stringify({ region }) }),
   branches: (id: string) => apiFetch<{ branches: string[]; connected: boolean; error?: string }>(`/projects/${id}/branches/`),
   webhooks: (id: string) => apiFetch<{ webhooks: Webhook[] }>(`/projects/${id}/webhooks/`),
   addWebhook: (id: string, kind: string, url: string, label: string) => apiFetch<Webhook>(`/projects/${id}/webhooks/`, { method: "POST", body: JSON.stringify({ kind, url, label }) }),
@@ -379,6 +387,7 @@ export const environments = {
     ),
 
   sleep: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/sleep/`, { method: "POST" }),
+  copyData: (environmentId: string, source: string) => apiFetch<{ copied: boolean } & Started>(`/environments/${environmentId}/copy-data/`, { method: "POST", body: JSON.stringify({ source_environment_id: source }) }),
   restart: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/restart/`, { method: "POST" }),
   wake: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/wake/`, { method: "POST" }),
 
@@ -409,7 +418,7 @@ export const environments = {
     apiFetch<{ url: string; sso: boolean }>(`/environments/${environmentId}/connect/`, { method: "POST" }),
 
   refreshFromProduction: (environmentId: string) =>
-    apiFetch<{ refreshed: boolean; neutralized: string[] }>(`/environments/${environmentId}/refresh-from-production/`, {
+    apiFetch<{ refreshed: boolean; neutralized: string[] } & Started>(`/environments/${environmentId}/refresh-from-production/`, {
       method: "POST",
     }),
 
@@ -431,13 +440,13 @@ export const environments = {
     apiFetch<Paginated<Backup>>(`/environments/${environmentId}/backups/`),
 
   createBackup: (environmentId: string) =>
-    apiFetch<Backup>(`/environments/${environmentId}/backups/`, { method: "POST", body: "{}" }),
+    apiFetch<Partial<Backup> & Started>(`/environments/${environmentId}/backups/`, { method: "POST", body: "{}" }),
 
   downloadBackup: (backupId: string) =>
-    apiFetch<{ download_url: string }>(`/environments/backups/${backupId}/download/`),
+    downloadFile(`/environments/backups/${backupId}/download/`, "backup.zip"),
 
   restoreBackupToStaging: (backupId: string, targetEnvironmentId: string) =>
-    apiFetch<{ restored: boolean; target_environment_id: string }>(`/environments/backups/${backupId}/restore-to-staging/`, {
+    apiFetch<{ restored: boolean; target_environment_id: string } & Started>(`/environments/backups/${backupId}/restore-to-staging/`, {
       method: "POST",
       body: JSON.stringify({ target_environment_id: targetEnvironmentId }),
     }),
@@ -449,7 +458,7 @@ export const environments = {
     }),
 
   confirmRestoreToProduction: (backupId: string, targetEnvironmentId: string, code: string) =>
-    apiFetch<{ restored: boolean; target_environment_id: string }>(`/environments/backups/${backupId}/restore-to-production/confirm/`, {
+    apiFetch<{ restored: boolean; target_environment_id: string } & Started>(`/environments/backups/${backupId}/restore-to-production/confirm/`, {
       method: "POST",
       body: JSON.stringify({ target_environment_id: targetEnvironmentId, code }),
     }),
@@ -505,7 +514,7 @@ export const environments = {
     }),
 
   executeDatabaseImport: (environmentId: string, importToken: string, targetEnvironmentId: string, code?: string) =>
-    apiFetch<{ imported: boolean; target_environment_id: string; backup_id: string }>(`/environments/${environmentId}/backups/import-execute/`, {
+    apiFetch<{ imported: boolean; target_environment_id: string; backup_id: string } & Started>(`/environments/${environmentId}/backups/import-execute/`, {
       method: "POST",
       body: JSON.stringify({ import_token: importToken, target_environment_id: targetEnvironmentId, code: code || "" }),
     }),
@@ -654,6 +663,7 @@ export const operator = {
   deleteProjectRequest: (projectId: string) => apiFetch<{ sent: boolean }>(`/operator/projects/${projectId}/delete/request/`, { method: "POST" }),
   deleteProject: (projectId: string, project_name: string, code: string, reason: string) =>
     apiFetch<{ deleted: boolean }>(`/operator/projects/${projectId}/delete/`, { method: "POST", body: JSON.stringify({ project_name, code, reason }) }),
+  serverPower: (id: string, on: boolean, force = false) => apiFetch<{ status: string }>(`/operator/servers/${id}/power/`, { method: "POST", body: JSON.stringify({ on, force }) }),
   impersonateProject: (projectId: string) => apiFetch<{ url: string }>(`/operator/projects/${projectId}/impersonate/`, { method: "POST" }),
   userDetail: (id: string) => apiFetch<any>(`/operator/users/${id}/`),
   impersonateUser: (id: string) => apiFetch<{ url: string }>(`/operator/users/${id}/impersonate/`, { method: "POST" }),
@@ -678,3 +688,6 @@ export const operator = {
 };
 
 export interface Webhook { id: string; kind: "slack" | "discord" | "generic"; label: string; enabled: boolean; host: string; last_status: string; last_sent_at: string | null }
+
+/** Long work answers at once with started=true when it goes on in the background. */
+export interface Started { started?: boolean; message?: string }
