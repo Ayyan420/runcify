@@ -251,16 +251,18 @@ class TicketsView(_Base):
         if status:
             qs = qs.filter(status=status)
         return Response({"results": [{"id": str(t.id), "subject": t.subject, "customer": t.user.email, "project": t.project.name if t.project_id else "", "status": t.status, "priority": t.priority,
-                                      "rating": t.rating, "updated": t.updated_at, "messages": t.messages.count()} for t in qs[:100]]})
+                                      "rating": t.rating, "updated": t.updated_at, "messages": t.messages.count(),
+                                      "assigned_to": t.assigned_to.email if t.assigned_to_id else ""} for t in qs.select_related("assigned_to")[:100]]})
 
 
 class TicketDetailView(_Base):
     def get(self, request, ticket_id):
         from support.models import Ticket
 
-        t = get_object_or_404(Ticket.objects.select_related("user", "project"), pk=ticket_id)
+        t = get_object_or_404(Ticket.objects.select_related("user", "project", "assigned_to"), pk=ticket_id)
         return Response({"id": str(t.id), "subject": t.subject, "customer": t.user.email, "project": t.project.name if t.project_id else "", "status": t.status, "priority": t.priority, "rating": t.rating, "rating_comment": t.rating_comment,
-                         "messages": [{"from_staff": m.is_staff_reply, "who": m.author.email if m.author_id else "", "body": m.body, "when": m.created_at} for m in t.messages.select_related("author")]})
+                         "assigned_to": t.assigned_to.email if t.assigned_to_id else "",
+                         "messages": [{"from_staff": m.is_staff_reply, "internal": m.is_internal, "who": m.author.email if m.author_id else "", "body": m.body, "when": m.created_at} for m in t.messages.select_related("author")]})
 
 
 class TicketReplyView(_Base):
@@ -276,6 +278,11 @@ class TicketReplyView(_Base):
         body = str(request.data.get("body", "")).strip()
         if not body or len(body) > 10000:
             return _err("bad_body", "Write a reply of up to 10,000 characters.")
+        if request.data.get("internal"):
+            # A note for the team: saved, never e-mailed, does not change the status.
+            TicketMessage.objects.create(ticket=t, author=request.user, is_staff_reply=True, is_internal=True, body=body)
+            record("operator.ticket_noted", t, actor=request.user)
+            return Response({"status": t.status})
         TicketMessage.objects.create(ticket=t, author=request.user, is_staff_reply=True, body=body)
         t.status = "closed" if request.data.get("close") else "answered"
         t.save(update_fields=["status", "updated_at"])
@@ -286,6 +293,29 @@ class TicketReplyView(_Base):
             pass
         record("operator.ticket_replied", t, actor=request.user)
         return Response({"status": t.status})
+
+
+class TicketAssignView(_Base):
+    """POST {assigned_to}: an e-mail of a staff member, "me", or "" to unassign."""
+
+    def post(self, request, ticket_id):
+        from accounts.models import User
+        from support.models import Ticket
+
+        t = get_object_or_404(Ticket, pk=ticket_id)
+        who = str(request.data.get("assigned_to", "")).strip()
+        if not who:
+            t.assigned_to = None
+        elif who == "me":
+            t.assigned_to = request.user
+        else:
+            user = User.objects.filter(email__iexact=who, is_staff=True, is_active=True).first()
+            if not user:
+                return _err("not_staff", "That person is not an active staff member.")
+            t.assigned_to = user
+        t.save(update_fields=["assigned_to", "updated_at"])
+        record("operator.ticket_assigned", t, actor=request.user, to=t.assigned_to.email if t.assigned_to_id else "")
+        return Response({"assigned_to": t.assigned_to.email if t.assigned_to_id else ""})
 
 
 class TestEmailView(_Base):

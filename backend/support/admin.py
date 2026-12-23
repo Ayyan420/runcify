@@ -13,7 +13,7 @@ class MessageInline(admin.TabularInline):
 
     model = TicketMessage
     extra = 1
-    fields = ["is_staff_reply", "author", "body", "files", "created_at"]
+    fields = ["is_staff_reply", "is_internal", "author", "body", "files", "created_at"]
     readonly_fields = ["is_staff_reply", "author", "files", "created_at"]
 
     @admin.display(description="Attachments")
@@ -33,12 +33,12 @@ class MessageInline(admin.TabularInline):
 
 @admin.register(Ticket)
 class TicketAdmin(admin.ModelAdmin):
-    list_display = ["subject", "user", "project", "status", "priority", "rating", "updated_at"]
-    list_filter = ["status", "priority"]
+    list_display = ["subject", "user", "project", "status", "priority", "assigned_to", "rating", "updated_at"]
+    list_filter = ["status", "priority", "assigned_to"]
     search_fields = ["subject", "user__email", "messages__body"]
     list_select_related = ["user", "project"]
     readonly_fields = ["user", "project", "subject", "rating", "created_at", "updated_at"]
-    fields = ["subject", "user", "project", "status", "priority", "rating", "created_at", "updated_at"]
+    fields = ["subject", "user", "project", "status", "priority", "assigned_to", "rating", "created_at", "updated_at"]
     inlines = [MessageInline]
     actions = ["close_tickets"]
 
@@ -66,6 +66,8 @@ class TicketAdmin(admin.ModelAdmin):
                 reply.author = request.user
                 reply.is_staff_reply = True
                 reply.save()
+                if reply.is_internal:
+                    continue
                 ticket = reply.ticket
                 ticket.status = "answered"
                 ticket.save(update_fields=["status", "updated_at"])

@@ -21,6 +21,10 @@ class Ticket(TimestampedModel):
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default="normal")
     rating = models.PositiveSmallIntegerField(null=True, blank=True, help_text="1-5, left by the customer after closing.")
     rating_comment = models.CharField(max_length=500, blank=True, help_text="What the customer said about the help they got.")
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="assigned_tickets",
+        limit_choices_to={"is_staff": True}, help_text="The staff member working this ticket. Never shown to the customer.",
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -34,6 +38,7 @@ class TicketMessage(TimestampedModel):
     ticket = models.ForeignKey(Ticket, on_delete=models.CASCADE, related_name="messages")
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
     is_staff_reply = models.BooleanField(default=False)
+    is_internal = models.BooleanField(default=False, help_text="A note for staff only. The customer never sees it and is not e-mailed.")
     body = models.TextField(max_length=10000)
 
     class Meta:

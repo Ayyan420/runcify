@@ -17,7 +17,10 @@ class TicketMessageSerializer(serializers.ModelSerializer):
 
 class TicketSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True, default=None)
-    message_count = serializers.IntegerField(source="messages.count", read_only=True)
+    message_count = serializers.SerializerMethodField()
+
+    def get_message_count(self, obj):
+        return obj.messages.filter(is_internal=False).count()
 
     class Meta:
         model = Ticket
@@ -26,7 +29,11 @@ class TicketSerializer(serializers.ModelSerializer):
 
 
 class TicketDetailSerializer(TicketSerializer):
-    messages = TicketMessageSerializer(many=True, read_only=True)
+    messages = serializers.SerializerMethodField()
+
+    def get_messages(self, obj):
+        # Internal staff notes are never part of what a customer can read.
+        return TicketMessageSerializer(obj.messages.filter(is_internal=False), many=True, context=self.context).data
 
     class Meta(TicketSerializer.Meta):
         fields = TicketSerializer.Meta.fields + ["messages"]

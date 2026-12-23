@@ -663,7 +663,8 @@ export const operator = {
   infrastructure: (range = "24h") => apiFetch<any>(`/operator/infrastructure/?range=${range}`),
   tickets: (status = "open") => apiFetch<{ results: any[] }>(`/operator/tickets/?status=${status}`),
   ticket: (id: string) => apiFetch<any>(`/operator/tickets/${id}/`),
-  replyTicket: (id: string, body: string, close: boolean) => apiFetch<{ status: string }>(`/operator/tickets/${id}/reply/`, { method: "POST", body: JSON.stringify({ body, close }) }),
+  replyTicket: (id: string, body: string, close: boolean, internal = false) => apiFetch<{ status: string }>(`/operator/tickets/${id}/reply/`, { method: "POST", body: JSON.stringify({ body, close, internal }) }),
+  assignTicket: (id: string, assigned_to: string) => apiFetch<{ assigned_to: string }>(`/operator/tickets/${id}/assign/`, { method: "POST", body: JSON.stringify({ assigned_to }) }),
 };
 
 export interface Webhook { id: string; kind: "slack" | "discord" | "generic"; label: string; enabled: boolean; host: string; last_status: string; last_sent_at: string | null }

@@ -132,8 +132,8 @@ Automatic failover between regions, per-region prices. See the README's "Known l
 
 ## Still missing (honest list)
 
-Added in the latest pass (with tests, not yet run on a real server): large dumps upload in 2 MB pieces with a progress bar and retry (`backups/upload/`), a second copy of every backup in another storage with a weekly check and automatic fallback on restore (`PlatformConfig.backup_copy_target`), Slack, Discord and generic JSON webhook alerts per project (stored encrypted, https and public addresses only), and first and last name in the account.
+Added in the latest pass (with tests, not yet run on a real server): large dumps upload in 2 MB pieces with a progress bar and retry (`backups/upload/`), a second copy of every backup in another storage with a weekly check and automatic fallback on restore (`PlatformConfig.backup_copy_target`), Slack, Discord and generic JSON webhook alerts per project (stored encrypted, https and public addresses only), first and last name in the account, and ticket assignment with internal staff notes.
 
-Still open: profile picture, OAuth link and unlink in account, staff three-step project delete with code, documentation articles CMS, per-page SEO, cloud server power on and off, capacity check before paying, change region, restart container, branch list without building, plan check before a change, billing contact role, invitation preview page, ticket assignment and internal notes, copy any environment's data into another.
+Still open: profile picture, OAuth link and unlink in account, staff three-step project delete with code, documentation articles CMS, per-page SEO, cloud server power on and off, capacity check before paying, change region, restart container, branch list without building, plan check before a change, billing contact role, invitation preview page, copy any environment's data into another.
 
 The reference platform's staff sections were compared from its code. Only its project tabs (Overview to Settings) were walked again in a browser in the latest pass.

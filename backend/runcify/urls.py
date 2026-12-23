@@ -71,6 +71,7 @@ urlpatterns = [
     path("api/operator/tickets/", operator_more.TicketsView.as_view()),
     path("api/operator/tickets/<uuid:ticket_id>/", operator_more.TicketDetailView.as_view()),
     path("api/operator/tickets/<uuid:ticket_id>/reply/", operator_more.TicketReplyView.as_view()),
+    path("api/operator/tickets/<uuid:ticket_id>/assign/", operator_more.TicketAssignView.as_view()),
     path("api/auth/", include("accounts.urls")),
     path("api/github/", include("github_integration.urls")),
     path("api/branding/", include("branding.urls")),

@@ -379,24 +379,35 @@ function Support() {
   const [n, setN] = useState(0);
   const rows = useList(() => operator.tickets(status), [status, n]);
   useEffect(() => { if (open) operator.ticket(open).then(setT).catch(() => setT(null)); else setT(null); }, [open, n]);
+  const [mine, setMine] = useState(false);
+  const assign = async (who: string) => {
+    try { await operator.assignTicket(open!, who); toast(who ? "Assigned." : "Unassigned.", "success"); setN((x) => x + 1); } catch (e) { toast(e instanceof Error ? e.message : "Could not assign", "error"); }
+  };
+  const note = async () => {
+    try { await operator.replyTicket(open!, reply, false, true); toast("Note saved. The customer cannot see it.", "success"); setReply(""); setN((x) => x + 1); } catch (e) { toast(e instanceof Error ? e.message : "Could not save the note", "error"); }
+  };
   const send = async (close: boolean) => {
     try { await operator.replyTicket(open!, reply, close); toast(close ? "Replied and closed." : "Replied.", "success"); setReply(""); setN((x) => x + 1); } catch (e) { toast(e instanceof Error ? e.message : "Could not reply", "error"); }
   };
   return (
     <>
       <div className="view-toggle" role="group" aria-label="Ticket status" style={{ marginBottom: 14 }}>{[["open", "Open"], ["answered", "Answered"], ["closed", "Closed"], ["", "All"]].map(([k, l]) => <button key={k} type="button" className={status === k ? "active" : ""} onClick={() => setStatus(k)}>{l}</button>)}</div>
-      <Table head={["Ticket", "Customer", "Project", "Priority", "Status", "Updated", ""]} rows={(rows ?? []).map((r) => [
-        <strong>{r.subject}</strong>, r.customer, r.project || "—", r.priority, <span className={`pill pill-${r.status === "open" ? "warning" : r.status === "closed" ? "neutral" : "success"}`}>{r.status}</span>, ago(r.updated),
+      <label className="check-row" style={{ marginBottom: 10 }}><input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} /> Only tickets nobody has taken yet</label>
+      <Table head={["Ticket", "Customer", "Project", "Priority", "Taken by", "Status", "Updated", ""]} rows={(rows ?? []).filter((r) => !mine || !r.assigned_to).map((r) => [
+        <strong>{r.subject}</strong>, r.customer, r.project || "—", r.priority, r.assigned_to || <span className="faint">nobody</span>, <span className={`pill pill-${r.status === "open" ? "warning" : r.status === "closed" ? "neutral" : "success"}`}>{r.status}</span>, ago(r.updated),
         <><button className="btn btn-secondary btn-sm" onClick={() => setOpen(r.id)}>Open</button>{r.rating ? <span className="faint"> {r.rating}/5</span> : null}</>,
       ])} />
       {open && (
         <Drawer title={t?.subject ?? "Ticket"} sub={t ? `${t.customer}${t.project ? ` · ${t.project}` : ""} · ${t.status}${t.rating ? ` · rated ${t.rating}/5` : ""}` : ""} onClose={() => setOpen(null)}>
           {!t ? <p className="muted">Loading…</p> : (
             <>
-              <div className="thread">{t.messages.map((m: any, i: number) => <div key={i} className={`bubble${m.from_staff ? " staff" : ""}`}><div className="faint">{m.from_staff ? "Support" : m.who} · {ago(m.when)}</div><div style={{ whiteSpace: "pre-wrap" }}>{m.body}</div></div>)}</div>
+              <div className="thread">{t.messages.map((m: any, i: number) => <div key={i} className={`bubble${m.from_staff ? " staff" : ""}`} style={m.internal ? { borderStyle: "dashed" } : undefined}><div className="faint">{m.internal ? "Internal note (staff only)" : m.from_staff ? "Support" : m.who} · {ago(m.when)}</div><div style={{ whiteSpace: "pre-wrap" }}>{m.body}</div></div>)}</div>
+              <p className="faint" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>Taken by: <strong>{t.assigned_to || "nobody"}</strong>
+                <button className="btn btn-secondary btn-sm" type="button" onClick={() => assign("me")}>Take it</button>
+                {t.assigned_to && <button className="btn btn-secondary btn-sm" type="button" onClick={() => assign("")}>Release</button>}</p>
               {t.rating_comment && <p className="faint">Customer said: “{t.rating_comment}”</p>}
               <textarea className="input" rows={4} value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Write a reply. The customer gets it by e-mail." />
-              <div className="drawer-actions"><button className="btn btn-sm" disabled={!reply.trim()} onClick={() => send(false)}>Reply</button><button className="btn btn-secondary btn-sm" disabled={!reply.trim()} onClick={() => send(true)}>Reply and close</button></div>
+              <div className="drawer-actions"><button className="btn btn-sm" disabled={!reply.trim()} onClick={() => send(false)}>Reply</button><button className="btn btn-secondary btn-sm" disabled={!reply.trim()} onClick={() => send(true)}>Reply and close</button><button className="btn btn-secondary btn-sm" disabled={!reply.trim()} onClick={note} title="Saved for staff only. The customer is not told.">Save as internal note</button></div>
             </>
           )}
         </Drawer>
