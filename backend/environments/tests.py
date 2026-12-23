@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from github_integration.client import GitHubIntegrationError
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
@@ -1433,7 +1434,7 @@ class AddStagingEnvironmentGitHubBranchTests(TestCase):
         )
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
-        with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"):
+        with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"), patch("projects.serializers.branch_head", side_effect=GitHubIntegrationError("no network in tests")):
             res = self.client.post(
                 "/api/projects/",
                 {

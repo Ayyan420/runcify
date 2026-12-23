@@ -1,12 +1,30 @@
 import time
 
 import jwt
-import requests
+import requests as _requests
 from django.conf import settings
 
 
 class GitHubIntegrationError(Exception):
     pass
+
+
+class _Http:
+    """requests, but a timeout or a network failure raises GitHubIntegrationError, so callers handle one kind of error and a slow GitHub never becomes a server error."""
+
+    def __getattr__(self, name):
+        call = getattr(_requests, name)
+
+        def wrapped(*args, **kwargs):
+            try:
+                return call(*args, **kwargs)
+            except _requests.RequestException as exc:
+                raise GitHubIntegrationError(f"GitHub could not be reached ({type(exc).__name__}). Try again in a moment.") from exc
+
+        return wrapped
+
+
+requests = _Http()
 
 
 def _private_key():
