@@ -67,3 +67,18 @@ class ChunkUploadTests(APITestCase):
     def test_rejects_bad_size(self):
         r = self.client.post(self.base, {"filename": "d.sql", "size": 0}, format="json")
         self.assertEqual(r.status_code, 400)
+
+
+class BigGzipInspectionTests(APITestCase):
+    def test_gzip_dump_larger_than_the_sample_is_accepted(self):
+        import io
+        import os
+
+        from environments.db_inspection import inspect_database_file
+
+        body = "--\n-- PostgreSQL database dump\n--\nCREATE TABLE public.t (id integer, v text);\nCOPY public.t (id, v) FROM stdin;\n"
+        body += "".join(f"{i}\t{os.urandom(8).hex()}\n" for i in range(300000))
+        raw = gzip.compress(body.encode(), 1)
+        self.assertGreater(len(raw), 2 * 1024 * 1024)
+        result = inspect_database_file(io.BytesIO(raw), "big.sql.gz")
+        self.assertTrue(result["is_valid"], result.get("error"))

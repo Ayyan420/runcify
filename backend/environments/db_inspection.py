@@ -12,6 +12,7 @@ Validates and classifies uploaded database backups:
 
 import base64
 import gzip
+import zlib
 import io
 import json
 import logging
@@ -162,7 +163,9 @@ def inspect_database_file(
     # 3. Check for Gzip compression (e.g. dump.sql.gz, postgres.dump.gz)
     if sample.startswith(b"\x1f\x8b"):
         try:
-            decompressed_sample = gzip.decompress(sample[:1024 * 1024])
+            # A streaming decompressor: the sample is only the start of the file, and gzip.decompress()
+            # would raise EOFError on any dump bigger than the sample.
+            decompressed_sample = zlib.decompressobj(31).decompress(sample[:1024 * 1024], 4 * 1024 * 1024)
             if decompressed_sample.startswith(b"PGDMP"):
                 return {
                     "is_valid": True,
