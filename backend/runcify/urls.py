@@ -53,6 +53,8 @@ urlpatterns = [
     path("api/operator/audit/", operator_views.AuditView.as_view()),
     path("api/operator/projects/<uuid:project_id>/", operator_views.ProjectDetailView.as_view()),
     path("api/operator/projects/<uuid:project_id>/env/<uuid:env_id>/<str:action>/", operator_views.ProjectEnvActionView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/delete/request/", operator_more.ProjectDeleteRequestView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/delete/", operator_more.ProjectDeleteView.as_view()),
     path("api/operator/projects/<uuid:project_id>/trial/", operator_views.ProjectTrialView.as_view()),
     path("api/operator/projects/<uuid:project_id>/impersonate/", operator_views.ProjectImpersonateView.as_view()),
     path("api/operator/users/<uuid:user_id>/", operator_views.UserDetailView.as_view()),

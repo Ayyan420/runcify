@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.core import mail
+from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -20,9 +20,10 @@ class AssignmentAndInternalNoteTests(TestCase):
         TicketMessage.objects.create(ticket=self.ticket, author=self.customer, body="visible question")
 
     def test_internal_note_is_hidden_from_customer_and_not_emailed(self):
-        r = self.s.post(f"/api/operator/tickets/{self.ticket.id}/reply/", {"body": "secret: looks like their fault", "internal": True}, format="json")
+        with patch("branding.email_delivery.send_platform_email") as send:
+            r = self.s.post(f"/api/operator/tickets/{self.ticket.id}/reply/", {"body": "secret: looks like their fault", "internal": True}, format="json")
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(mail.outbox), 0)
+        send.assert_not_called()
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.status, "open")
         detail = self.c.get(f"/api/support/tickets/{self.ticket.id}/").json()

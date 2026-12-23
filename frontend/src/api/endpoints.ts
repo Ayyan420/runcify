@@ -651,6 +651,9 @@ export const operator = {
   envAction: (projectId: string, envId: string, action: "start" | "stop" | "redeploy") =>
     apiFetch<{ status: string }>(`/operator/projects/${projectId}/env/${envId}/${action}/`, { method: "POST" }),
   extendTrial: (projectId: string, days: number) => apiFetch<any>(`/operator/projects/${projectId}/trial/`, { method: "POST", body: JSON.stringify({ days }) }),
+  deleteProjectRequest: (projectId: string) => apiFetch<{ sent: boolean }>(`/operator/projects/${projectId}/delete/request/`, { method: "POST" }),
+  deleteProject: (projectId: string, project_name: string, code: string, reason: string) =>
+    apiFetch<{ deleted: boolean }>(`/operator/projects/${projectId}/delete/`, { method: "POST", body: JSON.stringify({ project_name, code, reason }) }),
   impersonateProject: (projectId: string) => apiFetch<{ url: string }>(`/operator/projects/${projectId}/impersonate/`, { method: "POST" }),
   userDetail: (id: string) => apiFetch<any>(`/operator/users/${id}/`),
   impersonateUser: (id: string) => apiFetch<{ url: string }>(`/operator/users/${id}/impersonate/`, { method: "POST" }),

@@ -351,3 +351,53 @@ class ProjectVersionOverrideView(_Base):
         project.save(update_fields=["stack_version"])
         record("operator.version_changed", project, actor=request.user, old=old, new=version)
         return Response({"version": version, "previous": old, "message": "Saved. It applies from the next deploy."})
+
+
+STAFF_DELETE_PURPOSE = "staff_project_delete"
+
+
+class ProjectDeleteRequestView(_Base):
+    """POST: step 1 of deleting a customer's project. A code is e-mailed to the STAFF member asking, not to the customer."""
+
+    def post(self, request, project_id):
+        from branding.email_delivery import send_platform_email
+        from core.otp import generate_otp
+        from projects.models import Project
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can delete a customer's project.", 403)
+        project = get_object_or_404(Project.objects.alive(), pk=project_id)
+        code = generate_otp(STAFF_DELETE_PURPOSE, f"{project.id}:{request.user.id}")
+        send_platform_email(request.user.email, f"Code to delete {project.name}",
+                            f"You asked to permanently delete the customer project '{project.name}'.\n\nCode: {code}\n\nIt expires in 10 minutes.")
+        record("operator.project_delete_requested", project, actor=request.user)
+        return Response({"sent": True})
+
+
+class ProjectDeleteView(_Base):
+    """POST {project_name, code, reason}: step 2 and 3. The exact name, the e-mailed code and a written reason are all required."""
+
+    def post(self, request, project_id):
+        from branding.email_delivery import send_platform_email
+        from core.otp import verify_otp
+        from projects.models import Project
+        from projects.views import delete_project
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can delete a customer's project.", 403)
+        project = get_object_or_404(Project.objects.alive().select_related("workspace__owner"), pk=project_id)
+        reason = str(request.data.get("reason", "")).strip()
+        if len(reason) < 5:
+            return _err("reason_required", "Write why this project is being deleted (at least 5 characters).")
+        if str(request.data.get("project_name", "")).strip() != project.name.strip():
+            return _err("name_mismatch", "Type the project's exact name to confirm.")
+        if not verify_otp(STAFF_DELETE_PURPOSE, f"{project.id}:{request.user.id}", str(request.data.get("code", "")).strip()):
+            return _err("invalid_code", "That code is invalid or has expired. Request a new one.")
+        owner_email, name = project.workspace.owner.email, project.name
+        delete_project(project, request.user, by_staff=True, reason=reason[:300])
+        try:
+            send_platform_email(owner_email, f"Your project {name} was deleted",
+                                f"A member of our staff deleted the project '{name}'.\n\nReason given: {reason}\n\nIf you did not expect this, contact support.")
+        except Exception:  # noqa: BLE001  (the project is gone either way)
+            pass
+        return Response({"deleted": True})

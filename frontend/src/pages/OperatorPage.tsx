@@ -56,6 +56,38 @@ function Drawer({ title, sub, onClose, children }: { title: string; sub?: string
   );
 }
 
+function DeleteProjectBox({ id, name, onDone }: { id: string; name: string; onDone: () => void }) {
+  const toast = useToast();
+  const [step, setStep] = useState(0);
+  const [typed, setTyped] = useState("");
+  const [code, setCode] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fail = (e: unknown) => toast(e instanceof Error ? e.message : "Failed", "error");
+  return (
+    <div className="card card-pad" style={{ marginTop: 18, borderColor: "var(--danger, #b3261e)" }}>
+      <h3 style={{ marginTop: 0 }}>Delete this project</h3>
+      {step === 0 && (
+        <>
+          <p className="muted">Removes the project and its environments for good. Needs three things: the exact name, a code sent to your own e-mail, and a reason. The owner is told by e-mail. Superusers only.</p>
+          <button className="btn btn-danger btn-sm" onClick={async () => { setBusy(true); try { await operator.deleteProjectRequest(id); setStep(1); toast("A code was sent to your e-mail.", "success"); } catch (e) { fail(e); } finally { setBusy(false); } }} disabled={busy}>Start deleting…</button>
+        </>
+      )}
+      {step === 1 && (
+        <form onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await operator.deleteProject(id, typed, code, reason); toast("Project deleted.", "success"); onDone(); } catch (err) { fail(err); } finally { setBusy(false); } }} style={{ display: "grid", gap: 8 }}>
+          <input className="input" placeholder={`Type the name: ${name}`} value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Project name" />
+          <input className="input mono" placeholder="Code from your e-mail" value={code} onChange={(e) => setCode(e.target.value.trim())} aria-label="Code" inputMode="numeric" />
+          <textarea className="input" rows={2} placeholder="Why is it being deleted? The owner will read this." value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason" />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-danger btn-sm" disabled={busy || typed !== name || !code || reason.trim().length < 5}>Delete for good</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setStep(0)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 function ProjectPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
   const [d, setD] = useState<any>(null);
@@ -135,6 +167,7 @@ function ProjectPanel({ id, onClose }: { id: string; onClose: () => void }) {
           <ol className="activity-list">{d.activity.map((a: any, i: number) => <li key={i}><span className="activity-dot" /><div><code>{a.action}</code><div className="faint">{a.actor || "system"} · {ago(a.when)}</div></div></li>)}</ol>
         </div>
       )}
+      <DeleteProjectBox id={id} name={d.name} onDone={onClose} />
     </Drawer>
   );
 }
