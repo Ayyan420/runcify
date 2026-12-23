@@ -9,6 +9,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { MotionEffects } from "./components/Motion";
 import { RequireAuth } from "./components/RequireAuth";
 const SignupPage = lazy(() => import("./pages/SignupPage").then((m) => ({ default: m.SignupPage })));
+const InvitePage = lazy(() => import("./pages/InvitePage").then((m) => ({ default: m.InvitePage })));
 const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })));
 const ImpersonatePage = lazy(() => import("./pages/ImpersonatePage").then((m) => ({ default: m.ImpersonatePage })));
@@ -51,6 +52,7 @@ export default function App() {
               <Routes>
                 <Route path="/signup" element={<SignupPage />} />
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/invite" element={<InvitePage />} />
                 <Route path="/auth/github/callback" element={<GithubLoginCallbackPage />} />
                 <Route path="/reset-password" element={<ResetPasswordPage />} />
                 <Route path="/impersonate/:code" element={<ImpersonatePage />} />

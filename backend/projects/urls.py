@@ -14,6 +14,7 @@ from projects.views import (
     EnterpriseAvailabilityView,
     ProjectEnterpriseView,
     ProjectInvitationAcceptView,
+    ProjectInvitationPreviewView,
     ProjectInvitationListCreateView,
     ProjectListCreateView,
     ProjectMemberDetailView,
@@ -65,5 +66,6 @@ urlpatterns = [
     path("<uuid:project_id>/members/<uuid:member_id>/", ProjectMemberDetailView.as_view(), name="project-member-detail"),
     path("<uuid:project_id>/runtime-config/", ProjectRuntimeConfigView.as_view(), name="project-runtime-config"),
     path("<uuid:project_id>/invitations/", ProjectInvitationListCreateView.as_view(), name="project-invitation-list-create"),
+    path("invitations/preview/", ProjectInvitationPreviewView.as_view(), name="project-invitation-preview"),
     path("invitations/accept/", ProjectInvitationAcceptView.as_view(), name="project-invitation-accept"),
 ]

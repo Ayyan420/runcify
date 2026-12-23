@@ -116,3 +116,25 @@ class GithubCollaboratorTests(TestCase):
         add.assert_called_once()
         bad = self.api(self.owner).patch(f"/api/projects/{self.project.id}/members/{m.id}/", {"github_username": "a b"}, format="json")
         self.assertEqual(bad.status_code, 400)
+
+
+class InvitationPreviewTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        U = get_user_model()
+        self.owner = U.objects.create_user("own@example.com", "password12345")
+        self.project = Project.objects.create(workspace=Workspace.objects.create(name="W", owner=self.owner), name="Shop")
+        self.inv = ProjectInvitation.objects.create(project=self.project, email="new@example.com", role="developer", invited_by=self.owner,
+                                                    token="preview-token", expires_at=timezone.now() + timezone.timedelta(days=1))
+
+    def test_preview_needs_no_login_and_says_what_it_is_for(self):
+        r = APIClient().get("/api/projects/invitations/preview/?token=preview-token")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.data["project_name"], r.data["role_label"], r.data["has_account"], r.data["expired"]), ("Shop", "Developer", False, False))
+
+    def test_unknown_token_is_404_and_expired_is_flagged(self):
+        self.assertEqual(APIClient().get("/api/projects/invitations/preview/?token=nope").status_code, 404)
+        self.assertEqual(APIClient().get("/api/projects/invitations/preview/").status_code, 404)
+        ProjectInvitation.objects.filter(pk=self.inv.pk).update(expires_at=timezone.now() - timezone.timedelta(days=1))
+        self.assertTrue(APIClient().get("/api/projects/invitations/preview/?token=preview-token").data["expired"])

@@ -30,7 +30,7 @@ function formatMoney(cents: number, currency = "USD") {
 // standalone page here is exactly how /terms and /privacy briefly ended
 // up rendering inside the dashboard sidebar for a logged-in tab even
 // though LegalPage was written as a bare standalone page.
-const PUBLIC_ROUTES = ["/", "/login", "/signup", "/reset-password", "/terms", "/privacy"];
+const PUBLIC_ROUTES = ["/", "/login", "/signup", "/invite", "/reset-password", "/terms", "/privacy"];
 const PUBLIC_ROUTE_PREFIXES = ["/impersonate/"];
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -70,6 +70,11 @@ export function Layout({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // Someone who opened an invitation link and then signed in (any way) is taken back to it.
+  useEffect(() => {
+    if (authed && location.pathname !== "/invite" && sessionStorage.getItem("runcify.pendingInvite")) navigate("/invite");
+  }, [authed, location.pathname, navigate]);
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;

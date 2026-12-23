@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
@@ -321,7 +322,7 @@ class ProjectInvitationListCreateView(generics.ListCreateAPIView):
         record("project.invitation.created", invitation.project, actor=request.user)
         brand = BrandConfig.objects.first()
         product_name = brand.product_name if brand else "Runcify"
-        invite_url = f"{settings.FRONTEND_URL}/login?invite={invitation.token}"
+        invite_url = f"{settings.FRONTEND_URL}/invite?token={invitation.token}"
         send_platform_email(
             invitation.email,
             f"You were invited to {project.name}",
@@ -329,6 +330,33 @@ class ProjectInvitationListCreateView(generics.ListCreateAPIView):
         )
         output = ProjectInvitationSerializer(invitation)
         return Response(output.data, status=status.HTTP_201_CREATED)
+
+
+class ProjectInvitationPreviewView(APIView):
+    """GET ?token=...: what an invitation is for, so the page can say it before the person signs in. The token is the secret."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def get(self, request):
+        token = str(request.query_params.get("token", ""))[:64]
+        inv = ProjectInvitation.objects.select_related("project", "invited_by").filter(token=token).first() if token else None
+        if not inv:
+            return Response({"error": {"code": "invitation_not_found", "message": "This invitation link is not valid."}}, status=404)
+        from projects.roles import ROLES
+
+        label = next((r[1] for r in ROLES if r[0] == inv.role), inv.role.replace("_", " ").title())
+        return Response({
+            "project_name": inv.project.name,
+            "role": inv.role,
+            "role_label": label,
+            "invited_by": inv.invited_by.email,
+            "email": inv.email,
+            "expires_at": inv.expires_at,
+            "expired": inv.expires_at <= timezone.now(),
+            "accepted": inv.accepted_at is not None,
+            "has_account": get_user_model().objects.filter(email__iexact=inv.email).exists(),
+        })
 
 
 class ProjectInvitationAcceptView(APIView):

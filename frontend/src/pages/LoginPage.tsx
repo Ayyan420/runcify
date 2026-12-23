@@ -49,7 +49,10 @@ export function LoginPage() {
 
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, []);
+    // Older invitation e-mails pointed here with ?invite=...
+    const old = new URLSearchParams(window.location.search).get("invite");
+    if (old) navigate(`/invite?token=${encodeURIComponent(old)}`, { replace: true });
+  }, [navigate]);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();

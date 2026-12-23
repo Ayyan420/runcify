@@ -313,6 +313,11 @@ export const projects = {
 
   members: (projectId: string) => apiFetch<Paginated<ProjectMember>>(`/projects/${projectId}/members/`),
 
+  invitationPreview: (token: string) =>
+    apiFetch<{ project_name: string; role: string; role_label: string; invited_by: string; email: string; expires_at: string; expired: boolean; accepted: boolean; has_account: boolean }>(
+      `/projects/invitations/preview/?token=${encodeURIComponent(token)}`, {}, { auth: false }),
+  acceptInvitation: (token: string) =>
+    apiFetch<{ accepted: boolean; project_id: string }>("/projects/invitations/accept/", { method: "POST", body: JSON.stringify({ token }) }),
   invitations: (projectId: string) => apiFetch<Paginated<ProjectInvitation>>(`/projects/${projectId}/invitations/`),
 
   removeMember: (projectId: string, memberId: string) =>
