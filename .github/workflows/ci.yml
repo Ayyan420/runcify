@@ -98,6 +98,11 @@ jobs:
           - test_static_site_and_own_dockerfile
           - test_custom_domains_and_uploaded_certificate
           - test_traffic_never_drops_during_a_release
+        odoo: [""]
+        include:
+          - { tests: test_odoo_with_an_own_module, odoo: "17" }
+          - { tests: test_odoo_with_an_own_module, odoo: "18" }
+          - { tests: test_odoo_with_an_own_module, odoo: "19" }
     services:
       postgres:
         image: postgres:16
@@ -115,6 +120,7 @@ jobs:
     env:
       DEBUG: "True"
       RUNCIFY_LIVE_DOCKER: "1"
+      RUNCIFY_LIVE_ODOO: ${{ matrix.odoo }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -123,6 +129,6 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements.txt
-      - name: ${{ matrix.tests }}
+      - name: ${{ matrix.tests }} ${{ matrix.odoo }}
         working-directory: backend
         run: python manage.py test deployment_engine.test_docker_live.LiveDockerTests.${{ matrix.tests }}

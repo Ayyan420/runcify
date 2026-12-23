@@ -304,15 +304,16 @@ class LiveDockerTests(TestCase):
     def test_python_valkey(self):
         self._database_round_trip("python_fastapi", "valkey", "valkey-cli set k {value}", "valkey-cli get k", "kept", start_command="python app.py", app_port=8000)
 
-    @unittest.skipUnless(os.environ.get("RUNCIFY_LIVE_ODOO") == "1", "set RUNCIFY_LIVE_ODOO=1 as well (a large image and several minutes)")
+    @unittest.skipUnless(os.environ.get("RUNCIFY_LIVE_ODOO"), "set RUNCIFY_LIVE_ODOO to a version, e.g. 18 (a large image and several minutes)")
     def test_odoo_with_an_own_module(self):
         from environments import odoo_tasks
 
-        project, repo = self.project("odoo", "postgres", "18", ram=2048)
+        version = os.environ["RUNCIFY_LIVE_ODOO"]
+        project, repo = self.project("odoo", "postgres", version, ram=2048)
         self.engine.health_timeout = 420
         env = self.environment(project)
         self.commit(repo, {
-            "Dockerfile": odoo_tasks._ODOO_DOCKERFILE_TEMPLATE.format(version="18"), "runcify-entrypoint.sh": odoo_tasks._ODOO_ENTRYPOINT_PATH.read_text(),
+            "Dockerfile": odoo_tasks._ODOO_DOCKERFILE_TEMPLATE.format(version=version), "runcify-entrypoint.sh": odoo_tasks._ODOO_ENTRYPOINT_PATH.read_text(),
             "runcify.yaml": "install: [shop_note]\n", "addons/shop_note/__init__.py": "",
             "addons/shop_note/__manifest__.py": "{'name': 'Shop note', 'version': '1.0', 'depends': ['base'], 'data': ['data.xml'], 'license': 'LGPL-3'}",
             "addons/shop_note/data.xml": '<odoo><record id="p" model="res.partner"><field name="name">From my module</field></record></odoo>',
