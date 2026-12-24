@@ -1,6 +1,6 @@
 from django.test import TestCase, override_settings
 
-from branding.models import BrandConfig, FaqItem
+from branding.models import BrandConfig, FaqItem, PageSeo
 
 
 @override_settings(FRONTEND_URL="https://paas.example.com/")
@@ -34,6 +34,24 @@ class SeoFilesTests(TestCase):
         self.assertEqual(self.client.get("/google0123456789abcdef.html").content, b"google-site-verification: google0123456789abcdef.html")
         self.assertEqual(self.client.get("/google0123456789abcdee.html").status_code, 404)
         self.assertIn(b"<user>A&lt;B</user>", self.client.get("/BingSiteAuth.xml").content)
+
+    def test_page_head_for_link_previews(self):
+        body = self.client.get("/api/page-head/").content.decode()
+        self.assertIn('property="og:image" content="https://paas.example.com/share.png"', body)
+        brand = BrandConfig.objects.create(product_name="Acme <Cloud>", seo_title='A "B" <script>')
+        PageSeo.objects.create(path="/terms", title="Our terms", hide_from_search=True)
+        body = self.client.get("/api/page-head/", headers={"X-Page-Path": "/login?next=/x"}).content.decode()
+        self.assertIn('rel="canonical" id="canonical-url" href="https://paas.example.com/login"', body)
+        self.assertNotIn("<script>", body)
+        self.assertNotIn("<Cloud>", body)
+        self.assertNotIn("share.png", body)  # that picture carries another name
+        brand.seo_og_image = "branding/og/a.png"
+        brand.save()
+        body = self.client.get("/api/page-head/", headers={"X-Page-Path": "/terms/"}).content.decode()
+        self.assertIn('property="og:image" content="https://paas.example.com/media/branding/og/a.png"', body)
+        self.assertIn("summary_large_image", body)
+        self.assertIn("<title id=\"page-title\">Our terms</title>", body)
+        self.assertIn("noindex", body)
 
     def test_own_products_are_listed_last_with_the_newest_version_first(self):
         from branding.models import SourceStack

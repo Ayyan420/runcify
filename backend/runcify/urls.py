@@ -7,7 +7,7 @@ from django.conf import settings
 
 from accounts.mfa import staff_mfa_view
 from core import operator_more, operator_views, setup_guide
-from core.seo import bing_check, google_check, llms_txt, robots_txt, sitemap_xml
+from core.seo import bing_check, google_check, llms_txt, page_head, robots_txt, sitemap_xml
 from billing.webhooks import PaymentWebhookView
 from github_integration.webhooks import GitHubWebhookView
 
@@ -46,6 +46,7 @@ urlpatterns = [
     path("admin/mfa/", staff_mfa_view, name="staff_mfa"),
     path("admin/setup/find/", setup_guide.find_view, name="find_setting"),
     path("admin/", admin.site.urls),  # docs/dev/01-architecture-overview.md: MVP Ops Panel
+    path("api/page-head/", page_head),
     path("api/healthz/", lambda request: JsonResponse({"status": "ok"})),
     path("api/operator/overview/", operator_views.OverviewView.as_view()),
     path("api/operator/users/", operator_views.UsersView.as_view()),

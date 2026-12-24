@@ -22,6 +22,6 @@ Traefik adds next to nothing. How fast an app is depends on its code and on the 
 
 ## Search engines
 
-The public site has a title, description and share picture for each page (admin, Page SEO), a sitemap and `robots.txt`. Sign-in and console pages are not meant for search engines.
+The public site has a title, description and share picture for each page (admin, Page SEO), a sitemap and `robots.txt`. The web server puts them in the page before it is sent, so previews of shared links on LinkedIn, WhatsApp and the like show your own brand (`core/seo.py`, `page_head`). Without a share picture your logo is used. Sign-in and console pages are not meant for search engines.
 
 For customers' apps: HTTPS, correct answers during a deploy, and their own domain. The content is up to them.

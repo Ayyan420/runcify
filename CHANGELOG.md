@@ -28,6 +28,7 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
 
 ### Fixed
 
+- Previews of a shared link show your own title, text and picture. Before, they always said Runcify and had no picture.
 - Billing. **Check your prices before you update: customers now pay what the create page always showed.**
   - The surcharge of a region was shown but never charged.
   - Bank transfers left out add-ons.

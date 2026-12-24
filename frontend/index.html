@@ -10,6 +10,9 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <meta name="theme-color" content="#e4491b" />
+    <!-- The web server fills this in from the brand settings (nginx.conf). What stands here is used in development, and when the API does not answer. -->
+    <!--# block name="head" -->
     <title id="page-title">Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker</title>
     <meta name="title" content="Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker" />
     <meta
@@ -22,7 +25,6 @@
     />
     <meta name="author" content="Runcify" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
-    <meta name="theme-color" content="#e4491b" />
     <link rel="canonical" id="canonical-url" />
 
     <!-- Open Graph / Social Media -->
@@ -34,7 +36,7 @@
       content="Deploy Odoo, Node.js, Django, FastAPI, and Docker apps with git-push simplicity. Production & staging environments, automated backups, one-click staging refresh, and real-time monitoring."
     />
     <meta property="og:url" content="/" />
-    <meta property="og:image" content="/favicon.svg" />
+    <meta property="og:image" content="/share.png" />
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -43,7 +45,8 @@
       name="twitter:description"
       content="Deploy Odoo, Node.js, Django, and Docker applications with git-push simplicity. Isolated production & staging, automated backups, and real-time monitoring."
     />
-    <meta name="twitter:image" content="/favicon.svg" />
+    <meta name="twitter:image" content="/share.png" />
+    <!--# endblock --><!--# include virtual="/_page_head" stub="head" -->
 
     <!-- Structured Data (JSON-LD) for Search Engine Rich Snippets -->
     <script type="application/ld+json" id="structured-data">

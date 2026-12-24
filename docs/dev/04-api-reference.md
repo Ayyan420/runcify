@@ -258,4 +258,10 @@ Every address the web app uses. The lists are written from the code (`python man
 |---|---|---|
 | GET | `/api/healthz/` | Answers while the web process works |
 
+## Link previews
+
+| Method | Address | What it does |
+|---|---|---|
+| GET | `/api/page-head/` | Title, description and share picture of a public page as HTML, put into the page by the web server |
+
 <!-- /generated -->

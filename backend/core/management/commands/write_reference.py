@@ -13,7 +13,7 @@ START, END = "<!-- generated: python manage.py write_reference -->", "<!-- /gene
 OUR_APPS = ["accounts", "workspaces", "projects", "github_integration", "environments", "billing", "infrastructure", "branding", "notifications", "support", "audit", "core"]
 SECTIONS = {
     "auth": "Sign-in and account", "github": "GitHub", "branding": "Public site and catalog", "billing": "Billing", "infrastructure": "Regions", "projects": "Projects and teams",
-    "environments": "Environments", "support": "Support", "notifications": "Notifications", "operator": "Staff console (staff accounts only)", "webhooks": "Webhooks (checked by signature)", "healthz": "Health",
+    "environments": "Environments", "support": "Support", "notifications": "Notifications", "operator": "Staff console (staff accounts only)", "webhooks": "Webhooks (checked by signature)", "healthz": "Health", "page-head": "Link previews",
 }
 # Plain words where the docstring speaks to programmers. Keys are addresses (without /api) or table names.
 PLAIN = {
@@ -114,6 +114,7 @@ PLAIN = {
     "/webhooks/github/": "Pushes, installations and repository changes from GitHub",
     "/webhooks/{provider}/": "Payment messages. `stripe` is the provider that is built in",
     "/healthz/": "Answers while the web process works",
+    "/page-head/": "Title, description and share picture of a public page as HTML, put into the page by the web server",
     "User": "A person who can sign in", "SSHPublicKey": "A key for the SSH terminal", "TwoFactor": "The authenticator app of an account, with recovery codes",
     "Workspace": "The home of a customer's projects. Each account owns one", "DeletedProject": "Projects that were deleted (a view for staff, no table of its own)",
     "GitHubInstallation": "The repository of a project, and the GitHub App installation that gives access to it", "Project": "An app with its stack, version, database and region",

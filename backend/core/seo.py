@@ -81,3 +81,62 @@ def bing_check(request):
     if not brand or not brand.bing_site_verification:
         raise Http404
     return HttpResponse(f'<?xml version="1.0"?>\n<users>\n\t<user>{escape(brand.bing_site_verification.strip())}</user>\n</users>', content_type="application/xml; charset=utf-8")
+
+
+def _on_site(url: str) -> str:
+    """Services that show a preview need the full address of a picture."""
+    return url if not url or url.startswith(("https://", "http://")) else f"{_site()}/{url.lstrip('/')}"
+
+
+def page_head(request):
+    """Title, description and share picture of one page, as HTML.
+
+    The web server of the site puts this in the <head> before it sends a page (frontend/nginx.conf). Services that
+    show a preview of a shared link do not run JavaScript, so what BrandingContext.tsx sets in the browser never reaches them.
+    """
+    from django.utils.html import format_html, format_html_join
+
+    from branding.models import BrandConfig, PageSeo
+
+    path = "/" + request.headers.get("X-Page-Path", "/").split("?")[0].strip("/")
+    brand = BrandConfig.objects.first()
+    name = (brand.product_name if brand else "") or "Runcify"
+    own = PageSeo.objects.filter(path=path).first()
+    title = (own.title if own else "") or (brand.seo_title if brand else "") or f"{name} — Cloud Platform for Odoo, Node & Python"
+    description = (
+        (own.description if own else "") or (brand.seo_description if brand else "")
+        or "Deploy apps from a GitHub repository with production and staging environments, backups and monitoring."
+    )
+    picture = ""
+    if brand:
+        picture = brand.seo_og_image.url if brand.seo_og_image else brand.logo.url if brand.logo else brand.logo_url
+    large = not picture or bool(brand and brand.seo_og_image)
+    if not picture and name == "Runcify":
+        picture = "/share.png"  # carries the name Runcify, so a brand of your own never gets it
+    picture = _on_site(picture)
+    address = _site() + path
+
+    tags = [("name", "title", title), ("name", "description", description)]
+    if brand and brand.seo_keywords:
+        tags.append(("name", "keywords", brand.seo_keywords))
+    tags += [
+        ("name", "author", name),
+        ("name", "robots", "noindex, nofollow" if own and own.hide_from_search else "index, follow"),
+        ("property", "og:type", "website"),
+        ("property", "og:site_name", name),
+        ("property", "og:title", title),
+        ("property", "og:description", description),
+        ("property", "og:url", address),
+        ("name", "twitter:card", "summary_large_image" if picture and large else "summary"),
+        ("name", "twitter:title", title),
+        ("name", "twitter:description", description),
+    ]
+    if brand and brand.seo_twitter_handle:
+        tags.append(("name", "twitter:site", "@" + brand.seo_twitter_handle.lstrip("@")))
+    if picture:
+        tags += [("property", "og:image", picture), ("name", "twitter:image", picture)]
+    body = format_html(
+        '<title id="page-title">{}</title>\n<link rel="canonical" id="canonical-url" href="{}" />\n{}\n',
+        title, address, format_html_join("\n", '<meta {}="{}" content="{}" />', tags),
+    )
+    return HttpResponse(body, content_type="text/html; charset=utf-8")
