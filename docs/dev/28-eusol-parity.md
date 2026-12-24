@@ -1,6 +1,6 @@
 # Compared with the reference platform (eusol)
 
-The reference platform is the author's earlier, closed project. Its code was read against this one, twice. This page says what is the same, what works differently and what is still not proven. Correct it when something changes.
+The reference platform is the author's earlier, closed project. Its code was read against this one, three times. This page says what is the same, what works differently and what is still not proven. Correct it when something changes.
 
 ## The same in both
 
@@ -32,6 +32,7 @@ Django, FastAPI, Flask, Node.js and any Dockerfile next to Odoo; MySQL, MariaDB,
 
 ## Where the reference platform is ahead
 
+- A plan with its own server buys that server at the cloud provider by itself after the payment, with a size per plan and provider. Here staff add the server first (Console, Servers); without one, the project cannot be created.
 - It has run on the internet with a real domain, certificates, e-mail and GitHub. This one has not yet run for paying customers.
 - These parts are tested here only against stand-ins, because they need a real account: GitHub App and organizations, Stripe, e-mail delivery, Let's Encrypt, Google Drive, DNS providers, Linode, Hetzner, AWS, Contabo, and the Odoo Enterprise build.
 

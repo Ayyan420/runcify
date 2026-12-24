@@ -6,6 +6,7 @@
 // rather than pretending. The UI reflects that state rather than hiding
 // it, with a manual fallback so the rest of the pipeline (plan
 // validation, environment provisioning, first deploy) stays testable.
+import { planCents } from "../api/price";
 import { Note } from "../components/Guide";
 import { Check, ChevronDown, Cloud, Database, GitBranch, Plus, Server } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -585,7 +586,7 @@ export function CreateProjectPage() {
   const extraStagingCents = selectedPlan
     ? extraStagingCount * (billingPeriod === "monthly" ? selectedPlan.extra_staging_monthly_cents : selectedPlan.extra_staging_annual_cents)
     : 0;
-  const regionCents = selectedRegion ? selectedRegion.monthly_adjustment_cents * (billingPeriod === "annual" ? 12 : 1) : 0;
+  const regionCents = selectedPlan ? planCents(selectedPlan, billingPeriod === "annual", region, selectedRegion?.monthly_adjustment_cents) - baseCents : 0;
   const totalCents = baseCents + extraStagingCents + regionCents;
 
   const setStagingBranchAt = (index: number, value: string) => {
@@ -1035,7 +1036,7 @@ export function CreateProjectPage() {
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {plans.filter((p) => !p.region_codes?.length || !region || p.region_codes.includes(region)).map((p) => {
-              const cents = billingPeriod === "monthly" ? p.price_monthly_cents : p.price_annual_cents;
+              const cents = planCents(p, billingPeriod === "annual", region, selectedRegion?.monthly_adjustment_cents);
               const selected = planId === p.id;
               return (
                 <div

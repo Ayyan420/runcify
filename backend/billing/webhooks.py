@@ -101,11 +101,19 @@ class PaymentWebhookView(APIView):
             sub.pending_plan = None
             sub.pending_billing_period = ""
             update_fields += ["plan", "billing_period", "pending_plan", "pending_billing_period"]
+        try:  # the first invoice may have arrived before this message, when it could not be matched yet
+            sub.current_period_end = get_provider(sub.payment_provider).paid_until(sub) or sub.current_period_end
+            update_fields.append("current_period_end")
+        except Exception:
+            logger.warning("Could not read the paid period of subscription %s; the next invoice sets it", sub.pk)
         sub.save(update_fields=update_fields)
 
     def _on_invoice_paid(self, sub: Subscription, event: ProviderEvent):
         from billing.tasks import NEEDS_START, start_after_payment
 
+        if event.period_end and (not sub.current_period_end or event.period_end > sub.current_period_end):
+            sub.current_period_end = event.period_end
+            sub.save(update_fields=["current_period_end"])
         if sub.status in ("past_due", "grace", "trialing", *NEEDS_START):
             needs_start = sub.status in NEEDS_START
             sub.status = "active"

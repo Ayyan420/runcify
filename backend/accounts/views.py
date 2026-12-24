@@ -14,7 +14,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts import avatars
+from accounts import avatars, emailverify
 from accounts.impersonation import consume_impersonation_code
 from accounts import devices, twofactor
 from accounts.models import SSHPublicKey, User
@@ -118,16 +118,7 @@ class SignupView(APIView):
 
         Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
 
-        token = uuid.uuid4().hex
-        cache.set(f"email-verify:{token}", str(user.id), timeout=60 * 60 * 24)
-        brand = BrandConfig.objects.first()
-        product_name = brand.product_name if brand else "Runcify"
-        verify_url = f"{settings.FRONTEND_URL}/login?verify={token}"
-        send_platform_email(
-            user.email,
-            f"Verify your {product_name} account",
-            f"Welcome to {product_name}.\n\nVerify your email address:\n{verify_url}\n\nThis link expires in 24 hours.",
-        )
+        emailverify.send_link(user)
 
         return Response(
             {"id": str(user.id), "email": user.email}, status=status.HTTP_201_CREATED
@@ -148,6 +139,20 @@ class VerifyEmailView(APIView):
         User.objects.filter(id=user_id).update(email_verified_at=timezone.now())
         cache.delete(f"email-verify:{token}")
         return Response({"verified": True})
+
+
+class ResendVerificationView(APIView):
+    """POST /auth/verify-email/resend/ -- a new link for the signed-in person."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "otp_request"
+
+    def post(self, request):
+        if request.user.email_verified:
+            return Response({"verified": True})
+        if not emailverify.send_link(request.user):
+            return Response({"error": {"code": "email_failed", "message": "The e-mail could not be sent. Try again later or contact support."}}, status=503)
+        return Response({"sent": True})
 
 
 class ForgotPasswordView(APIView):
@@ -240,6 +245,7 @@ class MeView(APIView):
                 "last_name": user.last_name,
                 "avatar": avatars.data_url(user),
                 "email_verified": user.email_verified,
+                "must_confirm_email": emailverify.must_confirm(user),
                 "workspace_name": workspace.name if workspace else None,
                 "is_staff": user.is_staff,
             }

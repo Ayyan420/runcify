@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from billing.models import CustomInvoice, CustomInvoiceLine, Invoice, Plan, PricingRule, Subscription
+from billing.models import PlanRegionPrice, CustomInvoice, CustomInvoiceLine, Invoice, Plan, PricingRule, Subscription
 
 
 @admin.register(PricingRule)
@@ -14,6 +14,12 @@ class PricingRuleAdmin(admin.ModelAdmin):
 def recalculate_prices(modeladmin, request, queryset):
     for plan in queryset:
         plan.recalculate_price()
+
+
+class PlanRegionPriceInline(admin.TabularInline):
+    model = PlanRegionPrice
+    extra = 0
+    verbose_name_plural = "Prices per region (the whole price there; no row = plan price plus the region's surcharge)"
 
 
 @admin.register(Plan)
@@ -30,7 +36,7 @@ class PlanAdmin(admin.ModelAdmin):
             "description": "Type exact amounts, or fill a percent of production (the percent wins, rounded down to 64 MB / 0.05 core). Platform minimums apply (Platform configuration, Sizing rules).",
             "fields": ["staging_cpu", "staging_ram_mb", "staging_cpu_percent", "staging_ram_percent", "included_staging_count", "sizing_preview"],
         }),
-        ("Rules for this plan", {"fields": ["allow_trial", "dev_instances_allowed", "staging_sleep_hours", "regions"]}),
+        ("Rules for this plan", {"fields": ["staff_only", "allow_trial", "dev_instances_allowed", "staging_sleep_hours", "regions"]}),
         ("Pricing table", {"fields": ["is_featured", "features_text"]}),
         ("Storage and backups", {"fields": ["storage_gb", "backup_retention_daily", "backup_retention_weekly", "scheduled_backups_per_day"]}),
         (
@@ -44,6 +50,7 @@ class PlanAdmin(admin.ModelAdmin):
         ("Stripe mapping", {"fields": ["stripe_price_monthly_id", "stripe_price_annual_id"]}),
     ]
     actions = [recalculate_prices]
+    inlines = [PlanRegionPriceInline]
     readonly_fields = ["sizing_preview"]
     filter_horizontal = ["regions"]
     search_fields = ["name", "stack"]

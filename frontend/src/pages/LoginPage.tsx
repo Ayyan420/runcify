@@ -2,7 +2,7 @@ import { ArrowLeft, CheckCircle2, GitBranch, KeyRound, Rocket } from "lucide-rea
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { auth } from "../api/endpoints";
-import { ApiError } from "../api/client";
+import { ApiError, isAuthenticated } from "../api/client";
 import { useBranding } from "../context/BrandingContext";
 import { useToast } from "../context/ToastContext";
 import { GoogleSignInButton } from "../components/GoogleSignInButton";
@@ -64,7 +64,7 @@ export function LoginPage() {
       auth.verifyEmail(verify)
         .then(() => toast("Your e-mail address is verified. You can sign in now.", "success"))
         .catch((e) => toast(e instanceof ApiError ? e.message : "This verification link is not valid any more.", "error"))
-        .finally(() => window.history.replaceState(null, "", "/login"));
+        .finally(() => (isAuthenticated() ? navigate("/dashboard", { replace: true }) : window.history.replaceState(null, "", "/login")));
     }
   }, [navigate, toast]);
 

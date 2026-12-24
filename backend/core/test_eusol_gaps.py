@@ -75,7 +75,7 @@ class PaymentFirstTests(Base):
 
         from billing.webhooks import PaymentWebhookView
         with mock.patch("environments.tasks.run_deployment") as run, self.captureOnCommitCallbacks(execute=True):
-            PaymentWebhookView()._on_invoice_paid(sub, SimpleNamespace(event_id="e", event_type="invoice_paid", provider_subscription_id="", raw={}, amount_cents=1000))
+            PaymentWebhookView()._on_invoice_paid(sub, SimpleNamespace(period_end=None, event_id="e", event_type="invoice_paid", provider_subscription_id="", raw={}, amount_cents=1000))
         sub.refresh_from_db()
         self.assertEqual(sub.status, "active")
         self.assertTrue(run.delay.called)

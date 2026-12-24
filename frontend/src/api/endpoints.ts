@@ -106,8 +106,10 @@ export const auth = {
       { auth: false }
     ),
 
+  resendVerification: () => apiFetch<{ sent?: boolean; verified?: boolean }>("/auth/verify-email/resend/", { method: "POST" }),
+
   me: () =>
-    apiFetch<{ id: string; email: string; first_name?: string; last_name?: string; avatar?: string; email_verified: boolean; workspace_name: string | null; is_staff?: boolean }>(
+    apiFetch<{ id: string; email: string; first_name?: string; last_name?: string; avatar?: string; email_verified: boolean; must_confirm_email?: boolean; workspace_name: string | null; is_staff?: boolean }>(
       "/auth/me/"
     ),
 

@@ -62,6 +62,8 @@ class PlanListView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = Plan.objects.filter(is_active=True)
+        if not self.request.user.is_staff:
+            qs = qs.filter(staff_only=False)
         stack = self.request.query_params.get("stack")
         if stack:
             qs = qs.filter(Q(stack=stack) | Q(stack="any"))
@@ -176,6 +178,8 @@ class SubscriptionChangePlanView(APIView):
         serializer = ChangePlanSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         new_plan = generics.get_object_or_404(Plan, id=serializer.validated_data["plan_id"], is_active=True)
+        if new_plan.staff_only and not request.user.is_staff:
+            return Response({"error": {"code": "not_found", "message": "This plan is not available."}}, status=404)
 
         if new_plan.stack not in ["any", subscription.project.stack]:
             return Response(
@@ -499,10 +503,12 @@ class SubscriptionAddOnView(APIView):
                     status=409,
                 )
 
-        from billing.tasks import _rule_price
+        from billing.pricing import rule_price as _rule_price
+        from billing.tasks import bill_extras
 
         stack = plan.stack
-        increase_cents = ram_increase * _rule_price("ram_gb", stack) + storage_increase * _rule_price("storage_gb", stack)
+        annual = subscription.billing_period == "annual"
+        increase_cents = ram_increase * _rule_price("ram_gb", stack, annual) + storage_increase * _rule_price("storage_gb", stack, annual)
         if increase_cents > 0:
             try:
                 provider = get_provider(subscription.payment_provider or "stripe")
@@ -513,6 +519,7 @@ class SubscriptionAddOnView(APIView):
                 )
             except Exception as exc:
                 return Response({"error": {"code": "payment_failed", "message": str(exc)}}, status=402)
+            bill_extras(subscription)  # what they already had, if this period is not billed yet
             # Prevents the nightly job from also billing this same period
             # for the add-on this immediate charge already covered --
             # future periods still bill normally as long as it stays on.

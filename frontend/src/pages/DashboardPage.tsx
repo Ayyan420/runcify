@@ -47,7 +47,7 @@ export function DashboardPage() {
   }, [projects, query]);
 
   const activeProjects = projects?.filter((p) => p.subscription && !["cancelled", "expired"].includes(p.subscription.status)) ?? [];
-  const monthlySpendCents = activeProjects.reduce((sum, p) => sum + (p.subscription?.plan.price_monthly_cents ?? 0), 0);
+  const monthlySpendCents = activeProjects.reduce((sum, p) => sum + (p.subscription?.monthly_cents ?? 0), 0);
   const currency = activeProjects[0]?.subscription?.plan.currency_code ?? "USD";
   const trialCount = activeProjects.filter((p) => p.subscription?.status === "trialing").length;
 
@@ -155,7 +155,7 @@ export function DashboardPage() {
                   <td>{p.stack_label || stackLabel(p.stack)}{p.stack_version ? ` ${p.stack_version}` : ""}{p.edition === "enterprise" ? " · Enterprise" : ""}</td>
                   <td>{p.subscription ? <StatusPill status={p.subscription.status} /> : "—"}</td>
                   <td>{p.subscription?.plan.name ?? "—"}</td>
-                  <td className="num">{p.subscription ? formatPrice(p.subscription.plan.price_monthly_cents, p.subscription.plan.currency_code) : "—"}</td>
+                  <td className="num">{p.subscription ? formatPrice(p.subscription.monthly_cents, p.subscription.plan.currency_code) : "—"}</td>
                   <td><Link to={`/projects/${p.id}`} className="btn btn-secondary btn-sm">Open</Link></td>
                 </tr>
               ))}
@@ -194,7 +194,7 @@ export function DashboardPage() {
                   <span />
                 )}
                 {project.subscription && (
-                  <span className="faint">{formatPrice(project.subscription.plan.price_monthly_cents, project.subscription.plan.currency_code)}</span>
+                  <span className="faint">{formatPrice(project.subscription.monthly_cents, project.subscription.plan.currency_code)}</span>
                 )}
               </div>
             </Link>

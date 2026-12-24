@@ -1,6 +1,5 @@
 """Numbers and lists for the staff console and the admin home. Every figure is a real query."""
 from datetime import timedelta
-from decimal import Decimal
 
 from django.db.models import Count, Sum
 from django.utils import timezone
@@ -9,13 +8,12 @@ ACTIVE_STATES = ("active", "trialing", "past_due", "grace")
 
 
 def mrr_cents() -> int:
-    """Monthly recurring revenue: active paid subscriptions at their plan's monthly price (annual plans divided by 12)."""
+    """Monthly recurring revenue: active paid subscriptions with add-ons and region (annual ones divided by 12)."""
     from billing.models import Subscription
 
-    total = Decimal(0)
-    for sub in Subscription.objects.filter(status="active").select_related("plan"):
-        total += Decimal(sub.plan.price_annual_cents) / 12 if sub.billing_period == "annual" else Decimal(sub.plan.price_monthly_cents)
-    return int(total)
+    from billing.pricing import monthly_cents
+
+    return sum(monthly_cents(sub) for sub in Subscription.objects.filter(status="active").select_related("plan", "project"))
 
 
 def overview() -> dict:

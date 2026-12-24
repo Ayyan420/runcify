@@ -13,8 +13,20 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
 - Staff signed in as a customer cannot download backups. Exported invoices cannot carry spreadsheet formulas.
 - Django, Django REST framework, PyJWT, urllib3, certifi, sqlparse, React Router and Vite updated for known security problems.
 
+### Added
+
+- Customers confirm their e-mail address before they can create a project, with a "Send it again" button. Works once e-mail sending is set up; switch it off in Admin, Platform configuration.
+- A plan can be for staff only, and a plan can have its own price in a region (Admin, Plans).
+
 ### Fixed
 
+- Billing. **Check your prices before you update: customers now pay what the create page always showed.**
+  - The surcharge of a region was shown but never charged.
+  - Bank transfers left out add-ons.
+  - Add-ons on a card were charged for the first period only, and at the monthly price for people who pay yearly.
+  - Renewals and failed cards were not noticed with Stripe's message format of March 2025 and later.
+  - A refused card for an add-on could be collected later although the add-on was not given.
+- Signing up no longer fails when the mail server is down.
 - A push deploys every project that uses the repository (a clone was never updated), and a push without a commit message no longer fails.
 
 ### Runs on a real server

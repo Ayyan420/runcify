@@ -1631,9 +1631,10 @@ class ProjectStagingEnvironmentCreateView(APIView):
         charged_cents = 0
         if extra_after > 0 and subscription.provider_subscription_id and subscription.status in ["active", "past_due", "grace", "suspended"]:
             from billing.providers.registry import get_provider
-            from billing.tasks import _rule_price
+            from billing.pricing import rule_price
+            from billing.tasks import bill_extras
 
-            charged_cents = _rule_price("staging_environment", plan.stack)
+            charged_cents = rule_price("staging_environment", plan.stack, subscription.billing_period == "annual")
             if charged_cents > 0:
                 try:
                     provider = get_provider(subscription.payment_provider or "stripe")
@@ -1642,6 +1643,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
                     )
                 except Exception as exc:
                     return Response({"error": {"code": "payment_failed", "message": str(exc)}}, status=402)
+                bill_extras(subscription)  # what they already had, if this period is not billed yet
                 # Prevents billing/tasks.py's nightly job from also billing
                 # this same period for the extra staging this immediate
                 # charge already covered.

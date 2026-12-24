@@ -97,6 +97,7 @@ class Plan(TimestampedModel):
     staging_cpu_percent = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(90)], help_text="OPTIONAL. Give each staging this percent of production CPU instead of the exact cores above.")
     staging_sleep_hours = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Staging and development environments idle this many hours are put to sleep on THIS plan. Empty = the platform value. 0 = never sleep.")
     allow_trial = models.BooleanField(default=True, help_text="Offer the free trial on this plan. Untick for plans that must be paid first (for example a dedicated server): the project is only created as paid.")
+    staff_only = models.BooleanField(default=False, help_text="Only staff can choose this plan, for example for a private deal. Customers do not see it. Projects already on it keep it.")
     dev_instances_allowed = models.BooleanField(default=True, help_text="Development branches may be built as running environments on this plan. Off = listed as branches only.")
     is_featured = models.BooleanField(default=False, help_text="Highlight this plan as the recommended one on the pricing table.")
     features_text = models.TextField(blank=True, help_text="Bullet points for the pricing table, one per line. Empty = the list is written from the plan's numbers.")
@@ -217,6 +218,21 @@ class Plan(TimestampedModel):
         if save:
             self.save(update_fields=["price_monthly_cents", "price_annual_cents"])
         return self.price_monthly_cents, self.price_annual_cents
+
+
+class PlanRegionPrice(models.Model):
+    """The whole price of a plan in one region. Without a row: the plan price plus the region's surcharge."""
+
+    plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="region_prices")
+    region = models.ForeignKey("infrastructure.DeploymentRegion", on_delete=models.CASCADE, related_name="plan_prices")
+    price_monthly_cents = models.PositiveIntegerField()
+    price_annual_cents = models.PositiveIntegerField()
+
+    class Meta:
+        unique_together = [("plan", "region")]
+
+    def __str__(self):
+        return f"{self.plan.name} in {self.region.label}"
 
 
 class SubscriptionQuerySet(SoftDeleteQuerySet, WorkspaceScopedQuerySet):

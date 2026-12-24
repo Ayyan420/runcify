@@ -172,6 +172,12 @@ def _log_email(to_email, subject, outcome, error, attachments):
         pass
 
 
+def delivers() -> bool:
+    """Whether e-mail really leaves this installation (not only printed to the console)."""
+    config = EmailConfig.objects.first()
+    return bool(config and config.enabled and config.provider != "console" and (config.provider.endswith("_oauth") or config.host))
+
+
 def _send_platform_email(to_email: str, subject: str, body: str, attachments=()) -> bool:
     """
     Send a customer email through the operator-managed email configuration. attachments is a list of (filename, bytes, mimetype).

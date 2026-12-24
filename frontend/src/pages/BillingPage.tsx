@@ -15,7 +15,7 @@ export function BillingPage() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   useEffect(() => { projectsApi.list().then((r) => setProjects(r.results)).catch(() => setProjects([])); }, []);
   const billable = useMemo(() => (projects ?? []).filter((p) => p.subscription && !["cancelled", "expired"].includes(p.subscription.status)), [projects]);
-  const monthly = billable.reduce((s, p) => s + (p.subscription!.billing_period === "annual" ? p.subscription!.plan.price_annual_cents / 12 : p.subscription!.plan.price_monthly_cents), 0);
+  const monthly = billable.reduce((s, p) => s + p.subscription!.monthly_cents, 0);
   const cur = billable[0]?.subscription?.plan.currency_code ?? "USD";
   return (
     <div className="page">
@@ -39,7 +39,7 @@ export function BillingPage() {
               </div>
               <StatusPill status={s.status} />
               <div className="bill-when faint">{s.status === "trialing" ? `Trial ends ${day(s.trial_ends_at)}` : s.status === "awaiting_payment" ? "Starts when it is paid" : `Paid until ${day(s.current_period_end)}`}</div>
-              <strong>{money(s.billing_period === "annual" ? s.plan.price_annual_cents : s.plan.price_monthly_cents, s.plan.currency_code)}<span className="faint">/{s.billing_period === "annual" ? "yr" : "mo"}</span></strong>
+              <strong>{money(s.total_cents, s.plan.currency_code)}<span className="faint">/{s.billing_period === "annual" ? "yr" : "mo"}</span></strong>
               <Link to={`/projects/${p.id}`} className="btn btn-secondary btn-sm"><CreditCard size={13} /> Manage</Link>
             </div>
           );

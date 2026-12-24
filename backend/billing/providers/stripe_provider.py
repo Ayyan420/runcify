@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import stripe
 from django.conf import settings
 
@@ -60,7 +62,10 @@ class StripeProvider:
         # LOOKS dict-like via [] and attribute access. .to_dict() is what
         # actually makes .get() safe to use below.
         obj = event["data"]["object"].to_dict()
-        provider_sub_id = obj.get("subscription") or obj.get("id")
+        # Since API version 2025-03-31 an invoice names its subscription under parent.subscription_details.
+        details = (obj.get("parent") or {}).get("subscription_details") or {}
+        provider_sub_id = obj.get("subscription") or details.get("subscription") or obj.get("id")
+        ends = [((line.get("period") or {}).get("end") or 0) for line in (obj.get("lines") or {}).get("data") or []]
         # Stripe invoices carry amount_paid in cents already; checkout
         # sessions carry amount_total. Other event types (subscription
         # deleted) carry neither -- amount_cents defaults to 0 for those.
@@ -73,7 +78,13 @@ class StripeProvider:
             amount_cents=amount_cents,
             client_reference_id=obj.get("client_reference_id") or "",
             provider_customer_id=obj.get("customer") or "",
+            period_end=datetime.fromtimestamp(max(ends), UTC) if any(ends) else None,
         )
+
+    def paid_until(self, subscription):
+        found = stripe.Subscription.retrieve(subscription.provider_subscription_id).to_dict()
+        ends = [found.get("current_period_end") or 0] + [item.get("current_period_end") or 0 for item in found["items"]["data"]]
+        return datetime.fromtimestamp(max(ends), UTC) if any(ends) else None
 
     def _price_id_for_plan(self, subscription, plan=None, billing_period=None) -> str:
         plan = plan or subscription.plan
@@ -133,25 +144,29 @@ class StripeProvider:
         add-on bought and reverted before the subscription's own next
         invoice would otherwise never actually get charged.
         """
-        item = stripe.InvoiceItem.create(
-            customer=subscription.provider_customer_id,
-            amount=amount_cents,
-            currency=_platform_currency(),
-            description=description,
-        )
+        # Checkout keeps the card on the subscription, not on the customer, so a separate invoice has to name it.
+        card = stripe.Subscription.retrieve(subscription.provider_subscription_id).to_dict().get("default_payment_method")
         invoice = stripe.Invoice.create(
             customer=subscription.provider_customer_id,
             collection_method="charge_automatically",
-            auto_advance=True,
-            pending_invoice_items_behavior="include",
+            auto_advance=False,
+            currency=_platform_currency(),
+            pending_invoice_items_behavior="exclude",
+            **({"default_payment_method": card if isinstance(card, str) else card["id"]} if card else {}),
         )
-        invoice = stripe.Invoice.finalize_invoice(invoice.id)
-        if invoice.status != "paid":
-            invoice = stripe.Invoice.pay(invoice.id)
-        if invoice.status != "paid":
-            # Never leave a half-charged InvoiceItem floating unattached
-            # to anything -- the caller must not apply the resource
-            # increase, and a future real invoice for this customer must
-            # not silently pick this stray item up later.
-            stripe.InvoiceItem.delete(item.id)
-            raise RuntimeError(f"Payment for '{description}' did not succeed (invoice status: {invoice.status}).")
+        try:
+            stripe.InvoiceItem.create(
+                customer=subscription.provider_customer_id, invoice=invoice.id, amount=amount_cents, currency=_platform_currency(), description=description,
+            )
+            invoice = stripe.Invoice.finalize_invoice(invoice.id)
+            if invoice.status != "paid":
+                invoice = stripe.Invoice.pay(invoice.id)
+            if invoice.status != "paid":
+                raise RuntimeError(f"Payment for '{description}' did not succeed (invoice status: {invoice.status}).")
+        except Exception:
+            # The caller gives nothing when this fails, so nothing may be collected later either.
+            if invoice.status == "draft":
+                stripe.Invoice.delete(invoice.id)
+            else:
+                stripe.Invoice.void_invoice(invoice.id)
+            raise

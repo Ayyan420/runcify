@@ -1,17 +1,9 @@
 from rest_framework import serializers
 
-from billing.models import Invoice, Plan, PricingRule, Subscription
+from billing.models import Invoice, Plan, Subscription
+from billing import pricing
+from billing.pricing import rule_price as _rule_price
 from branding.models import PlatformConfig
-
-
-def _rule_price(resource_type: str, stack: str, annual: bool = False):
-    rule = (
-        PricingRule.objects.filter(resource_type=resource_type, stack=stack, is_active=True).first()
-        or PricingRule.objects.filter(resource_type=resource_type, stack="", is_active=True).first()
-    )
-    if not rule:
-        return 0
-    return rule.unit_price_annual_cents if annual else rule.unit_price_monthly_cents
 
 
 class PlanSerializer(serializers.ModelSerializer):
@@ -35,10 +27,14 @@ class PlanSerializer(serializers.ModelSerializer):
             "extra_staging_monthly_cents", "extra_staging_annual_cents",
             "extra_storage_gb_monthly_cents", "extra_ram_gb_monthly_cents",
             "stripe_price_monthly_id", "stripe_price_annual_id",
-            "is_featured", "features_text", "allow_trial", "dev_instances_allowed", "region_codes",
+            "is_featured", "features_text", "allow_trial", "dev_instances_allowed", "region_codes", "region_prices", "staff_only",
         ]
 
     region_codes = serializers.SerializerMethodField()
+    region_prices = serializers.SerializerMethodField()
+
+    def get_region_prices(self, obj):
+        return {p.region.code: [p.price_monthly_cents, p.price_annual_cents] for p in obj.region_prices.select_related("region")}
 
     def get_region_codes(self, obj):
         return list(obj.regions.values_list("code", flat=True))
@@ -62,12 +58,32 @@ class PlanSerializer(serializers.ModelSerializer):
 
 class SubscriptionSerializer(serializers.ModelSerializer):
     plan = PlanSerializer(read_only=True)
+    total_cents = serializers.SerializerMethodField(help_text="Plan, add-ons and region together, for one billing period.")
+    monthly_cents = serializers.SerializerMethodField()
+
+    region_code = serializers.SerializerMethodField()
+    region_surcharge_cents = serializers.SerializerMethodField(help_text="Per month, for plans without their own price in this region.")
+
+    def get_region_code(self, obj):
+        return pricing.region_of(obj.project)
+
+    def get_region_surcharge_cents(self, obj):
+        from infrastructure.models import DeploymentRegion
+
+        found = DeploymentRegion.objects.filter(code=pricing.region_of(obj.project)).first()
+        return found.monthly_adjustment_cents if found else 0
+
+    def get_total_cents(self, obj):
+        return pricing.total_cents(obj)
+
+    def get_monthly_cents(self, obj):
+        return pricing.monthly_cents(obj)
 
     class Meta:
         model = Subscription
         fields = [
             "id", "plan", "status", "billing_period", "trial_ends_at", "current_period_end",
-            "extra_staging_count", "extra_storage_gb", "extra_ram_gb",
+            "extra_staging_count", "extra_storage_gb", "extra_ram_gb", "total_cents", "monthly_cents", "region_code", "region_surcharge_cents",
         ]
         read_only_fields = fields
 

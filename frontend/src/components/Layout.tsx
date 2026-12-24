@@ -7,6 +7,7 @@ import { useBranding } from "../context/BrandingContext";
 import { useTheme } from "../context/ThemeContext";
 import type { Project } from "../api/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ConfirmEmailNote } from "./ConfirmEmailNote";
 import { NotificationBell } from "./NotificationBell";
 
 function initials(email: string) {
@@ -57,6 +58,7 @@ export function Layout({ children }: { children: ReactNode }) {
   // nothing replacing it, so a phone visitor had no way to reach
   // Projects/Settings/Deploy/Logout at all once logged in.
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mustConfirm, setMustConfirm] = useState(false);
   // The desktop sidebar can fold down to an icon rail (remembered, Ctrl+B).
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("sidebar-collapsed") === "1"; } catch { return false; }
@@ -79,7 +81,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!authed || isPublicRoute) return;
-    const loadMe = () => auth.me().then((me) => { setEmail(me.email); setAvatar(me.avatar ?? ""); setIsStaff(!!me.is_staff); }).catch(() => {});
+    const loadMe = () => auth.me().then((me) => { setEmail(me.email); setAvatar(me.avatar ?? ""); setIsStaff(!!me.is_staff); setMustConfirm(!!me.must_confirm_email); }).catch(() => {});
     loadMe();
     window.addEventListener("profile-changed", loadMe);
     projectsApi.list().then((res) => setProjects(res.results)).catch(() => {});
@@ -98,7 +100,7 @@ export function Layout({ children }: { children: ReactNode }) {
   if (isPublicRoute) return <>{children}</>;
 
   const activeProjects = projects?.filter((p) => p.subscription && !["cancelled", "expired"].includes(p.subscription.status)) ?? [];
-  const monthlySpendCents = activeProjects.reduce((sum, p) => sum + (p.subscription?.plan.price_monthly_cents ?? 0), 0);
+  const monthlySpendCents = activeProjects.reduce((sum, p) => sum + (p.subscription?.monthly_cents ?? 0), 0);
   const currency = activeProjects[0]?.subscription?.plan.currency_code ?? brand.currency_code ?? "USD";
   const trialCount = activeProjects.filter((p) => p.subscription?.status === "trialing").length;
 
@@ -261,7 +263,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <button type="button" className="sidebar-edge-toggle" title={collapsed ? "Expand the sidebar (Ctrl+B)" : "Collapse the sidebar (Ctrl+B)"} aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar"} aria-pressed={collapsed} onClick={() => setCollapsed((v) => !v)}>
         {collapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
       </button>
-      <main className="app-main">{children}</main>
+      <main className="app-main">{mustConfirm && <ConfirmEmailNote email={email ?? "you"} />}{children}</main>
       <ConfirmDialog
         open={confirmLogout}
         title="Log out of your account?"

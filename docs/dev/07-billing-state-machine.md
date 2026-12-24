@@ -85,3 +85,7 @@ loop is proven.
 A project on a plan without a trial starts as `awaiting_payment`: it is set up but nothing runs. The first payment (card or an approved bank transfer) deploys it. If nobody pays within "Unpaid start days" it is removed; no customer data exists at that point.
 
 The number of days in every step (trial, reminders, grace, stop, removal) and the number of trials per customer are fields of Platform configuration in the admin.
+
+## What a period costs
+
+`billing/pricing.py` holds the one sum: plan price, add-ons, and the region (a plan's own price there, or the region's surcharge; a free plan stays free). The pages show it, a bank transfer asks for it, and for cards `bill_extras` puts everything beyond the plan price on the next Stripe invoice, once per period. `current_period_end` comes from Stripe's paid invoices.

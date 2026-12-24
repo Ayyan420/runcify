@@ -297,6 +297,11 @@ class ProjectCreateSerializer(serializers.Serializer):
         # edge case rather than the common path).
         if not self.context.get("workspace"):
             raise serializers.ValidationError({"workspace": "You need to own a workspace before creating a project."})
+        from accounts import emailverify
+
+        person = getattr(self.context.get("request"), "user", None)
+        if person and emailverify.must_confirm(person):
+            raise serializers.ValidationError({"email": ["Confirm your e-mail address first: open the link we sent you, or ask for a new one at the top of the page."]})
         from github_integration import access
         from github_integration.views import SAFE_REPO
 
@@ -307,6 +312,8 @@ class ProjectCreateSerializer(serializers.Serializer):
         try:
             plan = Plan.objects.get(id=data["plan_id"], is_active=True)
         except Plan.DoesNotExist:
+            raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
+        if plan.staff_only and not (person and person.is_staff):
             raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
         if data.get("start_trial") and not plan.allow_trial:
             raise serializers.ValidationError({"start_trial": "This plan has no free trial: it must be paid first."})

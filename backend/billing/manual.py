@@ -21,8 +21,9 @@ class ManualPaymentError(ValueError):
 def quote_cents(subscription: Subscription, months: int) -> int:
     if months not in MONTH_CHOICES:
         raise ManualPaymentError(f"Choose {', '.join(map(str, MONTH_CHOICES))} months.")
-    plan = subscription.plan
-    return plan.price_annual_cents if months == 12 else plan.price_monthly_cents * months
+    from billing.pricing import total_cents
+
+    return total_cents(subscription, annual=True) if months == 12 else total_cents(subscription, annual=False) * months
 
 
 def check_receipt(upload) -> None:

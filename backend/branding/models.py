@@ -344,6 +344,7 @@ class PlatformConfig(TimestampedModel):
         default=7, help_text="How long a new project's free trial lasts before payment is required."
     )
     max_trial_projects = models.PositiveSmallIntegerField(default=3, help_text="Most projects one customer may have on a free trial at the same time. 0 = no limit.")
+    require_verified_email = models.BooleanField(default=True, help_text="Customers confirm their e-mail address before they can create a project. Has no effect until e-mail sending is set up.")
     trial_grace_days = models.PositiveSmallIntegerField(default=7, help_text="Days a stopped project keeps its data after its trial ran out. Then its apps and databases are removed.")
     suspend_after_days = models.PositiveSmallIntegerField(default=14, help_text="Days after a failed payment before the project is stopped. Its data is kept.")
     reminder_days = models.CharField(max_length=60, default="14,7,3,1", help_text="Days before a trial ends on which the customer is reminded, separated by commas.")

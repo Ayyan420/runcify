@@ -1,3 +1,4 @@
+import { planCents } from "../api/price";
 import {
   Activity,
   AlertCircle,
@@ -3664,7 +3665,7 @@ export function ProjectDetailPage() {
                   const current =
                     project.subscription?.plan.id === plan.id && project.subscription?.billing_period === planPickerBillingPeriod;
                   const needsPayment = !["active", "past_due", "grace", "suspended"].includes(project.subscription?.status ?? "");
-                  const priceCents = planPickerBillingPeriod === "monthly" ? plan.price_monthly_cents : plan.price_annual_cents;
+                  const priceCents = planCents(plan, planPickerBillingPeriod === "annual", project.subscription?.region_code, project.subscription?.region_surcharge_cents);
                   return (
                     <div
                       key={plan.id}

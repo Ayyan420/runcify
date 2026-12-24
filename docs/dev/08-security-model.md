@@ -105,6 +105,10 @@ switch:
 
 The App's token can read every repository of an installation, whoever asks, and installation ids can be guessed. So `github_integration/access.py` asks GitHub, with the person's own sign-in, what they may open, and every use of an installation is checked against that answer: listing repositories, detecting a stack, creating a project. The sign-in carries a one-time `state` tied to the account that started it.
 
+## Unconfirmed addresses
+
+An account with an unconfirmed address cannot create projects (`accounts/emailverify.py`), so free trials cannot be collected with made-up addresses. The rule is off while the installation cannot send e-mail, and never applies to staff.
+
 ## Sessions
 
 A new password ends every session made with the old one (`CHECK_REVOKE_TOKEN`). When a person proves an address for the first time (Google, GitHub, an e-mailed code or a reset link), a password and SSH keys that were set before that stop working, because whoever registered the address may have been someone else. Two-factor is never dropped that way.

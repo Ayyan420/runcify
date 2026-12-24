@@ -22,11 +22,13 @@ from accounts.views import (
     SSHKeyDeleteView,
     SSHKeyListCreateView,
     SignupView,
+    ResendVerificationView,
     VerifyEmailView,
 )
 
 urlpatterns = [
     path("signup/", SignupView.as_view(), name="signup"),
+    path("verify-email/resend/", ResendVerificationView.as_view(), name="verify-email-resend"),
     path("verify-email/", VerifyEmailView.as_view(), name="verify-email"),
     path("login/", LoginView.as_view(), name="login"),
     path("forgot-password/", ForgotPasswordView.as_view(), name="forgot-password"),

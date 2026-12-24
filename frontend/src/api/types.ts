@@ -92,6 +92,9 @@ export interface Plan {
   allow_trial?: boolean;
   dev_instances_allowed?: boolean;
   region_codes?: string[];
+  /** The whole price in one region: { code: [monthly, annual] } */
+  region_prices?: Record<string, [number, number]>;
+  staff_only?: boolean;
   stack: "any" | Stack;
   production_cpu: string;
   production_ram_mb: number;
@@ -136,6 +139,11 @@ export interface Subscription {
   extra_staging_count: number;
   extra_storage_gb: number;
   extra_ram_gb: number;
+  /** Plan, add-ons and region together, for one billing period. */
+  total_cents: number;
+  monthly_cents: number;
+  region_code: string;
+  region_surcharge_cents: number;
 }
 
 export type Stack = "odoo" | "node" | "python_django" | "python_fastapi" | "python_flask" | "dockerfile";

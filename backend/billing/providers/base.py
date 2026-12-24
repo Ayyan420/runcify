@@ -7,6 +7,7 @@ Protocol later without touching the billing state machine
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 
@@ -33,6 +34,7 @@ class ProviderEvent:
     # empty until this event backfills it (billing/webhooks.py).
     client_reference_id: str = ""
     provider_customer_id: str = ""
+    period_end: datetime | None = None  # invoice_paid: until when the subscription is paid
 
 
 class PaymentProvider(Protocol):
@@ -41,6 +43,8 @@ class PaymentProvider(Protocol):
     def create_checkout_session(self, subscription, success_url: str, cancel_url: str) -> CheckoutSession: ...
 
     def verify_webhook(self, payload: bytes, headers: dict) -> ProviderEvent: ...
+
+    def paid_until(self, subscription) -> datetime | None: ...
 
     def change_subscription_plan(self, subscription, new_plan) -> None: ...
 

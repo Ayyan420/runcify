@@ -157,7 +157,7 @@ class PlatformConfigAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Deployment", {"fields": ["deployment_mode"]}),
         ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code"]}),
-        ("Trials and unpaid projects", {"fields": ["trial_days", "max_trial_projects", "reminder_days", "trial_grace_days", "suspend_after_days", "unpaid_start_days"]}),
+        ("Trials and unpaid projects", {"fields": ["require_verified_email", "trial_days", "max_trial_projects", "reminder_days", "trial_grace_days", "suspend_after_days", "unpaid_start_days"]}),
         ("Support and alerts", {"fields": ["ticket_autoclose_days", "server_alert_percent"]}),
         ("Backups", {"fields": ["backups_enabled", "main_backup_storage", "backup_target", "backup_local_directory", "backup_copy_target", "backup_copy_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled", "max_import_gb", "deleted_backup_days"]}),
         (
