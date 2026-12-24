@@ -1,30 +1,25 @@
-"""
-docs/dev/04-api-reference.md GitHub connection + branding endpoints, and
-docs/install/07-secrets-and-integrations.md for the App configuration these
-depend on. Everything here is a scaffold: real calls to GitHub's REST API
-(via a library such as PyGithub or a thin requests wrapper using the App's
-JWT + installation token) are TODOs, marked explicitly rather than faked
-silently, so nobody mistakes this for working GitHub integration.
-"""
+"""Connecting GitHub, choosing and creating repositories. Who may use what: github_integration/access.py."""
+
+import re
 
 from django.conf import settings
-from django.urls import reverse
 from urllib.parse import urlencode
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from github_integration import access
 from github_integration.client import (
     GitHubIntegrationError,
     create_repo_from_template,
     exchange_oauth_code,
-    list_installation_repos,
     list_owners,
     valid_username,
 )
 from branding.models import StackConfig
-from github_integration.models import GitHubInstallationLink
-from projects.models import Project
+
+
+SAFE_REPO = re.compile(r"^(?!.*\.\.)[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")
 
 
 class GitHubInstallUrlView(APIView):
@@ -45,49 +40,18 @@ class GitHubInstallUrlView(APIView):
         return Response({"install_url": f"https://github.com/apps/{app_slug}/installations/new"})
 
 
-class GitHubCallbackView(APIView):
-    """GET /github/callback/ -- GitHub redirects here post-install."""
-
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get(self, request):
-        installation_id = request.query_params.get("installation_id")
-        if not installation_id:
-            return Response({"error": {"code": "missing_installation_id", "message": ""}}, status=400)
-        # This is the one trusted moment we have: GitHub only redirects here
-        # after *this* logged-in user completed the install flow in their
-        # own browser session, so this is where we bind installation_id to
-        # request.user for GitHubReposView's ownership check below.
-        GitHubInstallationLink.objects.get_or_create(user=request.user, installation_id=installation_id)
-        return Response({"installation_id": installation_id, "redirect_url": f"{settings.FRONTEND_URL}/dashboard?github_installation_id={installation_id}"})
-
-
 class GitHubInstallationsView(APIView):
-    """
-    GET /github/installations/ -- this user's already-linked GitHub App
-    installations (GitHubCallbackView records one every time the install
-    flow completes). Without this, CreateProjectPage had no way to know a
-    returning user already connected GitHub on an earlier project and
-    forced them through the full github.com install round-trip again for
-    every single new project, even when they wanted to reuse the same
-    repos/installation. The frontend calls this on mount and skips
-    straight to the repo picker when a link already exists.
-    """
+    """GET /github/installations/ -- the installations GitHub confirmed for this person, newest first, so that a second project needs no new connection."""
 
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        installation_ids = list(
-            GitHubInstallationLink.objects.filter(user=request.user)
-            .order_by("-created_at")
-            .values_list("installation_id", flat=True)
-            .distinct()
-        )
-        return Response({"installation_ids": installation_ids})
+        rows = [{"id": link.installation_id, "account": link.account} for link in access.links_of(request.user).order_by("-verified_at")]
+        return Response({"installation_ids": [r["id"] for r in rows], "installations": rows})
 
 
 class GitHubReposView(APIView):
-    """GET /github/repos/ -- repos this installation is authorized for."""
+    """GET /github/repos/?installation_id= -- the repositories of it that this person may open."""
 
     permission_classes = [permissions.IsAuthenticated]
 
@@ -95,20 +59,12 @@ class GitHubReposView(APIView):
         installation_id = request.query_params.get("installation_id")
         if not installation_id:
             return Response({"error": {"code": "missing_installation_id", "message": "installation_id is required."}}, status=400)
-        owns_installation = (
-            request.user.is_superuser
-            or GitHubInstallationLink.objects.filter(user=request.user, installation_id=installation_id).exists()
-            or Project.objects.for_user(request.user).filter(github_installation__installation_id=installation_id).exists()
-        )
-        if not owns_installation:
-            return Response(
-                {"error": {"code": "installation_not_owned", "message": "This GitHub installation is not connected to your account."}},
-                status=403,
-            )
         try:
-            repos = list_installation_repos(installation_id)
+            repos = access.visible_repos(request.user, installation_id)
         except GitHubIntegrationError as exc:
             return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
+        if repos is None:
+            return Response({"error": {"code": "installation_not_owned", "message": "This GitHub installation is not connected to your account."}}, status=403)
         return Response({"installation_id": installation_id, "repos": repos})
 
 
@@ -145,10 +101,8 @@ class GitHubTemplatesView(APIView):
 
 class GitHubOAuthUrlView(APIView):
     """
-    GET /github/oauth-url/ -- user-to-server OAuth authorization, only
-    needed for the "create a new repository" path (an installation token
-    alone cannot create a personal-account repo). See
-    docs/dev/03-data-model.md's GitHubInstallation note.
+    GET /github/oauth-url/ -- the person signs in at GitHub and comes back with a code for GitHubOwnersView. Needed to know which installations and
+    repositories are theirs, and to create a repository in their name.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -161,7 +115,7 @@ class GitHubOAuthUrlView(APIView):
             )
         params = urlencode({
             "client_id": settings.GITHUB_APP_CLIENT_ID,
-            "scope": "repo",
+            "state": access.new_state(request.user),
             "redirect_uri": f"{settings.FRONTEND_URL}/projects/new",
         })
         url = f"https://github.com/login/oauth/authorize?{params}"
@@ -190,18 +144,23 @@ class GitHubCreateRepoView(APIView):
             repo = create_repo_from_template(token=token, template_repo=template_repo, repo_name=repo_name, private=private, new_owner=owner)
         except GitHubIntegrationError as exc:
             return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
+        try:
+            installation_id = access.created_repo(request.user, repo["full_name"])
+        except GitHubIntegrationError:  # the repository exists by now: it can be chosen from the list
+            installation_id = ""
         return Response(
             {
                 "full_name": repo["full_name"],
                 "default_branch": repo.get("default_branch") or "main",
                 "html_url": repo.get("html_url"),
+                "installation_id": installation_id,  # "" = the App is not installed on that account yet
             },
             status=status.HTTP_201_CREATED,
         )
 
 
 class GitHubOwnersView(APIView):
-    """POST /github/owners/ {code} -- where a new repository can go. The code works once, so the token it gives is kept for ten minutes, encrypted, under a handle
+    """POST /github/owners/ {code, state} -- connects this person's GitHub: which installations they may use, and where a new repository can go. The code works once, so the token it gives is kept for ten minutes, encrypted, under a handle
     that only this user can use to create the repository."""
 
     permission_classes = [permissions.IsAuthenticated]
@@ -212,14 +171,17 @@ class GitHubOwnersView(APIView):
         from django.core.cache import cache
         from encrypted_model_fields.fields import encrypt_str
 
+        if not access.take_state(request.user, str(request.data.get("state") or "")):
+            return Response({"error": {"code": "bad_state", "message": "This GitHub link expired or was not started by you. Press Connect GitHub again."}}, status=400)
         try:
             token = exchange_oauth_code(str(request.data.get("code") or ""))
+            links = access.connect(request.user, token)
             owners = list_owners(token)
         except GitHubIntegrationError as exc:
             return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
         handle = secrets.token_urlsafe(24)
         cache.set(f"github-token:{request.user.pk}:{handle}", encrypt_str(token).decode(), 600)
-        return Response({"owners": owners, "handle": handle})
+        return Response({"owners": owners, "handle": handle, "installations": [{"id": link.installation_id, "account": link.account} for link in links]})
 
 
 def _token_of(user, handle: str) -> str:
@@ -239,7 +201,7 @@ class GitHubDetectStackView(APIView):
     and repository structure.
     """
 
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         repo_full_name = (request.data.get("repo_full_name") or "").strip()
@@ -251,7 +213,7 @@ class GitHubDetectStackView(APIView):
         requirements_content = None
         package_json_content = None
 
-        if installation_id and repo_full_name and not installation_id.startswith("manual-"):
+        if installation_id.isdigit() and SAFE_REPO.match(repo_full_name) and access.may_use(request.user, installation_id, repo_full_name):
             try:
                 from github_integration.client import _github_request, installation_access_token
 

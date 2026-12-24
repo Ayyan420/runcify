@@ -236,7 +236,7 @@ def trigger_deployment(
     project.stack -- everything else about triggering is identical.
     """
     if github_delivery_id:
-        existing = Deployment.objects.filter(github_delivery_id=github_delivery_id).first()
+        existing = Deployment.objects.filter(github_delivery_id=github_delivery_id, environment=environment).first()
         if existing:
             return existing
 

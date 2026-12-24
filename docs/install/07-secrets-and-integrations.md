@@ -24,6 +24,7 @@ Open [github.com/settings/apps/new](https://github.com/settings/apps/new), or th
 | Homepage URL | `https://console.example.com` |
 | Callback URL (add both) | `https://console.example.com/projects/new` and `https://console.example.com/auth/github/callback` |
 | Setup URL | `https://console.example.com/projects/new`, and tick **Redirect on update** |
+| Request user authorization (OAuth) during installation | Leave it **off**: the console asks for it itself, right after the installation |
 | Webhook URL | `https://console.example.com/api/webhooks/github/` |
 | Webhook secret | The output of `openssl rand -hex 32` |
 | Where can it be installed | **Any account**, or your customers cannot use it |
@@ -59,6 +60,8 @@ awk 'NF {printf "%s\\n", $0}' my-app.private-key.pem
 ```
 
 "Continue with GitHub" appears on the sign-in page by itself once the client id and secret are set.
+
+Who may use what: after installing the App, a customer signs in at GitHub once more, and GitHub tells the console which installations and repositories are theirs. An installation id from the browser is never believed. In a company account a customer sees only the repositories they can open themselves. When their access at GitHub changes, **Refresh from GitHub** on the create page updates it.
 
 ## E-mail (needed for customers)
 

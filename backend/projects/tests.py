@@ -263,6 +263,12 @@ class ProjectCreateGitHubBranchTests(ProjectCreateRuntimeDatabaseTests):
     that was never pushed).
     """
 
+    def setUp(self):
+        super().setUp()
+        from github_integration.testing import connected
+
+        connected(self.user, "12345", "acme")
+
     _fake_head = {"sha": "a" * 40, "message": "test commit", "author": "tester", "url": "https://github.com/acme/real-repo/commit/" + "a" * 40}
 
     def test_real_installation_creates_staging_branch_on_github(self):

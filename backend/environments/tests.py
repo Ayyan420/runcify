@@ -12,6 +12,7 @@ from deployment_engine.adapter import DeploymentHandle, DeploymentStillBuilding,
 from deployment_engine.database_backups import dump_database, restore_database
 from deployment_engine.loki import LokiClient
 from deployment_engine.prometheus import PrometheusClient
+from github_integration.testing import connected
 from environments.models import BackupRecord, Deployment, Domain, Environment
 from infrastructure.models import DeploymentRegion, Server
 from projects.models import Project
@@ -549,6 +550,7 @@ class OdooDockerfileCommitTests(TestCase):
         )
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
+        connected(self.owner, "real-install-1", "acme")
         with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"):
             res = self.client.post(
                 "/api/projects/",
@@ -1434,6 +1436,7 @@ class AddStagingEnvironmentGitHubBranchTests(TestCase):
         )
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
+        connected(self.owner, "12345", "acme")
         with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"), patch("projects.serializers.branch_head", side_effect=GitHubIntegrationError("no network in tests")):
             res = self.client.post(
                 "/api/projects/",
@@ -1517,6 +1520,7 @@ class AddedEnvironmentsStayInProjectRegionTests(TestCase):
         DeploymentRegion.objects.create(code="eu", label="Europe", is_active=True)
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
+        connected(self.owner, "12345", "acme")
         with patch("projects.serializers.create_branch_from_source"), patch("projects.serializers.add_deploy_key"):
             res = self.client.post(
                 "/api/projects/",

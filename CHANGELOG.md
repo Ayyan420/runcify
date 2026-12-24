@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Security
+
+Update if you connected a GitHub App. After the update, everyone signs in again once, and customers press **Connect GitHub** once more before they create a new project. Existing projects keep deploying.
+
+- A signed-in customer could use another customer's GitHub installation by sending its id, and so deploy their private code. GitHub now confirms, per person, which installations and repositories they may use.
+- In a company account, a customer sees only the repositories they can open themselves, not all that the App can reach.
+- A new password ends all other sessions. An address registered by someone else is taken back when its owner signs in.
+- Google sign-in requires an address that Google has verified.
+- Staff signed in as a customer cannot download backups. Exported invoices cannot carry spreadsheet formulas.
+- Django, Django REST framework, PyJWT, urllib3, certifi, sqlparse, React Router and Vite updated for known security problems.
+
+### Fixed
+
+- A push deploys every project that uses the repository (a clone was never updated), and a push without a commit message no longer fails.
+
 ### Runs on a real server
 
 The platform was installed with the new `./install.sh` behind its own Traefik and used as a customer and as staff. What that turned up is fixed, and `deployment_engine/test_docker_live.py` keeps checking it in CI with real deploys.

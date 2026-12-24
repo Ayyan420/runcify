@@ -36,7 +36,7 @@ def _recompute_extra_staging(project):
         subscription.save(update_fields=["extra_staging_count"])
 
 
-def _find_installation(payload):
+def _find_installations(payload):
     """
     Real bug found by a live signature-valid webhook test this session:
     every call site here used to do a bare
@@ -57,7 +57,7 @@ def _find_installation(payload):
     qs = GitHubInstallation.objects.filter(repo_full_name=repo_full_name, project__deleted_at__isnull=True)
     if installation_id:
         qs = qs.filter(installation_id=installation_id)
-    return qs.select_related("project__workspace", "project__subscription__plan").first()
+    return list(qs.select_related("project__workspace", "project__subscription__plan").order_by("project__created_at"))  # a cloned project shares its repository
 
 
 def _verify_signature(request) -> bool:
@@ -96,9 +96,16 @@ class GitHubWebhookView(APIView):
         if commit_sha == "0" * 40 or payload.get("deleted"):
             return self._delete_branch_environment(payload, branch)
 
-        installation = _find_installation(payload)
-        if not installation:
+        return self._each(payload, lambda found: self._push(found, payload, branch, commit_sha, delivery_id))
+
+    def _each(self, payload, handle):
+        """Runs `handle` for every project of the repository. The answer is the first that did something, else the first."""
+        answers = [handle(found) for found in _find_installations(payload)]
+        if not answers:
             return Response({"ignored": "no matching installation"}, status=200)
+        return next((a for a in answers if "ignored" not in a.data), answers[0])
+
+    def _push(self, installation, payload, branch, commit_sha, delivery_id):
         installation.last_webhook_at = timezone.now()
         installation.save(update_fields=["last_webhook_at"])
 
@@ -117,7 +124,7 @@ class GitHubWebhookView(APIView):
             commit_sha=commit_sha,
             triggered_by="push",
             github_delivery_id=delivery_id,
-            commit_message=(head_commit.get("message") or "").splitlines()[0],
+            commit_message=((head_commit.get("message") or "").splitlines() or [""])[0],
             commit_author=author.get("name") or author.get("username") or "",
             commit_url=head_commit.get("url") or "",
         )
@@ -127,9 +134,9 @@ class GitHubWebhookView(APIView):
         if payload.get("ref_type") != "branch":
             return Response({"ignored": "non-branch create"}, status=200)
         branch = payload.get("ref")
-        installation = _find_installation(payload)
-        if not installation:
-            return Response({"ignored": "no matching installation"}, status=200)
+        return self._each(payload, lambda found: self._create(found, branch))
+
+    def _create(self, installation, branch):
         project = installation.project
         if Environment.objects.filter(project=project, branch=branch).exists():
             return Response({"ignored": "branch already mapped"}, status=200)
@@ -171,9 +178,9 @@ class GitHubWebhookView(APIView):
         return self._delete_branch_environment(payload, payload.get("ref"))
 
     def _delete_branch_environment(self, payload, branch):
-        installation = _find_installation(payload)
-        if not installation:
-            return Response({"ignored": "no matching installation"}, status=200)
+        return self._each(payload, lambda found: self._delete(found, branch))
+
+    def _delete(self, installation, branch):
         env = Environment.objects.filter(project=installation.project, branch=branch).first()
         if not env:
             return Response({"ignored": "no environment mapped to this branch"}, status=200)

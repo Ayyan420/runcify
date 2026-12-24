@@ -297,6 +297,13 @@ class ProjectCreateSerializer(serializers.Serializer):
         # edge case rather than the common path).
         if not self.context.get("workspace"):
             raise serializers.ValidationError({"workspace": "You need to own a workspace before creating a project."})
+        from github_integration import access
+        from github_integration.views import SAFE_REPO
+
+        if not data["installation_id"].startswith("manual-"):  # those never reach GitHub
+            user = getattr(self.context.get("request"), "user", None)
+            if not SAFE_REPO.match(data["repo_full_name"]) or not user or not access.may_use(user, data["installation_id"], data["repo_full_name"]):
+                raise serializers.ValidationError({"repo_full_name": ["GitHub did not confirm that you may use this repository. Press Refresh from GitHub, then choose it again."]})
         try:
             plan = Plan.objects.get(id=data["plan_id"], is_active=True)
         except Plan.DoesNotExist:

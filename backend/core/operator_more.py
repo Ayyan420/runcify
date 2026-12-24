@@ -126,6 +126,17 @@ class BackupRequestReplyView(_Base):
 
 # ------------------------------------------------------------------ invoices (every customer)
 
+def _days(request) -> int:
+    value = str(request.query_params.get("days") or "0")
+    return min(int(value), 36500) if value.isdecimal() else 0
+
+
+def _cell(value) -> str:
+    """A spreadsheet runs a cell that starts like a formula, and customers choose their own project names."""
+    text = str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def _invoice_rows(status="", q="", days=0):
     from billing.models import CustomInvoice, Invoice
 
@@ -151,7 +162,7 @@ class InvoicesView(_Base):
     """GET every invoice (card, bank transfer and the ones staff wrote). POST creates and sends one staff-written invoice."""
 
     def get(self, request):
-        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), int(request.query_params.get("days", 0) or 0))
+        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), _days(request))
         return Response({"results": rows, "paid_cents": sum(r["amount_cents"] for r in rows if r["status"] == "paid")})
 
     def post(self, request):
@@ -190,13 +201,13 @@ class InvoicesView(_Base):
 
 class InvoicesCsvView(_Base):
     def get(self, request):
-        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), int(request.query_params.get("days", 0) or 0))
+        rows = _invoice_rows(request.query_params.get("status", ""), request.query_params.get("q", ""), _days(request))
         resp = HttpResponse(content_type="text/csv")
         resp["Content-Disposition"] = 'attachment; filename="invoices.csv"'
         w = csv.writer(resp)
         w.writerow(["number", "date", "customer", "for", "paid with", "amount", "status"])
         for r in rows:
-            w.writerow([r["number"], r["date"].date().isoformat(), r["customer"], r["for"], r["paid_with"], f"{r['amount_cents'] / 100:.2f}", r["status"]])
+            w.writerow([_cell(r["number"]), r["date"].date().isoformat(), _cell(r["customer"]), _cell(r["for"]), r["paid_with"], f"{r['amount_cents'] / 100:.2f}", r["status"]])
         return resp
 
 

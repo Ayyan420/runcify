@@ -165,11 +165,12 @@ class GitHubTests(Base):
         self.assertEqual((len(found), found[-1]["full_name"]), (101, "a/last"))
 
     def test_repository_in_an_organization_and_the_token_stays_here(self):
-        with mock.patch("github_integration.views.exchange_oauth_code", return_value="gho_secret") as exchange, mock.patch("github_integration.views.list_owners", return_value=["me", "acme"]):
-            res = self.api.post("/api/github/owners/", {"code": "c"}, format="json")
+        with mock.patch("github_integration.views.exchange_oauth_code", return_value="gho_secret") as exchange, mock.patch("github_integration.views.list_owners", return_value=["me", "acme"]), \
+                mock.patch("github_integration.access.connect", return_value=[]), mock.patch("github_integration.access.take_state", return_value=True):
+            res = self.api.post("/api/github/owners/", {"code": "c", "state": "s"}, format="json")
         self.assertEqual(res.data["owners"], ["me", "acme"])
         self.assertNotIn("gho_secret", json.dumps(res.data))
-        with mock.patch("github_integration.views.create_repo_from_template", return_value={"full_name": "acme/new"}) as make:
+        with mock.patch("github_integration.views.create_repo_from_template", return_value={"full_name": "acme/new"}) as make, mock.patch("github_integration.client.repo_installation", return_value=None):
             body = {"handle": res.data["handle"], "template_repo": "t/t", "repo_name": "new", "owner": "acme"}
             self.assertEqual(self.api.post("/api/github/create-repo/", body, format="json").status_code, 201)
             self.assertEqual((make.call_args.kwargs["token"], make.call_args.kwargs["new_owner"]), ("gho_secret", "acme"))

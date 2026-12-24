@@ -453,53 +453,51 @@ export function CreateProjectPage() {
     return () => clearTimeout(timer);
   }, [repoFullName, newRepoName, defaultBranch, repoMode, name, installationId]);
 
-  const onConnectGithub = async () => {
+  // Two steps at GitHub: install the App (which repositories it may see), then sign in, so that GitHub itself tells us which of them are yours.
+  const [accounts, setAccounts] = useState<{ id: string; account: string }[]>([]);
+  const [owners, setOwners] = useState<{ owners: string[]; handle: string } | null>(null);
+  const [owner, setOwner] = useState("");
+  const goToGithub = async (where: "install" | "sign-in") => {
     try {
-      const res = await github.installUrl();
+      const url = where === "install" ? (await github.installUrl()).install_url : (await github.oauthUrl()).oauth_url;
       persistDraft();
-      window.location.href = res.install_url;
+      window.location.href = url;
     } catch (err) {
-      if (err instanceof ApiError && err.code === "github_not_configured") {
-        setGithubStatus("not_configured");
-        return;
-      }
-      setGithubStatus("not_configured");
-      toast(err instanceof ApiError ? err.message : "Could not start GitHub connection.", "error");
+      if (githubStatus !== "connected") setGithubStatus("not_configured");
+      if (!(err instanceof ApiError && err.code === "github_not_configured")) toast(err instanceof ApiError ? err.message : "Could not start the GitHub connection.", "error");
     }
+  };
+  const showAccounts = (found: { id: string; account: string }[]) => {
+    setAccounts(found);
+    if (!found.length) return;
+    setInstallationId((now) => (found.some((a) => a.id === now) ? now : found[0].id));
+    setGithubStatus("connected");
   };
 
   useEffect(() => {
-    // GitHub's App "Setup URL" redirects back here with these query params
-    // once the user finishes installing the app -- this is the other half
-    // of onConnectGithub's redirect out to GitHub.
     const params = new URLSearchParams(window.location.search);
-    const returnedInstallationId = params.get("installation_id");
-    if (returnedInstallationId) {
-      window.history.replaceState({}, "", window.location.pathname);
+    const code = params.get("code");
+    const state = params.get("state");
+    const installed = params.has("installation_id");
+    if (code || installed) window.history.replaceState({}, "", window.location.pathname);
+    if (code && state) {
       github
-        .callback(returnedInstallationId)
-        .then((res) => {
-          setInstallationId(res.installation_id);
-          setGithubStatus("connected");
+        .connect(code, state)
+        .then((r) => {
+          setOwners(r);
+          setOwner(r.owners[0] ?? "");
+          showAccounts(r.installations);
+          if (!r.installations.length) toast("You are signed in at GitHub, but the App is not installed on any account you can use. Press Connect GitHub to install it.", "info");
         })
-        .catch((err) => {
-          toast(err instanceof ApiError ? err.message : "Could not confirm the GitHub installation.", "error");
-        });
+        .catch((err) => toast(err instanceof ApiError ? err.message : "Could not read your GitHub account.", "error"));
       return;
     }
-    // No fresh redirect this load -- a returning user who already
-    // connected GitHub on an earlier project shouldn't have to click
-    // "Connect GitHub" and go through github.com again just to start a
-    // new one. Reuse their most recent linked installation instead.
-    github
-      .installations()
-      .then((res) => {
-        const mostRecent = res.installation_ids[0];
-        if (!mostRecent) return;
-        setInstallationId(mostRecent);
-        setGithubStatus("connected");
-      })
-      .catch(() => {});
+    if (installed) {
+      void goToGithub("sign-in");
+      return;
+    }
+    // Connected on an earlier project: no need to go through github.com again.
+    github.installations().then((r) => showAccounts(r.installations)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -512,29 +510,6 @@ export function CreateProjectPage() {
     github.templates().then((res) => setTemplates(res.templates)).catch(() => {});
   }, []);
 
-  // Back from GitHub with a one-time code: ask at once where the new repository may go.
-  const [owners, setOwners] = useState<{ owners: string[]; handle: string } | null>(null);
-  const [owner, setOwner] = useState("");
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("code");
-    if (!code) return;
-    window.history.replaceState({}, "", window.location.pathname);
-    setRepoMode("create");
-    github.owners(code).then((r) => { setOwners(r); setOwner(r.owners[0] ?? ""); }).catch((err) => toast(err instanceof ApiError ? err.message : "Could not read your GitHub account.", "error"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const onAuthorizeRepoCreation = async () => {
-    try {
-      const res = await github.oauthUrl();
-      persistDraft();
-      window.location.href = res.oauth_url;
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : "GitHub OAuth is not configured yet.", "error");
-    }
-  };
-
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -542,12 +517,18 @@ export function CreateProjectPage() {
     try {
       let finalRepoFullName = repoMode === "import" ? repoFullName : `pending/${newRepoName}`;
       let finalDefaultBranch = defaultBranch;
+      let newInstallationId = "";
       if (repoMode === "create") {
         const template = templates.find((item) => item.stack === stack)?.template_repo;
         if (!owners || !template) {
           throw new ApiError(400, "Authorize GitHub repo creation first, and configure a template for this stack.", "github_repo_creation_not_ready");
         }
         const repo = await github.createRepo({ handle: owners.handle, owner: owner === owners.owners[0] ? "" : owner, template_repo: template, repo_name: newRepoName, private: true });
+        if (!repo.installation_id) {
+          setRepoMode("import");
+          throw new ApiError(409, `Your repository ${repo.full_name} is made. Now give the GitHub App access to it ("Connect GitHub" or "Add another account or repository"), then choose it from the list.`, "app_not_installed");
+        }
+        newInstallationId = repo.installation_id;
         finalRepoFullName = repo.full_name;
         finalDefaultBranch = repo.default_branch || defaultBranch;
       }
@@ -559,7 +540,7 @@ export function CreateProjectPage() {
         plan_id: planId,
         billing_period: billingPeriod,
         start_trial: selectedPlan?.allow_trial !== false,
-        installation_id: githubStatus === "connected" && installationId ? installationId : manualInstallationId,
+        installation_id: newInstallationId ? newInstallationId : githubStatus === "connected" && installationId ? installationId : manualInstallationId,
         repo_full_name: finalRepoFullName,
         default_branch: finalDefaultBranch,
         region,
@@ -753,12 +734,9 @@ export function CreateProjectPage() {
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
                   <div>
                     <div style={{ fontWeight: 700, marginBottom: 3 }}>GitHub App connection</div>
-                    <p className="muted">
-                      In production this opens your GitHub App install flow, then shows only the repositories
-                      the customer authorized. Local/demo mode keeps a manual field so the rest of the deploy flow stays testable.
-                    </p>
+                    <p className="muted">Choose at GitHub which repositories may be deployed here. You then pick one from a list. Nothing else on your account can be read.</p>
                   </div>
-                  <AsyncButton type="button" className="btn btn-secondary btn-sm" onClick={onConnectGithub} pendingLabel="Connecting…">
+                  <AsyncButton type="button" className="btn btn-secondary btn-sm" onClick={() => goToGithub("install")} pendingLabel="Connecting…">
                     <GitBranch size={14} />
                     Connect GitHub
                   </AsyncButton>
@@ -774,6 +752,17 @@ export function CreateProjectPage() {
 
             {repoMode === "import" ? (
               <>
+                {githubStatus === "connected" && (
+                  <div className="deploy-tools">
+                    {accounts.length > 1 && (
+                      <select className="input" aria-label="GitHub account" value={installationId ?? ""} onChange={(e) => { setInstallationId(e.target.value); setRepoFullName(""); }}>
+                        {accounts.map((a) => <option key={a.id} value={a.id}>{a.account}</option>)}
+                      </select>
+                    )}
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => goToGithub("sign-in")}>Refresh from GitHub</button>
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => goToGithub("install")}>Add another account or repository</button>
+                  </div>
+                )}
                 {githubStatus === "connected" && repos.length > 0 ? (
                   <div style={{ position: "relative" }}>
                     {repos.length > 15 && <input className="input" type="search" aria-label="Find a repository" placeholder={`Find in ${repos.length} repositories`} value={repoFind} onChange={(e) => setRepoFind(e.target.value)} style={{ marginBottom: 6 }} />}
@@ -800,7 +789,7 @@ export function CreateProjectPage() {
                   <div>
                     <div className="repo-picker-placeholder">
                       <GitBranch size={15} />
-                      Repository picker will appear here after GitHub App configuration.
+                      {githubStatus === "connected" ? "No repository found. Give the App access to one at GitHub, then refresh." : "Your repositories appear here after you connect GitHub."}
                     </div>
                     <input
                       className="input"
@@ -833,7 +822,7 @@ export function CreateProjectPage() {
                     <p className="hint">Install the GitHub App on that account too, or pushes will not deploy.</p>
                   </div>
                 ) : (
-                  <AsyncButton type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAuthorizeRepoCreation} pendingLabel="Connecting…">
+                  <AsyncButton type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => goToGithub("sign-in")} pendingLabel="Connecting…">
                     <GitBranch size={13} />
                     Authorize GitHub repo creation
                   </AsyncButton>

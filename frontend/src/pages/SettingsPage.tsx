@@ -2,7 +2,7 @@ import { CreditCard, KeyRound, Receipt, ShieldCheck, Terminal, Trash2 } from "lu
 import { useEffect, useState, type FormEvent } from "react";
 import { auth, billing, sshKeys, twoFactor } from "../api/endpoints";
 import type { CustomInvoice, Invoice, SSHKey } from "../api/types";
-import { ApiError, downloadFile } from "../api/client";
+import { ApiError, downloadFile, setTokens } from "../api/client";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
@@ -80,8 +80,9 @@ function ChangePasswordCard() {
     }
     setSubmitting(true);
     try {
-      await auth.changePassword(current, next);
-      toast("Password changed", "success");
+      const fresh = await auth.changePassword(current, next);
+      setTokens(fresh.access, fresh.refresh);
+      toast("Password changed. Every other device is signed out.", "success");
       setCurrent("");
       setNext("");
       setConfirm("");

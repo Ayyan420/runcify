@@ -1,7 +1,6 @@
 from django.urls import path
 
 from github_integration.views import (
-    GitHubCallbackView,
     GitHubCreateRepoView,
     GitHubDetectStackView,
     GitHubInstallationsView,
@@ -14,7 +13,6 @@ from github_integration.views import (
 
 urlpatterns = [
     path("install-url/", GitHubInstallUrlView.as_view(), name="github-install-url"),
-    path("callback/", GitHubCallbackView.as_view(), name="github-callback"),
     path("installations/", GitHubInstallationsView.as_view(), name="github-installations"),
     path("repos/", GitHubReposView.as_view(), name="github-repos"),
     path("templates/", GitHubTemplatesView.as_view(), name="github-templates"),

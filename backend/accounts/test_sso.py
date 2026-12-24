@@ -87,7 +87,7 @@ class SSOTwoFactorTests(TestCase):
 
     def test_google_does_not_bypass_two_factor_either(self):
         info = Mock(status_code=200)
-        info.json.return_value = {"aud": "gid", "email": "two@x.test"}
+        info.json.return_value = {"aud": "gid", "email": "two@x.test", "email_verified": "true"}
         with patch("accounts.views.requests.get", return_value=info):
             res = self.c.post("/api/auth/google/", {"credential": "x"}, format="json")
         self.assertEqual((res.status_code, res.json()["error"]["code"]), (401, "two_factor_required"))

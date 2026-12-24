@@ -65,6 +65,8 @@ def _github_request(method, url, *, token, **kwargs):
 
 
 def installation_access_token(installation_id: str):
+    if not str(installation_id).isdigit():  # it becomes part of an address
+        raise GitHubIntegrationError("This project is not connected to a GitHub installation.")
     data = _github_request(
         "POST",
         f"https://api.github.com/app/installations/{installation_id}/access_tokens",
@@ -102,6 +104,41 @@ def list_commits(*, installation_id: str, repo_full_name: str, branch: str, page
 
 def get_commit(*, installation_id: str, repo_full_name: str, sha: str) -> dict:
     return _commit(_github_request("GET", f"https://api.github.com/repos/{repo_full_name}/commits/{sha}", token=installation_access_token(installation_id)))
+
+
+def _all_pages(url: str, key: str, token: str) -> list[dict]:
+    found = []
+    for page in range(1, MAX_REPO_PAGES + 1):
+        rows = _github_request("GET", url, token=token, params={"per_page": 100, "page": page}).get(key, [])
+        found += rows
+        if len(rows) < 100:
+            break
+    return found
+
+
+def whoami(token: str) -> dict:
+    return _github_request("GET", "https://api.github.com/user", token=token)
+
+
+def user_installations(token: str) -> list[dict]:
+    """The installations of this App that the signed-in person has access to."""
+    return [{"id": str(i["id"]), "account": (i.get("account") or {}).get("login", ""), "account_id": (i.get("account") or {}).get("id")}
+            for i in _all_pages("https://api.github.com/user/installations", "installations", token)]
+
+
+def user_installation_repos(token: str, installation_id: str) -> list[str]:
+    """Only the repositories this person may open themselves, not everything the App can reach."""
+    return [r["full_name"] for r in _all_pages(f"https://api.github.com/user/installations/{int(installation_id)}/repositories", "repositories", token)]
+
+
+def repo_installation(repo_full_name: str) -> dict | None:
+    try:
+        found = _github_request("GET", f"https://api.github.com/repos/{repo_full_name}/installation", token=app_jwt())
+    except GitHubIntegrationError as exc:
+        if "error 404" in str(exc):
+            return None
+        raise
+    return {"id": str(found["id"]), "account": (found.get("account") or {}).get("login", "")}
 
 
 def list_owners(token: str) -> list[str]:

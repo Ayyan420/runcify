@@ -20,10 +20,10 @@ user's Workspace — see the multi-tenant query rule in `dev/03-data-model.md`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/github/install-url/` | Returns the GitHub App install URL to redirect the user to |
-| GET | `/github/callback/` | GitHub redirects here post-install; exchanges for installation_id |
+| GET | `/github/oauth-url/` | Where to sign in at GitHub; carries a one-time `state` |
+| POST | `/github/owners/` | `{code, state}`: GitHub confirms which installations and repositories are this person's |
 | GET | `/github/repos/` | Lists repos Runcify is authorized for, for this installation |
 | GET | `/github/templates/` | Lists starter-template repos available per stack, for "create a new repository" |
-| GET | `/github/oauth-url/` | Returns the GitHub user-authorization URL; only needed for the create-new-repo path |
 | POST | `/github/create-repo/` | Creates a repo from a template under the customer's account, adds it to the installation |
 
 ## Branding

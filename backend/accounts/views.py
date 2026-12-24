@@ -65,11 +65,20 @@ def _sso_finish(request, user, created: bool, provider: str):
     return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
 
 
+def _proved(user) -> None:
+    """The person has just shown that the address is theirs. If nobody had before, a password on the account may be a stranger's who registered this address
+    first: it stops working, and so does every session made with it (CHECK_REVOKE_TOKEN). The owner can set a new one with "Forgot password".
+    With two-factor on, nothing changes: the code is still asked for, so a mailbox alone opens nothing."""
+    if not user.email_verified_at and not twofactor.has_two_factor(user):
+        user.email_verified_at = timezone.now()
+        user.set_unusable_password()
+        user.save(update_fields=["email_verified_at", "password"])
+        SSHPublicKey.objects.filter(user=user).delete()
+
+
 def _sso_user(email: str):
     user, created = User.objects.get_or_create(email=email.lower(), defaults={"email_verified_at": timezone.now()})
-    if not user.email_verified_at:
-        user.email_verified_at = timezone.now()
-        user.save(update_fields=["email_verified_at"])
+    _proved(user)
     if created:
         Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
     return user, created
@@ -187,6 +196,7 @@ class ResetPasswordView(APIView):
         except DjangoValidationError as exc:
             return Response({"error": {"code": "invalid_password", "message": " ".join(exc.messages)}}, status=400)
 
+        _proved(user)  # the link was in their mailbox
         user.set_password(new_password)
         user.save(update_fields=["password"])
         cache.delete(f"password-reset:{token}")
@@ -270,7 +280,9 @@ class ChangePasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         record("user.password_changed", request.user, actor=request.user)
-        return Response({"changed": True})
+        # Every other session ends now (CHECK_REVOKE_TOKEN); this one goes on with new tokens.
+        refresh = RefreshToken.for_user(request.user)
+        return Response({"changed": True, "access": str(refresh.access_token), "refresh": str(refresh)})
 
 
 class GoogleLoginView(APIView):
@@ -297,7 +309,7 @@ class GoogleLoginView(APIView):
         except requests.RequestException as exc:
             return Response({"error": {"code": "google_api_error", "message": str(exc)}}, status=503)
 
-        if res.status_code >= 400 or data.get("aud") != client_id or not data.get("email"):
+        if res.status_code >= 400 or data.get("aud") != client_id or not data.get("email") or str(data.get("email_verified")).lower() != "true":
             return Response({"error": {"code": "invalid_google_token", "message": "Google token could not be verified."}}, status=400)
 
         user, created = _sso_user(data["email"])
@@ -365,14 +377,13 @@ class EmailOTPVerifyView(APIView):
         if not verify_otp(EMAIL_OTP_PURPOSE, email, code):
             return Response({"error": {"code": "invalid_code", "message": "That code is invalid or has expired."}}, status=400)
 
+        if existing:
+            _proved(existing)
         blocked = _two_factor_block(existing, request)
         if blocked is not None:
             return blocked
 
         user, created = User.objects.get_or_create(email=email, defaults={"email_verified_at": timezone.now()})
-        if not user.email_verified_at:
-            user.email_verified_at = timezone.now()
-            user.save(update_fields=["email_verified_at"])
         if created:
             Workspace.objects.create(name=f"{user.email}'s workspace", owner=user)
             record("user.email_otp_signup", user, actor=user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))

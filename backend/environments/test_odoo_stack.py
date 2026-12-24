@@ -89,7 +89,10 @@ class OdooVersionAndStackDetectionTest(TestCase):
         self.assertEqual(res["version"], "19")
 
     def test_detect_stack_api_endpoint(self):
+        from accounts.models import User
+
         client = APIClient()
+        client.force_authenticate(User(email="x@x.test"))
         response = client.post(
             "/api/github/detect-stack/",
             {"repo_full_name": "company/odoo20-pos", "branch": "20.0"},

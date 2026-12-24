@@ -124,7 +124,7 @@ export const auth = {
     }),
 
   changePassword: (current_password: string, new_password: string) =>
-    apiFetch<{ changed: boolean }>("/auth/change-password/", {
+    apiFetch<{ changed: boolean; access: string; refresh: string }>("/auth/change-password/", {
       method: "POST",
       body: JSON.stringify({ current_password, new_password }),
     }),
@@ -568,10 +568,7 @@ export const github = {
 
   oauthUrl: () => apiFetch<{ oauth_url: string }>("/github/oauth-url/"),
 
-  callback: (installationId: string) =>
-    apiFetch<{ installation_id: string; redirect_url: string }>(`/github/callback/?installation_id=${installationId}`),
-
-  installations: () => apiFetch<{ installation_ids: string[] }>("/github/installations/"),
+  installations: () => apiFetch<{ installations: { id: string; account: string }[] }>("/github/installations/"),
 
   repos: (installationId: string) =>
     apiFetch<{ installation_id: string; repos: { full_name: string; default_branch: string; private?: boolean }[] }>(
@@ -581,10 +578,11 @@ export const github = {
   templates: () =>
     apiFetch<{ templates: { stack: string; template_repo: string }[] }>("/github/templates/"),
 
-  owners: (code: string) => apiFetch<{ owners: string[]; handle: string }>("/github/owners/", { method: "POST", body: JSON.stringify({ code }) }),
+  connect: (code: string, state: string) =>
+    apiFetch<{ owners: string[]; handle: string; installations: { id: string; account: string }[] }>("/github/owners/", { method: "POST", body: JSON.stringify({ code, state }) }),
 
-  createRepo: (payload: { code?: string; handle?: string; owner?: string; access_token?: string; template_repo: string; repo_name: string; private?: boolean }) =>
-    apiFetch<{ full_name: string; default_branch: string; html_url?: string }>("/github/create-repo/", {
+  createRepo: (payload: { handle: string; owner?: string; template_repo: string; repo_name: string; private?: boolean }) =>
+    apiFetch<{ full_name: string; default_branch: string; html_url?: string; installation_id: string }>("/github/create-repo/", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
