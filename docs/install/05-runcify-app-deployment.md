@@ -57,7 +57,7 @@ It needs the Docker provider, the `traefik-public` network and:
 ./update.sh --nightly   # by itself every night, --manual stops it
 ```
 
-It backs up the platform's own database, fetches the newest version and runs `./install.sh`. If the new version does not start, it puts the one before it back. It does nothing when you changed files here by hand. Nightly updates are handy for a trial; on a server with customers, read the [changelog](../CHANGELOG.md) and update by hand.
+It backs up the platform's own database, fetches the newest version and runs `./install.sh`. If the new version does not start, it puts the one before it back. It does nothing when you changed files here by hand. Nightly updates are handy for a trial; on a server with customers, read the [changelog](../../CHANGELOG.md) and update by hand.
 
 The database is brought up to date before the new version starts. Customer apps keep running: they are not part of this stack.
 

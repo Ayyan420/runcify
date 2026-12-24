@@ -497,6 +497,26 @@ http.createServer(async (q, r) => {
         finally:
             sh("docker", "rm", "-f", mail)
 
+    def test_an_app_cannot_open_connections_to_the_app_of_another_customer(self):
+        project, repo = self.project("node", version="node-22")
+        sha = self.commit(repo, {"server.js": self.SAFE_APP.replace("VERSION", "neighbour"), "package.json": json.dumps({"scripts": {"start": "node server.js"}})})
+        env, other = self.environment(project), f"rclive{TAG}-other"
+        self.engine.deploy(env, sha)
+        self.docker(env, "run", "-d", "--name", other, "--network", PROXY_NET, "busybox:1.36", "sh", "-c", "mkdir /w; echo hi > /w/index.html; httpd -f -p 8080 -h /w")
+        try:
+            address = lambda name: self.docker(env, "inspect", "-f", '{{(index .NetworkSettings.Networks "%s").IPAddress}}' % PROXY_NET, name)
+            app = self.engine._containers(env, "app")[0]
+            port = self.engine._app_port(env)
+            self.assertEqual(self.inside(env, f"/dial/{address(other)}:8080"), "ECONNREFUSED")
+            self.assertEqual(self.inside(env, "/dial/github.com:443"), "open")
+            self.assertEqual(self.docker(env, "exec", other, "wget", "-qO-", "-T", "5", f"http://{address(app)}:{port}/"), "neighbour")  # the way visitors come in
+            self.docker(env, "restart", "-t", "1", app)  # it starts by itself after a crash or a reboot, without the rule
+            self.assertTrue(self.engine.guard_neighbours(env))
+            time.sleep(3)
+            self.assertEqual(self.inside(env, f"/dial/{address(other)}:8080"), "ECONNREFUSED")
+        finally:
+            sh("docker", "rm", "-f", other)
+
     def test_public_values_are_built_in_secrets_are_not_and_versions_come_back(self):
         project, repo = self.project("node", version="node-22", build_command="node -e \"require('fs').writeFileSync('built.txt', (process.env.VITE_NAME||'')+'|'+(process.env.HIDDEN||''))\"")
         package = json.dumps({"scripts": {"start": "node server.js"}})

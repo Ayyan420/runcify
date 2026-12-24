@@ -31,15 +31,17 @@ The platform has grown well past that first scope: teams and custom roles, a bro
 4. [Plans, pricing and sizing](admin/04-plans-pricing-and-sizing.md)
 5. [Customizing the look](admin/05-customizing-theme-and-ui.md)
 
-## Reading order
+## Technical guides
 
-If you're starting from zero, read in this order:
-1. `dev/01-architecture-overview.md` — the mental model
-2. `dev/03-data-model.md` — the entities everything else refers to
-3. `install/01-prerequisites.md` through `install/08-first-deployment-smoke-test.md` — get a real instance running
-4. `user/01-getting-started.md` onward — validate the experience matches what you built
-5. Remaining `dev/` files as you implement each subsystem
+- **Understand it**: [architecture](dev/01-architecture-overview.md), [data model](dev/03-data-model.md), [API](dev/04-api-reference.md), [security](dev/08-security-model.md), [local setup](dev/02-local-dev-setup.md)
+- **Deploys**: [Docker engine](dev/21-docker-engine.md), [engine interface](dev/05-deployment-engine-adapter.md), [Odoo](dev/06-odoo-pipeline.md), [Odoo Enterprise](dev/27-odoo-enterprise.md), [development environments](dev/18-development-environments.md), [staging refresh](dev/20-staging-refresh.md), [wake on visit](dev/24-wake-on-visit.md), [terminal](dev/19-restricted-shell.md)
+- **Money**: [billing states](dev/07-billing-state-machine.md), [payment providers](dev/14-payment-providers.md)
+- **Servers**: [placement](dev/13-infrastructure-and-placement.md), [cloud servers](dev/22-cloud-provisioning.md), [DNS and team access](dev/25-dns-and-team-access.md), [custom domains](dev/15-custom-domains.md), [backups](dev/16-backup-schedules.md)
+- **Running it**: [operations](dev/10-operations-runbook.md), [monitoring](dev/09-monitoring-logging.md), [access log](dev/23-access-log.md), [speed and uptime](dev/12-performance-seo-and-uptime.md)
+- **Your own brand**: [branding](dev/11-branding-and-white-label.md), [rebrand and fork](dev/26-rebrand-and-fork.md)
+
+New here? Read the [feature guide](features.md), then the [architecture](dev/01-architecture-overview.md), then follow [install](install/01-prerequisites.md) from 01 to 09.
 
 ## Keeping this accurate
 
-Update the matching file in the same pull request as the code. A doc that drifts from the code misleads the next person.
+Update the matching file in the same pull request as the code. The lists in the API reference and the data model are written with `python manage.py write_reference`.

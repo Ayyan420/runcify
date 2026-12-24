@@ -1,105 +1,46 @@
-# Security Model (MVP scope)
+# Security model
 
-## Threat model in one sentence
+Customers run their own code on shared servers. The platform has to make sure that this code cannot read another customer's data, reach the platform, or take over the server.
 
-Customers upload and run executable code (app source, Odoo addons) on
-shared infrastructure — the platform's core job is making sure that code
-can never read another customer's data, reach the management network, or
-escape its container.
+## Between customers
 
-## Tenant isolation
-
-- **Docker network per project**: each Project's containers sit on their
-  own Docker network, not a shared bridge network. Containers in Project A
-  cannot open a connection to Project B's containers by design, not by
-  convention.
-- **Database credentials per environment**: every Environment's Postgres
-  container/database has its own generated username/password, never a
-  shared superuser or shared instance credential reused across projects.
-- **No Docker socket exposure**: nothing customer-facing (build containers,
-  runtime containers, the future web shell) ever gets the Docker socket
-  mounted in. Only the deployment engine (Coolify) and your own backend
-  talk to Docker, and both run on infrastructure customers never reach.
-- **Resource limits enforced by the runtime, not just displayed in the UI**:
-  CPU/RAM limits are Docker `--cpus`/`--memory` flags set by the deployment
-  engine adapter from the Plan's values, not just numbers shown on a
-  pricing page. A dashboard saying "2 vCPU" means nothing if the container
-  can actually consume the whole host.
-- **Query-level tenant filtering**: see the multi-tenant query rule in
-  `dev/03-data-model.md` — every ORM query for Project/Environment/
-  Deployment/Domain/Secret/BackupRecord filters by the requesting user's
-  Workspace ownership, enforced in a shared base manager so it can't be
-  skipped by a new view forgetting to add a filter.
+- Each environment has a network of its own with its database. The app also joins the network of the proxy, so that visitors reach it. A rule in the app's own network space refuses every connection the app itself opens to that network, so it cannot reach another customer's app or the platform there. The app has no rights to remove the rule. A container that restarts by itself gets it back within five minutes.
+- Each environment has its own database container with its own password.
+- Containers run without new privileges, without raw network access, with limits for CPU, memory and processes, and as a user without rights. No customer container gets the Docker socket.
+- Every query of the API starts from the signed-in person (`for_user`). Someone else's object is a 404. Tests cover it.
 
 ## Secrets
 
-- Encrypted at rest (`Secret.value_encrypted` — use your framework's field-
-  level encryption or an external secrets store; never plaintext in the DB).
-- Injected into containers at start time as environment variables by the
-  deployment engine, never baked into an image layer, never written to a
-  log line (scrub secret values from anything captured into Loki).
-- A Secret's plaintext value is returned by the API only on the single
-  write call that sets it — every subsequent read returns a masked value.
+- Variables, tokens, certificates and backups are encrypted with `FIELD_ENCRYPTION_KEY`. The API never returns a secret.
+- They reach a container as environment variables when it starts, never in an image. Build logs are cleaned of passwords, tokens and keys.
 
-## GitHub App scope
+## Staff
 
-- Repository-scoped installation, not org-wide — the customer picks exactly
-  which repos Runcify can see during the GitHub install flow.
-- Request only the permissions actually needed (contents: read for pulling
-  code, deployments: write if you use GitHub's deployment status API); do
-  not request org-admin or broader scopes "in case you need them later."
+- Staff sign in to the admin with a password and a code sent by e-mail.
+- Signing in as a customer is recorded and limited: no paying, deleting, changing the account, downloading backups or replacing production data.
+- What staff do with a customer's project is in the audit log.
 
-## Webhooks and the public API surface
+## From outside
 
-- GitHub and Stripe webhook endpoints verify signatures before processing
-  anything (see `dev/07-billing-state-machine.md`), and are idempotent.
-- Rate-limit the orchestration/deploy-trigger endpoints — a malicious or
-  buggy client hammering `/environments/{id}/deploy/` shouldn't be able to
-  exhaust build capacity for other tenants.
+- Messages from GitHub and Stripe are accepted only with a valid signature, and applied once.
+- Sign-in, codes, sign-up and the contact form have strict limits per address.
+- The web process has no access to Docker. Only the workers and the terminal do.
 
-## Staff access
+## What is not covered
 
-- The Ops Panel (Django Admin) requires a separate staff account, not a
-  regular customer login with a flag — staff accounts live outside the
-  customer Workspace model entirely.
-- MFA required for staff accounts before this goes anywhere near real
-  customer data.
-- Every staff action that touches a customer's Project/Environment writes
-  an AuditEvent, same as customer actions — "staff can inspect the audit
-  trail" from the launch checklist requires staff actions to *be in* that
-  trail too.
+- **Containers share the kernel of their server.** This is not the wall between virtual machines. For customers you do not trust, or with strict demands, use a plan with its own server.
+- **Builds run the customer's code** on the server where the app will run, with a time limit. Keep the platform and customers' apps on different servers when strangers can sign up.
+- **Storage** is measured and warned about, not cut off at the exact gigabyte.
+- Copies of production in staging hold real personal data.
 
-## Build isolation
+## Before you let customers in
 
-- The build step (compiling a customer's image) runs in a context separate
-  from the running production containers — a malicious `Dockerfile` or
-  build script shouldn't have a path to production secrets or the
-  management network. MVP: builds run via the deployment engine's own
-  isolated build step; verify what isolation Coolify actually provides here
-  during the Phase 0 technical proof rather than assuming.
-
-## What MVP explicitly does NOT yet defend against
-
-Be honest about this rather than overclaiming:
-- Kernel-level tenant escape (containers share a host kernel; this is not
-  VM-grade isolation). Acceptable for an invite-only pilot with known
-  customers; **not** acceptable before opening unrestricted public trials —
-  that requires a reviewed stronger-isolation design (e.g. gVisor, or
-  per-tenant VMs) first, per the original plan's phased approach.
-- Disk quota enforcement beyond what the plan advertises (needs filesystem/
-  storage-level quotas, not just a number in the dashboard) — track this as
-  a known gap until implemented, don't claim it's enforced if it isn't.
-
-## Pre-launch security checklist
-
-Same as the plan's launch checklist — worth repeating here since this is
-the file someone will check before flipping the "invite real customers"
-switch:
-- [ ] Two test accounts cannot see each other's projects, logs, domains, backups
-- [ ] Docker socket is not reachable from any customer-facing container or API
-- [ ] Secrets never appear in captured logs
-- [ ] Resource limits verified by actually exceeding them in a test container
-- [ ] Staff accounts have MFA enabled
+- [ ] Two test accounts cannot see each other's projects, logs or backups
+- [ ] `python manage.py doctor` reports nothing
+- [ ] `DEBUG=False`, and `FIELD_ENCRYPTION_KEY` is stored outside the server
+- [ ] Staff accounts use their own address and a strong password
+- [ ] The firewall allows only 80, 443 and SSH
+- [ ] A backup was restored once
 
 ## GitHub access
 

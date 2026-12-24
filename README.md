@@ -10,7 +10,7 @@ Runs **Odoo (Community and Enterprise)**, **Node.js** (Next.js, NestJS, React, V
 - Everything a customer sees (name, logo, colours, home page text, prices) is editable without code.
 - MIT licensed. See [LICENSE](LICENSE).
 
-> **Preview every screen without installing:** [open the static preview](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/preview/index.html) (customer console, staff console, Django admin and public site, with next and previous buttons) · [picture tour](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/index.html) · [feature guide](docs/features.md). Once GitHub Pages is switched on the same pages live at https://ayyan420.github.io/runcify/preview/ .
+> **Preview every screen without installing:** [open the static preview](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/preview/index.html) (customer console, staff console, Django admin and public site, with next and previous buttons) · [picture tour](https://htmlpreview.github.io/?https://github.com/Ayyan420/runcify/blob/main/docs/index.html) · [feature guide](docs/features.md). The same pages are at https://ayyan420.github.io/runcify/preview/ .
 
 > Status: complete. The deploy engine is tested on every push against a real Docker and a real Traefik (every stack, all five databases, backup and restore, certificates, switching versions without a dropped request). It has not yet run for paying customers, so do a trial install first. See [Known limits](#known-limits).
 
@@ -33,7 +33,9 @@ For customers
 - Teams with seven roles (owner, manager, admin, developer, tester, billing, viewer), custom named roles, a role table on the Team tab, who may change staging, and GitHub repository access and collaborators.
 - Sign up and log in with e-mail and password, an e-mail code, Google or GitHub.
 - A Features tab that shows what is on for each project and why anything is off.
-- Billing by card (Stripe) or bank transfer, invoices and receipts as PDFs, a free trial per plan.
+- Billing by card (Stripe) or bank transfer, invoices and receipts as PDFs, a free trial per plan. Change plan, or add memory, storage and staging, at any time.
+- Restart, sleep and wake, move to another region, copy data between environments, import your own database, clone a project.
+- Notifications in the console, by e-mail, and to Slack, Discord or a JSON address.
 - Support tickets with star ratings, an inbox, e-mail preferences, two-factor sign-in, Google and GitHub sign-in.
 - Odoo Enterprise: choose the edition per project; the Enterprise addons are added when the app is built.
 - Quick jump (Ctrl/Cmd+K), collapsible sidebar, dark mode, cards or table view, works on a phone.
@@ -42,6 +44,8 @@ For operators
 - One admin panel with search everywhere (Ctrl/Cmd+K). See the [admin guide](docs/admin/01-admin-panel-guide.md).
 - Plans with sizing rules (staging as a percent of production, platform minimums), per-plan trial, sleep and region rules.
 - Create cloud servers (Linode, Hetzner, AWS, Contabo) from the admin, take whole-server snapshots.
+- Sell plans with a server of their own: it is bought by itself after the customer paid, and removed with the project (off until you switch it on).
+- A staff console: customers, projects, money, servers, support inbox, broadcasts, audit log, sign in as a customer.
 - Sell your own product as a stack: customers' code is added to your private source.
 - Backups in several places at once: another server (SFTP), S3, Google Drive.
 - DNS records created for you (Cloudflare or Hostinger), staff-written invoices with reminders, bank transfer approval.
@@ -120,6 +124,9 @@ Then:
 | Set plans, prices, staging sizes, trials | [Plans, pricing and sizing](docs/admin/04-plans-pricing-and-sizing.md) |
 | Change colours, logo, text, theme | [Customizing the look](docs/admin/05-customizing-theme-and-ui.md) |
 | Run it under my own name | [Rebrand and fork](docs/dev/26-rebrand-and-fork.md) |
+| Sell plans with a server of their own | [Servers bought automatically](docs/dev/22-cloud-provisioning.md#servers-that-are-bought-automatically) |
+| Know what is protected and what is not | [Security model](docs/dev/08-security-model.md) |
+| Keep it running, update it, fix it | [Operations runbook](docs/dev/10-operations-runbook.md) |
 | Create cloud servers and snapshots | [Cloud provisioning](docs/dev/22-cloud-provisioning.md) |
 | Set up DNS and team access | [DNS and team access](docs/dev/25-dns-and-team-access.md) |
 | Understand the code | [Architecture](docs/dev/01-architecture-overview.md), [data model](docs/dev/03-data-model.md), [API](docs/dev/04-api-reference.md) |
@@ -145,7 +152,7 @@ All documentation is indexed in [docs/README.md](docs/README.md).
 
 ```bash
 cd backend && source .venv/bin/activate
-DEPLOYMENT_ENGINE=fake python manage.py test --noinput --parallel auto      # about 700 tests, one or two minutes
+DEPLOYMENT_ENGINE=fake python manage.py test --noinput --parallel auto      # about 760 tests, one or two minutes
 RUNCIFY_LIVE_DOCKER=1 python manage.py test deployment_engine.test_docker_live   # real deploys on this machine's Docker, about 10 minutes
 cd ../frontend && npx tsc -b && npm run build               # type check and production build
 ```
@@ -156,7 +163,8 @@ Honest list, so nobody is surprised:
 - Tested for real: the installer and the production stack, deploys of every stack (Odoo 17, 18 and 19 with an own module), all five databases, backups, restores, staging copies, certificates you upload, custom domains, the browser terminal, and a second server over SSH.
 - Covered by mock tests only, because they need a real account: creating servers at Linode, Hetzner, AWS and Contabo, DNS providers, Google Drive, GitHub App, organizations and team sync, card payments, e-mail delivery, certificates from Let's Encrypt, and the Odoo Enterprise addons. Try the ones you need before you rely on them.
 - Not built: automatic failover between regions, a different price per region, restoring a whole-server snapshot automatically (restore at your provider).
-- Cloud provisioning is off unless you set `ALLOW_CLOUD_PROVISIONING=True`.
+- Cloud provisioning is off unless you set `ALLOW_CLOUD_PROVISIONING=True`. Buying servers for customers automatically needs one more switch in the admin.
+- Containers share the kernel of their server. Read the [security model](docs/dev/08-security-model.md) before you let strangers sign up.
 - Odoo Enterprise needs your own Odoo licence and a private addons repository. Ask Odoo whether you may host it for customers.
 
 ## Contributing

@@ -1,48 +1,35 @@
-# Billing and Trial
+# Billing and trial
 
-## The 30-day free trial
+Every project has its own plan and its own bill, monthly or yearly.
 
-Every new project can start with a 30-day free trial — no card required.
-You get full production and staging environments, exactly as a paid plan
-would provide.
+## Free trial
 
-When you start a trial, Runcify shows you the **exact date it ends**. You'll
-also get email reminders as that date approaches (at 14, 7, 3, and 1 day
-remaining).
+Plans that offer one give you everything during the trial. No card is needed. The project page shows when it ends, and you get reminders before that. If you do not pay:
 
-## What happens when a trial ends
+1. the apps stop on the day the trial ends;
+2. after the days of grace (7 unless your provider changed it) the apps and their data are removed.
 
-If you haven't added payment by the trial end date:
+Your GitHub repository is never touched. Pay before the data is removed and the project starts again as it was.
 
-1. Your project's environments stop being reachable
-2. After a short grace period, your project's containers, databases, files,
-   and settings are permanently deleted
-3. **Your GitHub repository is never touched or deleted** — your code
-   always remains yours
+A plan without a trial starts with the first payment. A project nobody pays for is removed after some days.
 
-If you add payment at any point before the trial ends, your project
-converts to a paid subscription automatically — nothing is interrupted or
-lost.
+## Paying
 
-## Paid plans
+- **Card**: pay once on the Billing page, after that it renews by itself.
+- **Bank transfer**, when your provider offers it: choose the number of months, transfer the amount and upload the receipt. The project is paid when your provider has approved it.
 
-Plans are billed **monthly or annually**, per project — if you have
-multiple projects, each has its own plan and billing.
+You can change from bank transfer to card. Invoices and receipts are PDFs under **Invoices**. An invoice your provider wrote for you, for example for training, can be paid there by card as well.
 
-## If a payment fails
+## When a payment fails
 
-If a card on a paid subscription is declined, Runcify doesn't delete anything
-immediately. You'll be notified and given time to update your payment
-method before any access is affected. This is handled differently — and
-with more warning — than trial expiry, since it usually means an expired
-card rather than a decision to stop using the service.
+You get a message at once and a firmer one a week later. After 14 days without payment (unless your provider changed it) the apps stop. Your data and backups are kept, and paying starts the apps again.
 
-## Cancelling
+## Changing the plan
 
-You can cancel a project's subscription from its billing settings at any
-time. Your environments remain accessible through the end of your current
-billing period.
+Change the plan or add memory, storage or a staging environment under **Billing**. A smaller plan is refused while the project uses more than it allows. Moving to a plan with its own server charges the difference first, then your project is moved there.
 
-That's the end of the current user guide — the next features (team invites
-with roles, live shell access, and more stacks) will get their own guides
-as they become available.
+## Stopping
+
+Delete the project under Settings. That ends its card payments. It asks for the project name and a code sent to the owner's e-mail. Download a backup first if you want to keep the data.
+
+Next: [Questions and problems](09-faq-troubleshooting.md).

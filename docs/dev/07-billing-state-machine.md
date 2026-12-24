@@ -4,7 +4,9 @@
 
 ```
 trialing --(payment succeeds)--> active
-trialing --(day 30, no payment)--> expired
+trialing --(trial over, no payment)--> expired
+expired --(payment succeeds)--> active
+awaiting_payment --(payment succeeds)--> active
 active --(payment fails)--> past_due
 past_due --(payment succeeds)--> active
 past_due --(grace period elapses, still unpaid)--> grace --> suspended
@@ -34,59 +36,25 @@ Rules:
   before purging, not rely on a status it read hours earlier — a payment
   that lands in the gap must win the race.
 
-## Trial flow (30 days)
+## The nightly job
 
-```
-Project created with billing_period unset, trial_ends_at = now() + 30 days
-  -> status = trialing
-  -> full production + staging provisioned immediately (no card required)
+`billing.tasks.nightly_reconciliation` runs at 02:00. Before anything that removes or stops, it reads the state again, so a payment that arrived a moment ago wins.
 
-Daily job checks all trialing subscriptions:
-  -> trial_ends_at - 14/7/3/1 days remaining -> send reminder email
-  -> trial_ends_at passed AND status still trialing:
-       -> re-verify no payment landed in the last few minutes (race guard)
-       -> set status = expired
-       -> stop routing traffic (Environment.status = stopped)
-       -> start grace window before actual data deletion (recommend 7 days)
-       -> after grace window: delete containers, DB, filestore, secrets,
-          routing records (BackupRecords deleted per the plan's stated
-          retention policy, not necessarily immediately)
-       -> the customer's GitHub repository is NEVER touched — it's theirs
-```
+| State | After | What happens |
+|---|---|---|
+| `trialing` | `trial_ends_at` (default 7 days) | `expired`: apps stop. Reminders went out 14, 7, 3 and 1 day before, as far as the trial is that long |
+| `expired` | "Trial grace days" (7) | Apps and databases are removed |
+| `awaiting_payment` | "Unpaid start days" (7) | Reminders 3 days and 1 day before, then the project is removed. Not while a bank receipt waits for approval |
+| `past_due` | half of "Suspend after days" (14) | `grace`: a firmer reminder |
+| `grace` | "Suspend after days" | `suspended`: apps stop, data and backups stay. Nothing removes a suspended project by itself |
 
-Show the exact `trial_ends_at` timestamp and what happens at expiry
-*before* the trial starts (this is a user-doc requirement too — see
-`user/08-billing-and-trial.md`).
+The same job ends card subscriptions of deleted projects, puts add-ons and the region on the next card invoice, handles the end of bank-transfer periods, and sends reminders for invoices staff wrote.
 
-## Suspension vs. expiry
+The customer's GitHub repository is never touched.
 
-These are different failure modes and should not share purge logic:
-- **Trial expiry**: expected, scheduled, customer was warned repeatedly.
-- **Payment failure on a paid subscription** (`past_due` → `grace` →
-  `suspended`): give more warning and a longer grace period than trial
-  expiry — this is a paying customer having a temporary billing problem
-  (expired card, bank decline), not someone whose trial simply ran out.
-  Never apply the trial's 7-day-to-deletion timeline to a suspended paid
-  subscription without a materially longer grace period and direct email
-  contact first.
+## Changing the plan
 
-## What the nightly reconciliation job does
-
-1. For every `trialing` subscription past `trial_ends_at`: expire (above).
-2. For every `past_due` subscription past its grace deadline: suspend.
-3. For every `suspended` subscription past its deletion deadline: purge.
-4. Compare active Environments against each Subscription's Plan allowance
-   (e.g. more staging environments running than the plan includes) — MVP
-   just flags this for manual review; usage-based billing that auto-charges
-   the difference is explicitly Phase 3+, not MVP.
-
-## MVP simplification
-
-MVP supports exactly one Subscription per Project, one Plan choice at
-creation time (no upgrades/downgrades yet — that's a manual ops-panel
-action for now, not self-service). Get the state machine and webhook
-handling correct first; self-service plan changes can come once the core
-loop is proven.
+`SubscriptionChangePlanView` checks that the project fits the new plan, changes the price at the payment provider, then deploys with the new limits. A plan with its own server is charged first and set up after that.
 
 ## Plans without a trial, and limits
 

@@ -1,36 +1,33 @@
-# Getting Started
+# Getting started
 
 ## 1. Create your account
 
-Go to the Runcify signup page and enter your email and a password. You'll
-receive a verification email — click the link to confirm your address
-before you can deploy anything.
+Sign up with an e-mail address and a password, with a 6-digit code sent to your e-mail, or with Google or GitHub when those buttons are shown. If you used a password, open the link in the confirmation e-mail: you need a confirmed address before you can create a project.
 
-## 2. Your workspace
+Turn on two-factor sign-in under Settings. You get recovery codes once; keep them somewhere safe.
 
-When you sign up, Runcify creates a **workspace** for you automatically. Every
-project you deploy lives inside your workspace. (Inviting teammates into a
-workspace is coming soon — for now, each workspace has one owner.)
+## 2. Create a project
 
-## 3. Deploy your first project
+Press **Deploy a project** and choose:
 
-From your dashboard, click **Deploy a project**. You'll be guided through:
+1. a name and a stack (Odoo, Node.js, Django, Flask, FastAPI or your own Dockerfile);
+2. a version, a database and a GitHub repository, or let us make a new repository for you;
+3. a region, a plan, and monthly or yearly billing.
 
-1. Connecting your GitHub account
-2. Choosing what kind of application you're deploying
-3. Picking a plan
-4. Starting your free trial (or paying, if you're ready)
+The panel on the right shows the price and whether the plan has a free trial.
 
-The next few guides walk through each of these steps in detail — start
-with [Connecting GitHub](02-connecting-github.md).
+## 3. Watch it go live
 
-## What you get once deployed
+The build runs with a live log. When it is done, your app has its own address with HTTPS.
 
-Every project gets two live environments out of the box:
+A project has:
 
-- **Production** — your live application, connected to your main branch
-- **Staging** — a separate copy for testing changes, connected to a branch
-  you choose
+- **Production**: your live app, from the main branch.
+- **Staging**: a separate copy to test changes, from a branch you choose. How many are included depends on your plan.
+- **Development**: an environment per branch, where your plan offers it.
 
-Both are reachable immediately at their own web address, with SSL already
-set up — no extra steps.
+## 4. Invite your team
+
+Open the project's **Team** tab and invite people by e-mail with a role: Manager, Admin, Developer, Tester, Billing or Viewer. The tab shows a table of what each role may do.
+
+Next: [Connecting GitHub](02-connecting-github.md).

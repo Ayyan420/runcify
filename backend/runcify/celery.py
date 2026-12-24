@@ -34,6 +34,7 @@ app.conf.beat_schedule = {
     "environments-purge-deleted-backups": {"task": "environments.tasks.purge_deleted_project_backups", "schedule": crontab(hour=4, minute=40)},
     "environments-certificates": {"task": "environments.monitoring.check_certificates", "schedule": crontab(hour=6, minute=20)},
     "environments-guard-mail": {"task": "environments.maintenance.guard_mail", "schedule": crontab(minute="*/15")},
+    "environments-guard-neighbours": {"task": "environments.maintenance.guard_neighbours", "schedule": crontab(minute="*/5")},
     "infrastructure-dedicated-servers": {"task": "infrastructure.tasks.check_dedicated_servers", "schedule": crontab(minute=50)},
     "infrastructure-server-load": {"task": "infrastructure.tasks.check_server_load", "schedule": crontab(minute="*/5")},
     "support-housekeeping": {"task": "support.tasks.close_quiet_tickets", "schedule": crontab(hour=5, minute=10)},

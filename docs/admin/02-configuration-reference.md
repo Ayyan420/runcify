@@ -29,6 +29,7 @@ Two places hold configuration: environment variables (secrets and infrastructure
 | `DEPLOYMENT_ENGINE` | `fake` | `docker` (built-in, recommended), `fake` (simulated, UI work only), `coolify` (legacy). |
 | `BEHIND_CLOUDFLARE` | `False` | `True` only when all traffic comes through Cloudflare (orange cloud). Then sign-in records show the visitor's address and not Cloudflare's. |
 | `DOCKER_PROXY_NETWORK` | `runcify-proxy` | Docker network Traefik shares with apps. |
+| `DOCKER_SUBNET_POOL` | `10.231.0.0/16` | Addresses for the networks of environments once Docker has used up its own ranges (about 30). Change it when your own network uses these. |
 | `TRAEFIK_CERT_RESOLVER` | `letsencrypt` | Traefik resolver for HTTPS. |
 | `IMAGES_KEPT` | `2` | Old images kept per environment for rollback. |
 | `WAKE_ON_VISIT` | `False` | Wake a sleeping staging when someone opens its address. |

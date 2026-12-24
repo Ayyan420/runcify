@@ -60,6 +60,15 @@ def guard_mail() -> int:
 
 
 @shared_task
+def guard_neighbours() -> int:
+    """Keeps apps of different customers apart also after a reboot or a crash: a container that starts by itself has lost its rule."""
+    engine = get_engine()
+    if not hasattr(engine, "guard_neighbours"):
+        return 0
+    return sum(bool(engine.guard_neighbours(env)) for env in Environment.objects.filter(status="running").select_related("server", "project"))
+
+
+@shared_task
 def sleep_idle_environments() -> int:
     """
     Stops staging/development environments that have had no traffic for

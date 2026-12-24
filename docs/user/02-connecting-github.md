@@ -18,8 +18,6 @@ repositories) Runcify is allowed to see, and nothing else.
 Runcify can:
 - Read your repository's code and commit history
 - Detect pushes to branches you've connected to an environment
-- Report deployment status back to GitHub (so you see a check mark/cross
-  next to commits, once that feature is enabled)
 
 Runcify cannot:
 - See or access repositories you didn't select

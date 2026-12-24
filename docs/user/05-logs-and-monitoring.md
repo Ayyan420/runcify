@@ -1,34 +1,14 @@
-# Logs and Monitoring
+# Logs and monitoring
 
-## Deployment logs
+- **Deployments**: the build log of each deploy, live while it runs. Passwords and keys are hidden in it.
+- **Logs**: what your app prints. Choose a period, or show only warnings and errors.
+- **Monitor**: CPU, memory, disk and requests over time, the slowest addresses of your app, and uptime checks every five minutes. History is kept for 14 days.
+- **Shell**: a terminal in the running app, in the browser or over SSH. For SSH, add your public key under Settings and use the command on the tab.
 
-Every deployment has its own log, showing the build and deploy process
-step by step. Open any past deployment from your project's history to
-review its log — useful for understanding exactly what changed and when,
-or diagnosing a failure.
+## Alerts
 
-## Runtime logs
+Set your own rules on the Monitor tab, for example CPU above 90% for 10 minutes, disk use or slow answers. You are told when it starts and when it is over.
 
-Each environment has a **Logs** tab showing what your application has been
-printing while running. Use the live tail to watch output in real time —
-helpful while testing a change on staging, or investigating unexpected
-behavior on production.
+Without any rule you already hear about failed deploys and backups, a certificate that is running out, storage that is nearly full, and payments. Messages appear under the bell. Choose under Settings which ones are also e-mailed. On the Team tab you can add a Slack, Discord or JSON address that gets them too.
 
-## What you can see
-
-Logs and metrics are scoped to your own projects only — you will never see
-another customer's data, and no one else can see yours.
-
-## Metrics
-
-Your environment's page shows basic resource usage: whether it's currently
-running, and recent activity. More detailed metrics (CPU, memory, response
-times, error rates) are being expanded — check back as this rolls out.
-
-## Getting notified about problems
-
-At launch, you'll need to check your dashboard directly for deployment
-failures. Automatic email/alert notifications for downtime or failed
-deployments are on the roadmap.
-
-Next: [Domains and SSL](06-domains-and-ssl.md).
+Next: [Domains and HTTPS](06-domains-and-ssl.md).

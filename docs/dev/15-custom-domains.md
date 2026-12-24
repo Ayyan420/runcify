@@ -1,57 +1,18 @@
-# Custom Domains
+# Custom domains
 
-Every Environment gets one `default_subdomain` Domain automatically at
-project-creation time (`<project>-<env>.apps.yourdomain.com`, see
-`dev/13-infrastructure-and-placement.md`). Customers can additionally
-attach their own domain per environment — `api.acme.com` for production,
-`staging.acme.com` for staging, independently.
+An environment has one free address (`kind="default_subdomain"`, made with the project, cannot be removed) and any number of own domains (`kind="custom"`). A hostname can exist once on the whole platform, so nobody can take a domain another customer has connected.
 
-## Data model
+## What happens to a new domain
 
-`Domain.environment` is a **ForeignKey**, not the earlier OneToOne — an
-Environment has exactly one `default_subdomain` Domain plus zero or more
-`custom` ones. The default subdomain is created once by
-`projects/serializers.py` at project creation and can never be removed
-(`EnvironmentDomainDeleteView` rejects deleting a `kind=default_subdomain`
-row with a 400).
+1. The customer adds it. It is stored as `pending` and gets no traffic yet.
+2. The Domains tab shows the record to make: a CNAME to the free address, or an A record to the server.
+3. **Verify DNS** looks the domain up (`environments/dnscheck.py`). Only when it really points here is it added to the routes of the app.
+4. Traefik asks Let's Encrypt for a certificate over HTTP, so no DNS access is needed (`TRAEFIK_CUSTOM_CERT_RESOLVER`).
 
-## API
+A customer can upload a certificate of their own instead. It is checked against the domain and the key, stored encrypted, and handed to Traefik as a file.
 
-- `GET /environments/{id}/domains/` — every Domain for that environment,
-  default subdomain first in practice (created first).
-- `POST /environments/{id}/domains/` — add a custom one. Server-side
-  validates hostname format and global uniqueness (two different
-  customers can't both claim `app.example.com`).
-- `DELETE /environments/{id}/domains/{domain_id}/` — remove a custom
-  domain; 400 if it's the default subdomain.
+Every morning `environments.monitoring.check_certificates` reads how long each certificate is still valid and warns 14, 7, 3 and 1 day before.
 
-## What "adding" a domain does today (MVP) vs. a real implementation
+## Free addresses
 
-MVP: adding a custom domain creates a `Domain(kind="custom",
-ssl_status="pending")` row. **Nothing else happens automatically yet** —
-no DNS check, no certificate issuance. The row exists so the UI and data
-model are correct and ready; the operational pieces are still manual:
-
-1. Tell the customer to point a CNAME at their environment's default
-   subdomain (the UI's success toast already says this).
-2. An operator (or, later, a background job) verifies the CNAME resolves
-   correctly.
-3. Traefik requests a Let's Encrypt certificate for the new hostname via
-   HTTP-01 (per `install/03-traefik-dns-ssl.md` — this works per-domain
-   without needing DNS-01/wildcard, unlike the platform's own wildcard
-   subdomain cert).
-4. `ssl_status` flips to `active` once the cert is issued, or `error` if
-   issuance fails (bad CNAME, CAA record blocking Let's Encrypt, etc.)
-
-Building the automated verification + cert-issuance job (steps 2-4) is the
-concrete next piece of work here — the API/data model already has the
-right shape for it (`ssl_status` transitions are exactly what such a job
-would drive).
-
-## Security note
-
-Hostname uniqueness is enforced globally (`Domain.hostname` has a unique
-constraint) specifically so one customer can never claim a domain another
-customer has already attached — this is the same spirit as the
-collision-resistant default-subdomain slug in `dev/13-infrastructure-and-
-placement.md`.
+They come from "Default environment domain" in the admin (Branding). With a DNS provider connected, the platform makes the record of each address itself and points it at the right server: [DNS and team access](25-dns-and-team-access.md).

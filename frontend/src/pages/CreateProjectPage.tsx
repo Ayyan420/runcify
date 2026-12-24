@@ -1080,7 +1080,7 @@ export function CreateProjectPage() {
           )}
 
           <p className="muted" style={{ marginTop: 14 }}>
-            Start with a {brand.trial_days}-day trial, or route this step through the configured payment provider before provisioning.
+            {selectedPlan?.allow_trial === false ? "This plan has no free trial. Your project starts when the first payment has arrived." : `You start with a ${brand.trial_days}-day free trial and pay only if you keep the project.`}
           </p>
         </div>
 

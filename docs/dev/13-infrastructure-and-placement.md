@@ -89,7 +89,7 @@ internal infrastructure map.
 - No automatic new *shared* server when capacity runs low — a human registers new `Server`
   rows after manually provisioning the machine.
 - No CPU-overcommit-aware placement — only RAM is checked against actual
-  usage; CPU headroom is assumed fine at MVP scale.
+  usage; CPU headroom is assumed fine at this size.
 - No live migration of an existing Environment to a different server —
   `dev/10-operations-runbook.md`'s "moving a project to a new server" is
   still a manual, deliberate operation, not something placement triggers

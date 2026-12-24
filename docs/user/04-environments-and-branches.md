@@ -1,48 +1,31 @@
-# Environments and Branches
+# Environments and branches
 
-## Production and staging
-
-Every project has two environments:
-
-| Environment | Connected to | Purpose |
+| Environment | Branch | Data |
 |---|---|---|
-| Production | Your main branch | Your live application |
-| Staging | A branch you choose | Test changes before they go live |
+| Production | Your main branch | Your real data |
+| Staging | A branch you choose | Its own, filled from a copy of production when you ask for it |
+| Development | Any branch, one environment each | Starts empty |
 
-Each environment is completely separate — its own running application, its
-own data, its own web address. Nothing you do in staging affects
-production, and vice versa.
+They are separate: an app, a database, variables and an address each.
 
-## Deploying a change
+## Staging is safe to try things on
 
-Push a commit to the branch connected to an environment, and Runcify deploys
-it automatically:
+A staging or development environment cannot send e-mail, so a copy of your data never writes to your real customers. On Odoo, scheduled jobs are off too. If you want to test real e-mail, switch on **Let it send real e-mail** on the Overview tab. The copied data itself is not made anonymous: it holds the real names and addresses.
 
-1. Runcify receives the push and builds your application
-2. Your changes are tested and deployed to that environment
-3. The environment updates — for a Node.js app, this happens with no
-   downtime; for Odoo, there may be a brief maintenance window while
-   database updates apply, shown in the dashboard
+**Copy data** (Settings) fills an environment from another one. A safety backup is made first.
 
-You can watch this happen live from your project's dashboard.
+## Sleeping
 
-## Manually redeploying
+A staging or development environment that nobody visits goes to sleep after some hours. Open its address or press **Wake** to start it. Tick **Never put to sleep** on the Overview tab to keep it running.
 
-If you need to redeploy the current code without pushing a new commit
-(for example, after changing a setting), use the **Redeploy** button on
-the environment page.
+## Working with branches
 
-## One deployment at a time
+- Point a staging or development environment at another branch on the Overview tab.
+- Drag a development environment onto staging, or staging onto production, to merge its branch. Merging into production needs the Owner, a Manager or an Admin.
+- The Owner can limit who may change staging (Team tab, Staging access).
 
-If you push two commits close together, Runcify finishes the first deployment
-before starting the second — your environment is never left in a
-half-updated state from overlapping deploys.
+## When a deploy fails
 
-## What happens if a deployment fails
+The version that was running stays live. The log on the Deployments tab shows what went wrong. If you push twice quickly, deploys run one after the other and only the newest is built.
 
-If something goes wrong during a deploy (a broken build, a failing health
-check), Runcify leaves your **previous working version running**. Your site
-stays up on the last successful deployment while you fix the issue and
-push again. Check the deployment logs to see what failed.
-
-Next: [Logs and Monitoring](05-logs-and-monitoring.md).
+Next: [Logs and monitoring](05-logs-and-monitoring.md).

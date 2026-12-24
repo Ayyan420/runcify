@@ -32,14 +32,14 @@ distinguished by branch.
 
 A development environment is placed and sized the same way as staging
 (`select_server_for_environment(..., "staging")`) — there's no separate
-"development" resource tier in `Plan` for MVP. If that turns out to be too
+"development" resource tier in `Plan`. If that turns out to be too
 generous (or too stingy) once real usage data exists, add a dedicated
 tier then; don't guess at one now.
 
 ## What's still a gap
 
-No quota on how many development environments a project can have — MVP
-lets a customer create as many as they want. `dev/16-backup-schedules.md`'s
+A plan can switch development environments off (`dev_instances_allowed`), but
+there is no quota on how many a project can have. `dev/16-backup-schedules.md`'s
 scheduled backups explicitly skip non-production environments, so this
 doesn't inflate backup costs, but it does inflate compute placement load.
 Worth a per-plan cap once this is a real cost problem, not before.

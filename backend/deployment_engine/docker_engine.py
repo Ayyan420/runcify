@@ -21,6 +21,8 @@ Set DEPLOYMENT_ENGINE=docker to use it.
 
 import base64
 import io
+import ipaddress
+import itertools
 import json
 import logging
 import re
@@ -112,11 +114,19 @@ def _cpus(environment) -> str:
     return str(Decimal(cpu).normalize())
 
 
+def free_subnets(pool: str, used: list[str], limit: int = 20):
+    """Small ranges out of `pool` that overlap none of `used`: a few, in case somebody else takes one at the same moment."""
+    taken = [ipaddress.ip_network(u, strict=False) for u in used if ":" not in u]
+    found = (str(n) for n in ipaddress.ip_network(pool).subnets(new_prefix=28) if not any(n.overlaps(t) for t in taken))
+    return itertools.islice(found, limit)
+
+
 class DockerEngine:
     keeps_old_copy = True  # a move to another server can keep the old copy until the new one works (environments/long_ops.py)
 
     def __init__(self):
         self.proxy_network = config("DOCKER_PROXY_NETWORK", default="runcify-proxy")
+        self.subnet_pool = config("DOCKER_SUBNET_POOL", default="10.231.0.0/16")
         self.cert_resolver = config("TRAEFIK_CERT_RESOLVER", default="letsencrypt")
         # Customer domains live in the customer's own DNS zone, so they need a resolver that proves ownership over HTTP(S), not over our DNS account.
         self.custom_cert_resolver = config("TRAEFIK_CUSTOM_CERT_RESOLVER", default="") or self.cert_resolver
@@ -238,8 +248,23 @@ class DockerEngine:
         return out
 
     def _ensure_network(self, environment, name: str) -> None:
-        if self._docker(environment, "network", "inspect", name, check=False).returncode != 0:
-            self._docker(environment, "network", "create", name)
+        if self._docker(environment, "network", "inspect", name, check=False).returncode == 0:
+            return
+        done = self._docker(environment, "network", "create", name, check=False)
+        if done.returncode == 0 or b"already exists" in done.stderr:
+            return
+        if b"address pool" not in done.stderr:
+            raise DockerEngineError(f"The network {name} could not be created: {self._text(done.stderr)[-300:]}")
+        # Docker's own ranges are enough for about 30 networks, and every environment has one. From there on they get a small range of ours.
+        ids = self._out(environment, "network", "ls", "-q").split()
+        used = self._out(environment, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids).split()
+        for subnet in free_subnets(self.subnet_pool, used):
+            done = self._docker(environment, "network", "create", "--subnet", subnet, name, check=False)
+            if done.returncode == 0 or b"already exists" in done.stderr:
+                return
+            if b"overlap" not in done.stderr:
+                break
+        raise DockerEngineError(f"The network {name} could not be created: {self._text(done.stderr)[-300:]}")
 
     def _containers(self, environment, role: str = "app", running_only: bool = False) -> list[str]:
         args = ["ps", "-a" if not running_only else "", "--filter", f"label=runcify.env={environment.id}",
@@ -717,6 +742,8 @@ class DockerEngine:
         self._say(environment, "Healthy. Switching traffic and retiring the old version")
         # Cut over: it only restarts on its own now that it is known to be healthy.
         self._docker(environment, "update", "--restart", "unless-stopped", name)
+        if not self._guard_neighbours(environment, name):
+            self._say(environment, "Warning: this app could not be kept from opening connections to other apps on this server. It is tried again every few minutes")
         self._docker(environment, "network", "connect", self.proxy_network, name)
         # Traefik read this container when it started, before it had an address on the proxy network, and joining a network is not an event it
         # listens to. Any container starting is: without this, a first deploy answers 504 until something else happens on the server.
@@ -749,6 +776,49 @@ $ipt -S DOCKER-USER | grep -F -- "$mark" | while read -r _ chain rest; do
 done
 exit 0
 """
+
+    # -- apps of different customers --------------------------------------
+
+    # Every app is on the proxy's network, so that visitors reach it. This rule, inside the app's own network space, refuses connections the app itself
+    # opens to anything there: other customers' apps, and the platform. Answers to visitors, its database and the internet are not touched. The app
+    # cannot remove it, because it has no rights over its network.
+    _NEIGHBOUR_SCRIPT = r"""
+for net in "$@"; do
+  for ipt in iptables-nft iptables-legacy; do
+    $ipt -C OUTPUT -d "$net" -m conntrack --ctstate NEW -j REJECT 2>/dev/null && continue 2
+    $ipt -A OUTPUT -d "$net" -m conntrack --ctstate NEW -j REJECT 2>/dev/null && continue 2
+  done
+  exit 4
+done
+"""
+
+    def guard_neighbours(self, environment) -> bool:
+        """For the running app. A container that restarts by itself loses the rule, so this also runs every few minutes (environments/maintenance.py)."""
+        return all([self._guard_neighbours(environment, name) for name in self._containers(environment, "app", running_only=True)])
+
+    def _guard_neighbours(self, environment, name: str) -> bool:
+        """Never stops a deploy."""
+        from django.core.cache import cache
+
+        if not getattr(self, "mail_guard", True):
+            return True
+        try:
+            key = "neighbours:" + self._out(environment, "inspect", "-f", "{{.Id}}{{.State.StartedAt}}", name).replace(" ", "")
+            if cache.get(key):
+                return True
+            subnets = [s for s in self._out(environment, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", self.proxy_network).split() if ":" not in s]
+            self._ensure_guard_image(environment)
+            self._docker(environment, "run", "--rm", "--network", f"container:{name}", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", self._GUARD_IMAGE,
+                         "sh", "-c", self._NEIGHBOUR_SCRIPT, "guard", *subnets, timeout=60)
+            cache.set(key, 1, 86400)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("%s could not be kept from its neighbours: %s", name, exc)
+            return False
+
+    def _ensure_guard_image(self, environment) -> None:
+        if not self._out(environment, "image", "inspect", "-f", "{{.Id}}", self._GUARD_IMAGE, check=False):
+            self._docker(environment, "build", "-t", self._GUARD_IMAGE, "-", input=b"FROM alpine:3.20\nRUN apk add --no-cache iptables iptables-legacy\n", timeout=300)
 
     guard_name = ""  # the live tests set it, so that runs side by side leave each other's rules alone
 
@@ -783,7 +853,7 @@ exit 0
             if not self._out(environment, "image", "inspect", "-f", "{{.Id}}", self._GUARD_IMAGE, check=False):
                 if not subnets:
                     return True  # nothing was ever blocked here
-                self._docker(environment, "build", "-t", self._GUARD_IMAGE, "-", input=b"FROM alpine:3.20\nRUN apk add --no-cache iptables iptables-legacy\n", timeout=300)
+                self._ensure_guard_image(environment)
             self._docker(environment, "run", "--rm", "-i", "--network", "host", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", self._GUARD_IMAGE,
                          "sh", "-c", self._GUARD_SCRIPT, "guard", f"runcify-mail-{self.guard_name or str(environment.server_id or 'local')[:8]}", *[s for s in subnets if ":" not in s], timeout=60)
             return True
@@ -878,6 +948,7 @@ exit 0
     def resume(self, environment) -> None:
         for name in self._containers(environment, "db") + self._app_side(environment):
             self._docker(environment, "start", name, check=False)
+        self.guard_neighbours(environment)
 
     def net_bytes(self, environment):
         """Total bytes in and out of the app container since it started, or None if it is not running."""

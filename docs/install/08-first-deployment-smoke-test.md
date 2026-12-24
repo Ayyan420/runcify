@@ -75,9 +75,5 @@ certificates, GitHub App, e-mail and payments. Go through it before inviting any
 
 ## If all of this passes
 
-You've validated the Phase 0/MVP milestone end to end. Update this file
-with the actual date you completed it and any deviations from what's
-documented here — that becomes the first entry in your own operational
-history, and the next real gap you'll hit is customer-visible features
-(team roles, custom domains, live shell) that are deliberately out of this
-doc set's scope, per `docs/README.md`.
+The platform works from end to end. Try a custom domain, a backup with a
+restore into staging, and one real payment next. Then invite customers.

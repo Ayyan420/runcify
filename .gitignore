@@ -37,3 +37,4 @@ backend/private_media/
 personal_access_token*
 update.log
 /backend/server_keys/
+/paas-platform-architecture.md

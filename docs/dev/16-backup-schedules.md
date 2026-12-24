@@ -66,7 +66,7 @@ instead of needing their own schedule.
 Set `Plan.scheduled_backups_per_day` and `Plan.backup_retention_daily` in
 the Ops Panel (Django Admin -> Billing -> Plans -> "Storage and backups")
 per plan -- e.g. Starter plans might get `1`/day kept for `7` days,
-Business `3`/day kept for `14`. This is a plan-wide setting for MVP, not a
+Business `3`/day kept for `14`. This is a plan-wide setting, not a
 per-customer override; a customer on a given plan gets that plan's
 schedule and retention, full stop.
 

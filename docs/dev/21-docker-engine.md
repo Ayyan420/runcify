@@ -19,6 +19,7 @@ daemon of the machine it runs on, or to a remote server over SSH.
 5. Starts the new container on the private network only and probes its health
    path. Only a container that answers joins the proxy network and takes
    traffic. For a few seconds both serve; a request that reaches the closing one is retried on the new one, so none is lost.
+   Before it joins, a rule in its own network space stops it from opening connections to other apps there.
 6. A failed build, migration or health check removes the new container and
    leaves the running version serving. The error carries the container's output.
 
@@ -37,6 +38,7 @@ customer containers: set `DOCKER_PROXY_NETWORK` to Traefik's network
 | Variable | Default | Meaning |
 |---|---|---|
 | `DOCKER_PROXY_NETWORK` | `runcify-proxy` | network shared with Traefik |
+| `DOCKER_SUBNET_POOL` | `10.231.0.0/16` | Docker's own ranges are enough for about 30 networks, and each environment has one. After that they come from here. Change it when your own network uses these addresses |
 | `TRAEFIK_CERT_RESOLVER` | `letsencrypt` | resolver name in your Traefik config |
 | `TRAEFIK_ENTRYPOINT` | `websecure` | HTTPS entrypoint |
 | `IMAGES_KEPT` | `2` | built images kept per environment |

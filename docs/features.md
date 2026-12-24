@@ -74,7 +74,7 @@ A project has production, staging and development environments. Switch between t
 
 **Domains.** Every environment gets a free address made from the project name (`my-shop`, `my-shop-staging`). The word at the end of a staging address is yours to choose (for example `uat`). To use your own domain, add it, create the DNS record shown (CNAME for a sub-domain, A record for the root domain) and press Verify DNS. The platform checks the real DNS before sending any traffic and issues the HTTPS certificate on its own.
 
-**Variables.** Environment variables and secrets per environment. Secrets are write-only after saving. A warning shows when a staging value equals a production credential.
+**Variables** (on the Settings tab). Environment variables and secrets per environment. Secrets are write-only after saving. A warning shows when a staging value equals a production credential.
 
 ![Backups](images/tab-backups.png)
 
@@ -82,13 +82,13 @@ A project has production, staging and development environments. Switch between t
 
 ![Monitor](images/tab-monitor.png)
 
-**Monitor.** CPU, memory, disk and request charts over 1 hour to 30 days, uptime checks and alert rules. Needs Prometheus (see [monitoring setup](install/06-monitoring-stack-setup.md)); without it the tab says so in plain words.
+**Monitor.** CPU, memory, disk and request charts over the last 14 days, uptime checks and alert rules. Needs Prometheus (see [monitoring setup](install/06-monitoring-stack-setup.md)); without it the tab says so in plain words.
 
 ![Logs](images/tab-logs.png)
 
 **Logs.** Live output of the running container.
 
-**Terminal.** A shell in the browser into the running container, and over SSH. Production terminals are limited by role and the owner is told when one is opened.
+**Shell.** A terminal in the browser into the running container, and over SSH. Production terminals are limited by role and the owner is told when one is opened.
 
 ![Team](images/tab-team.png)
 
@@ -172,6 +172,10 @@ Staff (accounts with the staff flag) get an **Admin** entry in the web app. It s
 
 The Django admin (`/admin/`) is where everything is configured. Staff sign in with a password and a 6-digit code sent by e-mail (in development it is shown on the page). Every list has search and filters by default.
 
+![Dedicated servers](images/admin-dedicated-servers.png)
+
+**Dedicated servers.** Switch on that a plan with its own server buys one after the payment, set the most servers allowed, and read what is still missing.
+
 ![Find a setting](images/admin-find-setting.png)
 
 **Find a setting** is a search across all settings. Type "e-mail", "backup storage" or "trial days" and it points at the page.
@@ -201,6 +205,10 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 | Your settings | Name and profile picture |
 | Admin, Servers | Switch a cloud server off and on. It refuses while customers' apps run there, unless you confirm |
 | Admin panel, Help articles | Your own pages under Help |
+| Create a project | A plan with its own server: the server is ordered after the first payment, the page shows that it is being prepared, and the project starts by itself. See [cloud provisioning](dev/22-cloud-provisioning.md#servers-that-are-bought-automatically) |
+| Billing | Pay again after a subscription ended, change from bank transfer to card, and pay an invoice staff wrote by card |
+| Staff console, Users | Delete an account. It says what is in the way when it cannot be deleted |
+| Sign-in | Customers confirm their e-mail address before they create a project (as soon as sending e-mail is set up) |
 | Admin panel, Page SEO | Title and description for each public page, or hide one from search engines |
 
 ## Platform behaviour
@@ -211,6 +219,7 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 - **Sleep and wake.** Idle staging environments sleep after a number of hours set per plan, and wake on the next visit. See [wake on visit](dev/24-wake-on-visit.md).
 - **Backups.** Encrypted with AES-GCM using `FIELD_ENCRYPTION_KEY`. Back that key up: without it, backups cannot be read.
 - **Cloud servers.** Create Linode, Hetzner, AWS or Contabo servers from the admin, and take snapshots. See [cloud provisioning](dev/22-cloud-provisioning.md).
+- **Kept apart.** Each environment has its own network and database, and an app cannot open connections to the apps of other customers.
 - **Security.** Two-factor sign-in, staff code on every admin login, secrets encrypted in the database, restricted shell, audit log. See [security model](dev/08-security-model.md).
 
 Not yet proven with real accounts: cloud provisioning, DNS providers, GitHub App and team sync, e-mail delivery, card payments and the Enterprise addons build. They are covered by tests with mocks. Everything else runs for real in CI. Do a trial install first.

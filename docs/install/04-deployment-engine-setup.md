@@ -28,7 +28,7 @@ in front of it — it has the keys to every customer container.
 
 ## Register the app server as a deployment target
 
-Even in single-server MVP, Coolify's model expects you to register the
+Even with one server, Coolify's model expects you to register the
 server it should deploy to (this is also what makes adding server #2 later
 just "register another server," per `dev/10-operations-runbook.md`).
 
@@ -84,7 +84,6 @@ Coolify directly:
 
 If any of these don't hold, you need to know now — before your billing,
 quota, and multi-tenant logic are built on top of assumptions about how the
-engine behaves. This is the "Phase 0 technical proof" from the roadmap,
-concretely.
+engine behaves. 
 
 Next: `install/05-runcify-app-deployment.md`.

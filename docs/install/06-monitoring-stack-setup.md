@@ -85,11 +85,10 @@ curl http://localhost:3100/ready          # Loki
 Log into Grafana, add Prometheus and Loki as data sources, confirm you can
 see host metrics and at least one container's logs.
 
-## Set up the MVP staff alerts
+## Alerts to staff
 
-Per `dev/09-monitoring-logging.md`: disk >85%, crash-looping containers,
-stuck deployments. Configure these in Prometheus Alertmanager, routed to
-your own email/Slack — this is a small config, don't over-build the
-alerting rule set before you have real traffic to tune it against.
+The rules are ready in `monitoring/alert_rules.yml`. Copy
+`monitoring/alertmanager.yml.example` to `alertmanager.yml` and set where they
+go, for example your e-mail or Slack.
 
 Next: `install/07-secrets-and-integrations.md`.

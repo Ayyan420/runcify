@@ -238,3 +238,23 @@ class SshKeyTests(SimpleTestCase):
         engine = DockerEngine()
         self.assertIsNone(engine._ssh_env(_env()))
         self.assertIsNone(engine._ssh_env(self._env(key="")))
+
+
+class NetworkTests(SimpleTestCase):
+    def test_a_small_range_of_our_own_is_used_when_docker_has_none_left(self):
+        from deployment_engine.docker_engine import free_subnets
+
+        self.assertEqual(list(free_subnets("10.231.0.0/16", ["10.231.0.0/27", "172.17.0.0/16", "fd00::/64"], limit=2)), ["10.231.0.32/28", "10.231.0.48/28"])
+        engine, made = DockerEngine(), []
+
+        def docker(environment, *args, **kw):
+            if args[1] == "inspect":
+                return subprocess.CompletedProcess(args, 1, b"", b"no such network")
+            made.append(args)
+            subnet = args[3] if "--subnet" in args else ""
+            error = {"": b"all predefined address pools have been fully subnetted", "10.231.0.0/28": b"Pool overlaps with other one on this address space"}.get(subnet, b"")
+            return subprocess.CompletedProcess(args, 1 if error else 0, b"", error)
+
+        engine._docker, engine._out = docker, lambda *a, **k: ""
+        engine._ensure_network(_env(), "x-net")
+        self.assertEqual(made[-1], ("network", "create", "--subnet", "10.231.0.16/28", "x-net"))

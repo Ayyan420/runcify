@@ -1,62 +1,38 @@
-# Deploying a Project
+# Deploying a project
 
-## 1. Choose your stack
+## Choose a stack
 
-Runcify currently supports:
+| Stack | For |
+|---|---|
+| Odoo | Your own modules on Odoo Community or Enterprise. Enterprise needs your own Odoo subscription |
+| Node.js | Next.js, NestJS, React, Vue, Angular, Nuxt, SvelteKit, Express and other npm apps |
+| Django, Flask, FastAPI | Python apps with a `requirements.txt` or `pyproject.toml` |
+| Dockerfile | Anything else: your own Dockerfile is built as it is |
 
-- **Odoo** (Community or Enterprise; Enterprise needs your own Odoo subscription) — one supported version at launch; more versions are
-  coming
-- **Node.js**
+The version list shows what is offered now. For Node.js a preset fills in the install, build and start commands, and you can change them.
 
-More frameworks (React, Django, FastAPI, Flask, and generic Docker
-projects) are on the roadmap — this guide covers what's available today.
+## Choose a database
 
-## 2. Choose your plan
+PostgreSQL, MySQL, MariaDB, MongoDB, Redis or none, depending on the stack. Your app gets the address in `DATABASE_URL`. Each environment has a database of its own.
 
-Every plan defines:
+## Choose a plan
 
-- CPU and RAM for your production environment
-- CPU and RAM for your staging environment
-- Storage allocation
-- How many staging environments are included (one, at launch)
-- Backup retention
+A plan sets the memory, CPU and storage, how many staging environments are included, and how often backups run. You can move to another plan later, or add memory, storage or a staging environment to the one you have.
 
-Odoo projects need more resources than a small Node.js app — Runcify will
-only let you select plans that meet the minimum requirements for your
-chosen stack, so you can't accidentally under-provision a production Odoo
-instance.
+- **Plan with a free trial**: the project starts at once. The page shows for how many days.
+- **Plan without a trial**: the project starts by itself when the first payment has arrived.
+- **Plan with its own server**: no other customer is on that server. If a new one has to be prepared, the project page says so and the project starts when it is ready.
 
-## 3. Choose your billing period and start
+## Every deploy
 
-- **Monthly** or **annual** billing (annual is discounted)
-- Or start a **30-day free trial** — no card required
+1. Push to the branch of an environment, or press **Redeploy**.
+2. The new version is built and started next to the old one.
+3. Visitors go to the new one only after it answers. If it does not, the old one stays.
 
-If you start on a trial, you'll see the exact date it ends before you
-confirm. You can add payment at any time during the trial to convert
-seamlessly to a paid subscription — nothing is interrupted.
+Set your environment variables under **Settings**. They apply from the next deploy or restart. The value of a secret is not shown again after you save it.
 
-## 4. Runcify provisions your project
+Files your app writes are kept only in `/data`. Anything written elsewhere is gone at the next deploy.
 
-Once you confirm, Runcify automatically creates:
+**Deployments** lists every version. **Deploy a commit** builds a chosen commit, and **Go back to this** makes an earlier version live again. Your database is not changed by going back.
 
-- A **production** environment, connected to your repository's main branch
-- A **staging** environment, connected to a branch you choose (or Runcify will
-  ask you to create one if it doesn't exist yet)
-
-Your first deployment starts immediately — you'll see live build and
-deploy progress in the dashboard.
-
-## 5. Your project is live
-
-Once the deployment succeeds, both environments are reachable at their own
-web addresses, e.g.:
-
-```
-your-project-production.apps.yourdomain.com
-your-project-staging.apps.yourdomain.com
-```
-
-SSL is already active — no setup needed. (Connecting your own custom
-domain is coming soon.)
-
-Next: [Environments and Branches](04-environments-and-branches.md).
+Next: [Environments and branches](04-environments-and-branches.md).
