@@ -251,6 +251,12 @@ def trigger_deployment(
         commit_url=commit_url,
         reuse_image=reuse_image,
     )
+    sub = getattr(environment.project, "subscription", None)
+    if not environment.server_id and sub and sub.plan.requires_dedicated_server:
+        deployment.status, deployment.finished_at = "cancelled", timezone.now()
+        deployment.log_ref = "The server of this project is still being prepared. It is deployed by itself as soon as the server is ready."
+        deployment.save(update_fields=["status", "finished_at", "log_ref"])
+        return deployment
     if environment.project.stack == "odoo":
         from environments.odoo_tasks import run_odoo_deployment
 

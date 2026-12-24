@@ -10,6 +10,7 @@ from audit.models import record
 from projects.roles import ADMIN_ROLES
 from branding.email_delivery import send_platform_email
 from branding.models import BrandConfig
+from infrastructure import dedicated
 from projects.models import Project, ProjectInvitation, ProjectMember
 from projects.serializers import (
     ProjectCreateSerializer,
@@ -167,7 +168,7 @@ class ProjectCloneView(ProjectListCreateView):
         payload = {
             "name": (request.data.get("name") or f"{source.name} copy").strip()[:255],
             "stack": f"source:{source.source_stack.key}" if source.source_stack_id else source.stack, "stack_version": version, "database": source.database,
-            "plan_id": str(sub.plan_id), "billing_period": sub.billing_period, "start_trial": sub.plan.allow_trial,
+            "plan_id": str(sub.plan_id), "billing_period": sub.billing_period, "start_trial": dedicated.trial_allowed(sub.plan),
             "installation_id": gh.installation_id, "repo_full_name": gh.repo_full_name, "default_branch": gh.default_branch,
             "repo_source": "imported", "region": region,
             "staging_branches": list(source.environments.filter(kind="staging").values_list("branch", flat=True)),
@@ -241,6 +242,10 @@ def delete_project(instance, actor, **detail):
     sub = getattr(instance, "subscription", None)
     if sub:
         stop_charging_later(card_provider_slug(sub), sub.provider_subscription_id)
+    if instance.server_requests.exists():
+        from infrastructure.tasks import release_dedicated_server
+
+        transaction.on_commit(lambda: release_dedicated_server.delay(str(instance.pk)), robust=True)  # the hourly check does it when this fails
     record("project.deleted", instance, actor=actor, **detail)
 
 

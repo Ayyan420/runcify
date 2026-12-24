@@ -104,7 +104,7 @@ def _project_region(project):
     residency surprise, not just a style issue).
     """
     production = project.environments.filter(kind="production").select_related("server").first()
-    return production.server.region if production and production.server else None
+    return production.server.region if production and production.server else project.region_code or None
 
 
 LOCKED_SUBSCRIPTION_STATUSES = ("awaiting_payment", "suspended", "expired", "cancelled")
@@ -1496,7 +1496,7 @@ class ProjectDevelopmentEnvironmentCreateView(APIView):
             return Response({"error": {"code": "no_subscription", "message": "This project has no active plan."}}, status=409)
 
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project), project=project)
         except NoCapacityAvailable as exc:
             return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
 
@@ -1615,7 +1615,7 @@ class ProjectStagingEnvironmentCreateView(APIView):
                     return Response({"error": {"code": "github_branch_create_failed", "message": str(exc)}}, status=503)
 
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project), project=project)
         except NoCapacityAvailable as exc:
             return Response({"error": {"code": "no_capacity", "message": str(exc)}}, status=409)
 

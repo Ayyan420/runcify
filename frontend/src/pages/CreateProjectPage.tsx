@@ -964,7 +964,7 @@ export function CreateProjectPage() {
 
           <div className="form-field">
             <label>Region / provider</label>
-            <span className="hint" style={{ display: "block", marginBottom: 8 }}>Where your app runs. Pick the one closest to your users.</span>
+            <span className="hint" style={{ display: "block", marginBottom: 8 }}>Where your app runs. Pick the one closest to your users.{selectedPlan?.requires_dedicated_server ? " This plan runs on its own server." : ""}</span>
             {regions.length > 0 ? (
               <div className="region-grid">
                 {allowedRegions.map((r) => (
@@ -978,7 +978,7 @@ export function CreateProjectPage() {
                     <span>
                       <strong>{r.label}</strong>
                       <small>
-                        {r.provider || "provider"} · {r.provider_region || r.code} · {r.available_capacity.servers} server(s)
+                        {r.provider || "provider"} · {r.provider_region || r.code}{selectedPlan?.requires_dedicated_server ? "" : ` · ${r.available_capacity.servers} server(s)`}
                       </small>
                     </span>
                     {r.monthly_adjustment_cents !== 0 && <em>{formatPrice(r.monthly_adjustment_cents, currency)}/mo</em>}

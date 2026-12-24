@@ -146,7 +146,7 @@ class GitHubWebhookView(APIView):
         if subscription.status in LOCKED_SUBSCRIPTION_STATUSES:
             return Response({"ignored": "subscription locked"}, status=200)
         try:
-            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project))
+            server = select_server_for_environment(project.workspace, subscription.plan, "staging", _project_region(project), project=project)
         except NoCapacityAvailable as exc:
             record("environment.github_branch_sync_failed", project, branch=branch, error=str(exc))
             return Response({"ignored": "no capacity"}, status=200)

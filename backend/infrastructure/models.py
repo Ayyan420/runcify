@@ -332,6 +332,8 @@ class ServerProvisionRequest(TimestampedModel):
     detail = models.CharField(max_length=900, blank=True)
     instance_id = models.CharField(max_length=40, blank=True)
     server = models.OneToOneField(Server, on_delete=models.SET_NULL, null=True, blank=True, related_name="provision_request")
+    project = models.ForeignKey("projects.Project", on_delete=models.SET_NULL, null=True, blank=True, editable=False, related_name="server_requests", help_text="Set when it was bought automatically for this project's plan.")
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -341,7 +343,7 @@ class ServerProvisionRequest(TimestampedModel):
 
     def set_status(self, status: str, detail: str = "") -> None:
         self.status, self.detail = status, detail
-        self.save(update_fields=["status", "detail"])
+        self.save(update_fields=["status", "detail", "updated_at"])
 
 
 class ServerSnapshot(TimestampedModel):

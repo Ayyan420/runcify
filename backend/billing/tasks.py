@@ -105,6 +105,10 @@ def stop_environments(sub: Subscription) -> None:
             logger.exception("Could not stop environment %s", env.pk)
         env.status = "stopped"
         env.save(update_fields=["status"])
+    if sub.project.server_requests.filter(status="ready").exists():
+        from infrastructure.dedicated import tell_staff
+
+        tell_staff(f"unpaid:{sub.pk}", f"{sub.project.name} is not paid any more, but its server still costs money", "Its apps are stopped and its data is kept on the server that was bought for it. Delete the project (Console, Projects) to stop paying for the server.")
 
 
 def billing_addresses(project) -> list[str]:
@@ -190,7 +194,7 @@ def _remove_never_paid():
         delete_project(sub.project, None, reason="never_paid")
 
 
-def redeploy_project_environments(sub: Subscription):
+def redeploy_project_environments(sub: Subscription, only=None):
     """
     Two real callers: billing/webhooks.py's _on_invoice_paid() (a
     subscription recovering from "suspended" had its environments really
@@ -214,7 +218,14 @@ def redeploy_project_environments(sub: Subscription):
 
     from environments.tasks import trigger_deployment
 
+    dedicated = sub.plan.requires_dedicated_server
+    if dedicated and only is None:
+        from infrastructure.dedicated import ensure_server
+
+        ensure_server(sub.project)  # it calls back here for the environments that wait for their server
     for env in sub.project.environments.exclude(status="deleting"):
+        if (only is not None and env.pk not in only) or (dedicated and not env.server_id):
+            continue
         commit_sha = "0" * 40
         gh = getattr(sub.project, "github_installation", None)
         if gh and not gh.installation_id.startswith("manual-"):

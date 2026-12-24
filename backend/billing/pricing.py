@@ -14,7 +14,7 @@ def rule_price(resource_type: str, stack: str, annual: bool = False) -> int:
 
 def region_of(project) -> str:
     production = project.environments.filter(kind="production").select_related("server").first()
-    return production.server.region if production and production.server else ""
+    return production.server.region if production and production.server else project.region_code
 
 
 def region_cents(plan, region_code: str, annual: bool = False) -> int:

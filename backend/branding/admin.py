@@ -158,6 +158,7 @@ class PlatformConfigAdmin(admin.ModelAdmin):
         ("Deployment", {"fields": ["deployment_mode"]}),
         ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code"]}),
         ("Trials and unpaid projects", {"fields": ["require_verified_email", "trial_days", "max_trial_projects", "reminder_days", "trial_grace_days", "suspend_after_days", "unpaid_start_days"]}),
+        ("Dedicated servers", {"fields": ["auto_buy_dedicated_servers", "max_auto_servers", "dedicated_checklist"]}),
         ("Support and alerts", {"fields": ["ticket_autoclose_days", "server_alert_percent"]}),
         ("Backups", {"fields": ["backups_enabled", "main_backup_storage", "backup_target", "backup_local_directory", "backup_copy_target", "backup_copy_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled", "max_import_gb", "deleted_backup_days"]}),
         (
@@ -201,6 +202,16 @@ class PlatformConfigAdmin(admin.ModelAdmin):
             },
         ),
     ]
+
+    readonly_fields = ["dedicated_checklist"]
+
+    @admin.display(description="Is it ready?")
+    def dedicated_checklist(self, obj):
+        from django.utils.html import format_html_join
+
+        from infrastructure import dedicated
+
+        return format_html_join("", "<div>{}</div>", ((line,) for line in dedicated.checklist()))
 
     def has_add_permission(self, request):
         return not PlatformConfig.objects.exists()

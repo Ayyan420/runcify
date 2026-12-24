@@ -53,7 +53,8 @@ Two places hold configuration: environment variables (secrets and infrastructure
 | `BACKUP_ENCRYPTION_KEY` | empty | Encrypts backups at rest. Back it up with the platform. |
 | `BACKUP_LOCAL_DIR` | `backend/backups` | Local backup folder (use S3-compatible storage in production). |
 | `ALLOW_CLOUD_PROVISIONING` | `False` | Lets operators create cloud servers from the admin. |
-| `PROVISION_SSH_KEY_PATH` | empty | Private key the platform uses for new servers. |
+| `PROVISION_SSH_KEY_PATH` | empty | Private key the platform uses for new servers. Empty: one is made and kept in `SERVER_KEYS_DIR`. |
+| `SERVER_KEYS_DIR` | `server_keys` | Where that key is kept. Back it up. |
 | `AUTO_SERVER_SNAPSHOTS` | `False` | Weekly whole-server snapshots of cloud servers. |
 | `AUTO_SNAPSHOT_KEEP` | `3` | How many automatic snapshots to keep per server. |
 

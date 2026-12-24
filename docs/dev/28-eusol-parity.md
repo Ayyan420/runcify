@@ -16,7 +16,7 @@ The reference platform is the author's earlier, closed project. Its code was rea
 | Teams | Roles, custom roles, invitations, GitHub collaborators, limits on who may change staging |
 | Money | Trials (days, grace and reminders are settings), plans without a trial that start when paid, a limit on trials per customer, card, bank transfer (and changing between the two), own invoices that can be paid by card, add-ons, plan checks |
 | Staff | Users (turn off, or delete when nothing of value goes with the account), projects, sign in as a customer (without access to their passwords, keys or production restores), size of one environment, servers (drain, clean, region, power), DNS test and sync, contact messages, platform logs, audit log, notifications |
-| Set-up | Stacks from the operator's own source code, Odoo Enterprise, stacks for staff only or for some regions, cloud servers at Linode, Hetzner, AWS and Contabo, website on its own address, visitor statistics after consent, site ownership files for Google and Bing |
+| Set-up | Stacks from the operator's own source code, Odoo Enterprise, stacks for staff only or for some regions, cloud servers at Linode, Hetzner, AWS and Contabo, a plan whose own server is bought after the payment and removed with the project, website on its own address, visitor statistics after consent, site ownership files for Google and Bing |
 
 ## Different on purpose
 
@@ -32,7 +32,6 @@ Django, FastAPI, Flask, Node.js and any Dockerfile next to Odoo; MySQL, MariaDB,
 
 ## Where the reference platform is ahead
 
-- A plan with its own server buys that server at the cloud provider by itself after the payment, with a size per plan and provider. Here staff add the server first (Console, Servers); without one, the project cannot be created.
 - It has run on the internet with a real domain, certificates, e-mail and GitHub. This one has not yet run for paying customers.
 - These parts are tested here only against stand-ins, because they need a real account: GitHub App and organizations, Stripe, e-mail delivery, Let's Encrypt, Google Drive, DNS providers, Linode, Hetzner, AWS, Contabo, and the Odoo Enterprise build.
 

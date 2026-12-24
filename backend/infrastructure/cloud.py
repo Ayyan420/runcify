@@ -16,6 +16,7 @@ import base64
 import logging
 import os
 import secrets
+import shlex
 import subprocess
 import time
 from decimal import Decimal
@@ -27,6 +28,7 @@ from django.conf import settings
 log = logging.getLogger(__name__)
 API = "https://api.linode.com/v4"
 SSH_USER = "runcify"
+PROXY_IMAGE = "traefik:v3.6"  # the same as in docker-compose.prod.yml
 
 
 class ProvisioningError(RuntimeError):
@@ -387,6 +389,48 @@ def public_key_for(private_key_path: str) -> str:
     return pub.read_text().strip()
 
 
+def deploy_key_path() -> str:
+    """The private key for new servers: PROVISION_SSH_KEY_PATH, or one made here the first time it is needed."""
+    if settings.PROVISION_SSH_KEY_PATH:
+        return settings.PROVISION_SSH_KEY_PATH
+    path = Path(settings.SERVER_KEYS_DIR) / "runcify_deploy"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        done = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "runcify", "-f", str(path)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        if done.returncode and not path.is_file():
+            raise ProvisioningError(f"Could not make an SSH key in {path.parent}: {done.stderr.decode(errors='replace')[:200]}")
+    return str(path)
+
+
+def proxy_script() -> str:
+    """Starts the web server (Traefik) that receives the visitors of a server, set up like the one in docker-compose.prod.yml."""
+    from decouple import config
+
+    network, resolver = config("DOCKER_PROXY_NETWORK", default="runcify-proxy"), config("TRAEFIK_CERT_RESOLVER", default="letsencrypt")
+    volume, email = config("TRAEFIK_DYNAMIC_VOLUME", default="runcify-traefik-dynamic"), config("ACME_EMAIL", default="")
+    flags = [
+        "--providers.docker=true", "--providers.docker.exposedByDefault=false", f"--providers.docker.network={network}",
+        "--providers.file.directory=/dynamic", "--providers.file.watch=true",
+        "--entrypoints.web.address=:80", "--entrypoints.web.http.redirections.entrypoint.to=websecure", "--entrypoints.websecure.address=:443",
+        "--entrypoints.websecure.transport.respondingTimeouts.readTimeout=0", "--serversTransport.forwardingTimeouts.dialTimeout=1s",
+        f"--certificatesresolvers.{resolver}.acme.email={email}", f"--certificatesresolvers.{resolver}.acme.storage=/letsencrypt/acme.json",
+        f"--certificatesresolvers.{resolver}.acme.httpchallenge.entrypoint=web",
+    ]
+    run = ["docker", "run", "-d", "--name", "runcify-traefik", "--restart", "always", "--network", network, "-p", "80:80", "-p", "443:443",
+           "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", "-v", "runcify_letsencrypt:/letsencrypt", "-v", f"{volume}:/dynamic:ro", PROXY_IMAGE, *flags]
+    q = shlex.quote
+    return (f"set -e; docker network inspect {q(network)} >/dev/null 2>&1 || docker network create {q(network)} >/dev/null; "
+            f"docker rm -f runcify-traefik >/dev/null 2>&1 || true; {shlex.join(run)} >/dev/null")
+
+
+def install_proxy(ip: str, key_path: str, user: str = SSH_USER, port: int = 22) -> None:
+    """Without it nobody can open an app on that server. Safe to run again: certificates are kept in a volume."""
+    cmd = ["ssh", "-p", str(port), *(["-i", key_path, "-o", "IdentitiesOnly=yes"] if key_path else []), "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", f"{user}@{ip}", proxy_script()]
+    done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+    if done.returncode:
+        raise ProvisioningError(f"The web proxy could not be started on {ip}: {done.stderr.decode(errors='replace').strip()[-300:]}")
+
+
 def docker_ready(ip: str, key_path: str) -> bool:
     """True when `docker info` works over SSH as the deploy user."""
     cmd = ["ssh", "-i", key_path, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
@@ -404,11 +448,15 @@ def provision(req, *, sleep=time.sleep, ready=docker_ready, client_factory=None)
 
     if not settings.ALLOW_CLOUD_PROVISIONING:
         raise ProvisioningError("Cloud provisioning is switched off. Set ALLOW_CLOUD_PROVISIONING=True to allow it.")
-    key_path = settings.PROVISION_SSH_KEY_PATH
-    if not key_path:
-        raise ProvisioningError("Set PROVISION_SSH_KEY_PATH to the private key the platform should use for new servers.")
+    key_path = deploy_key_path()
     client = make_client(client_factory or client_class(req.account), token_for(req.account), req.region)
     specs = client.type_specs(req.plan_type)
+    if req.project_id and specs["ram_mb"]:  # checked before anything is bought
+        from infrastructure.dedicated import needed_ram_mb
+
+        need = needed_ram_mb(req.project.subscription.plan)
+        if specs["ram_mb"] < need:
+            raise ProvisioningError(f"{req.plan_type} has {specs['ram_mb']} MB of memory and the plan needs about {need} MB. Nothing was bought. Choose a bigger size on the plan.")
     instance = None
     try:
         req.set_status("creating", "Creating the machine")
@@ -438,6 +486,8 @@ def provision(req, *, sleep=time.sleep, ready=docker_ready, client_factory=None)
         else:
             raise ProvisioningError("Docker was not ready within 10 minutes.")
 
+        req.set_status("installing", "Starting the web proxy")
+        install_proxy(ip, key_path)
         if hasattr(client, "machine_specs"):
             specs = client.machine_specs(instance["id"])
         server = Server.objects.create(
@@ -445,6 +495,7 @@ def provision(req, *, sleep=time.sleep, ready=docker_ready, client_factory=None)
             total_cpu=Decimal(specs["cpu"]), total_ram_mb=specs["ram_mb"], total_disk_gb=specs["disk_gb"],
             monthly_cost_cents=specs["monthly_cents"], command_runner="ssh_docker", ssh_user=SSH_USER, ssh_port=22, ssh_key_path=key_path,
             deployment_engine_ref=req.instance_id, status="active",
+            is_dedicated=bool(req.project_id), dedicated_to_workspace=req.project.workspace if req.project_id else None,
         )
         req.server = server
         req.save(update_fields=["server"])

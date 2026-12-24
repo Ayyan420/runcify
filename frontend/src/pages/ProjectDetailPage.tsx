@@ -2955,6 +2955,14 @@ export function ProjectDetailPage() {
     loadEnvironments();
   }, [id, loadEnvironments]);
 
+  // Its own server is being made: look again now and then, so the page changes by itself when it is ready.
+  const waiting = !!project?.server_setup;
+  useEffect(() => {
+    if (!id || !waiting) return;
+    const timer = window.setInterval(() => { projectsApi.get(id).then(setProject).catch(() => {}); }, 15000);
+    return () => window.clearInterval(timer);
+  }, [id, waiting]);
+
   useEffect(() => {
     if (!id) return;
     const interval = window.setInterval(loadEnvironments, 10000);
@@ -3271,6 +3279,16 @@ export function ProjectDetailPage() {
           <button className="btn btn-sm" onClick={onCheckout} disabled={checkoutLoading} style={{ flexShrink: 0 }}>
             {checkoutLoading ? "Opening checkout…" : "Pay now"}
           </button>
+        </div>
+      )}
+      {project.server_setup && (
+        <div className="card card-pad" role="status" style={{ marginBottom: 16 }}>
+          <strong>{project.server_setup === "delayed" ? "Your server needs a little longer" : "Your own server is being prepared"}</strong>
+          <p className="muted" style={{ margin: "2px 0 0" }}>
+            {project.server_setup === "delayed"
+              ? "Preparing it did not work the first time. We know about it and it is tried again. You do not need to do anything."
+              : "This usually takes about 10 minutes. Your project is deployed by itself when it is ready. You can close this page."}
+          </p>
         </div>
       )}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 4, flexWrap: "wrap" }}>

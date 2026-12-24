@@ -348,6 +348,11 @@ class PlatformConfig(TimestampedModel):
     trial_grace_days = models.PositiveSmallIntegerField(default=7, help_text="Days a stopped project keeps its data after its trial ran out. Then its apps and databases are removed.")
     suspend_after_days = models.PositiveSmallIntegerField(default=14, help_text="Days after a failed payment before the project is stopped. Its data is kept.")
     reminder_days = models.CharField(max_length=60, default="14,7,3,1", help_text="Days before a trial ends on which the customer is reminded, separated by commas.")
+    auto_buy_dedicated_servers = models.BooleanField(
+        "Buy dedicated servers automatically", default=False,
+        help_text="This spends your money. When a customer pays for a plan with its own server, it is ordered at your cloud provider and the project starts on it. When the project is deleted, the server is deleted too. Off: you add the server by hand first.",
+    )
+    max_auto_servers = models.PositiveSmallIntegerField("Most servers bought automatically", default=5, help_text="Never more than this many at the same time. Above it, customers cannot start on such a plan and you get an e-mail.")
     unpaid_start_days = models.PositiveSmallIntegerField(default=7, help_text="A project on a plan without a free trial that nobody pays for is removed after this many days. 0 = never.")
     max_import_gb = models.PositiveSmallIntegerField(default=20, help_text="The biggest database file a customer may upload, in GB (1 to 50).")
     server_alert_percent = models.PositiveSmallIntegerField(default=90, help_text="Staff get an e-mail when a server's CPU, memory or disk stays above this percentage for 15 minutes. 0 = off.")

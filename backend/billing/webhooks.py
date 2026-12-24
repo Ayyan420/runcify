@@ -125,7 +125,7 @@ class PaymentWebhookView(APIView):
         update_fields = ["status", "past_due_at"]
         from billing.tasks import NEEDS_START, start_after_payment
 
-        if sub.status in NEEDS_START:
+        if sub.status in NEEDS_START or sub.pending_plan_id:  # a new plan has other limits, or its own server
             start_after_payment(sub)
         sub.status, sub.past_due_at = "active", None
         # docs/dev/07-billing-state-machine.md: a plan change requested

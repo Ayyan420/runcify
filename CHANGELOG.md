@@ -20,6 +20,7 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
 - Customers confirm their e-mail address before they can create a project, with a "Send it again" button. Works once e-mail sending is set up; switch it off in Admin, Platform configuration.
 - A plan can be for staff only, and a plan can have its own price in a region (Admin, Plans).
 
+- A plan with its own server can buy that server by itself at Linode, Hetzner, AWS or Contabo after the customer paid, and remove it with the project. Off by default. See [cloud provisioning](docs/dev/22-cloud-provisioning.md#servers-that-are-bought-automatically).
 - Customers can pay an invoice written by staff by card, on the Invoices page.
 - Staff can delete an account that has no projects, payment records or invoices.
 - When GitHub refuses, the message says why and what to do.
@@ -40,6 +41,8 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
   - Somebody who had paid by bank transfer could not change to card.
   - After a card subscription ended, the project had no way to pay again: no notice, not in Billing, and no bank transfer.
   - A payment made just after its project was deleted started a subscription. It is now cancelled and staff are told to refund it.
+- An app on an additional server could not be opened, because nothing there received its visitors. New cloud servers now get the web proxy. **For servers you added earlier without one: Admin, Servers, "Install or repair the web proxy".**
+- A customer on a free trial who paid for a bigger plan got its limits only at the next deploy.
 - Deleting a project in the admin panel left its apps running. Projects are deleted in the Console only.
 - The home page showed made-up prices when no plan was public. Now the pricing section and its links are hidden, and the yearly saving is worked out from your plans.
 - A customer on a private or retired plan can change between monthly and yearly payment.

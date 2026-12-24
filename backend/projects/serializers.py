@@ -6,8 +6,9 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from billing.models import Plan, Subscription
-from billing.serializers import SubscriptionSerializer
+from billing.serializers import SubscriptionSerializer, costs_money
 from branding.models import DatabaseOption, PlatformConfig, SourceStack, StackConfig
+from infrastructure import dedicated
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.models import Environment, Domain
 from environments.odoo_config import normalize_odoo_version
@@ -123,12 +124,16 @@ class ProjectListSerializer(serializers.ModelSerializer):
     github_repo_full_name = serializers.SerializerMethodField()
     github_repo_url = serializers.SerializerMethodField()
     stack_label = serializers.CharField(source="source_stack.label", read_only=True, default="")
+    server_setup = serializers.SerializerMethodField(help_text='"" or, while its own server is being made, "preparing" or "delayed".')
+
+    def get_server_setup(self, obj):
+        return dedicated.progress(obj)
 
     class Meta:
         model = Project
         fields = [
             "id", "name", "stack", "stack_label", "stack_version", "edition", "database", "created_at", "subscription",
-            "runtime_config", "current_user_role", "github_repo_full_name", "github_repo_url",
+            "runtime_config", "current_user_role", "github_repo_full_name", "github_repo_url", "server_setup",
         ]
         read_only_fields = fields
 
@@ -212,9 +217,7 @@ class ProjectInvitationCreateSerializer(serializers.Serializer):
         return invitation
 
 
-def must_pay(plan) -> bool:
-    """A free plan (price 0) has nothing to pay."""
-    return bool(plan.price_monthly_cents or plan.price_annual_cents)
+must_pay = costs_money
 
 
 def trial_limit() -> int:
@@ -315,7 +318,7 @@ class ProjectCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
         if plan.staff_only and not (person and person.is_staff):
             raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
-        if data.get("start_trial") and not plan.allow_trial:
+        if data.get("start_trial") and not dedicated.trial_allowed(plan):
             raise serializers.ValidationError({"start_trial": "This plan has no free trial: it must be paid first."})
         owner = self.context["workspace"].owner
         if data.get("start_trial") and must_pay(plan) and not owner.is_staff:
@@ -478,6 +481,12 @@ class ProjectCreateSerializer(serializers.Serializer):
                     for _branch in validated_data["staging_branches"]
                 ]
             except NoCapacityAvailable as exc:
+                region = dedicated.sellable_region(plan, requested_region) if project.subscription.status == "awaiting_payment" else None
+                production_server, staging_servers = None, [None] * len(validated_data["staging_branches"])
+                if region:  # its own server is bought when this project is paid (infrastructure/dedicated.py)
+                    requested_region = region.code
+                else:
+                    raise serializers.ValidationError({"plan_id": [str(exc)]})
                 # docs/dev/13-infrastructure-and-placement.md: fail the
                 # whole creation cleanly (transaction rolls back) rather
                 # than leaving a Project with nowhere to actually run.
@@ -487,7 +496,8 @@ class ProjectCreateSerializer(serializers.Serializer):
                 # through its usual list-normalization, so a plain string
                 # here would silently produce a different error shape for
                 # the same field on the same endpoint.
-                raise serializers.ValidationError({"plan_id": [str(exc)]})
+            project.region_code = requested_region or ""
+            project.save(update_fields=["region_code"])
 
             production = Environment.objects.create(
                 project=project, kind="production", branch=validated_data["default_branch"],

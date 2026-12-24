@@ -135,11 +135,13 @@ services:
       # containers through the host's Docker daemon and routes them via Traefik.
       DOCKER_PROXY_NETWORK: traefik-public
       TRAEFIK_ACCESS_LOG: /proxy-logs/access.log
+      ACME_EMAIL: ${ACME_EMAIL:-}   # for the certificates of servers this platform creates
     volumes:
       - runcify_media:/app/media
       - runcify_private:/app/private_media
       - runcify_backups:/app/backups
       - runcify_proxy_logs:/proxy-logs
+      - runcify_server_keys:/app/server_keys   # the SSH key for servers this platform creates
       # Gives this worker control of the host's Docker. Only the workers and the shell get it, never the web API.
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
@@ -170,6 +172,7 @@ services:
       RUNCIFY_PROCESS: shell
       DOCKER_PROXY_NETWORK: traefik-public
     volumes:
+      - runcify_server_keys:/app/server_keys:ro
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       valkey:
@@ -235,6 +238,7 @@ volumes:
     name: runcify-traefik-dynamic   # the engine writes uploaded certificates here (TRAEFIK_DYNAMIC_VOLUME)
   runcify_private:
   runcify_backups:
+  runcify_server_keys:
 
 networks:
   runcify-internal:

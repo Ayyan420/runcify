@@ -118,7 +118,7 @@ class StripeProvider:
             )
         return price_id
 
-    def change_subscription_plan(self, subscription, new_plan):
+    def change_subscription_plan(self, subscription, new_plan, charge_now=False):
         """
         docs/user/03-deploying-a-project.md self-service "upgrade plan":
         swaps the live Stripe subscription's price and lets Stripe prorate
@@ -132,7 +132,8 @@ class StripeProvider:
         stripe.Subscription.modify(
             subscription.provider_subscription_id,
             items=[{"id": item_id, "price": self._price_id_for_plan(subscription, plan=new_plan)}],
-            proration_behavior="create_prorations",
+            # charge_now: the difference is paid at once, and a refused card changes nothing. Used before a server is bought.
+            **({"proration_behavior": "always_invoice", "payment_behavior": "error_if_incomplete"} if charge_now else {"proration_behavior": "create_prorations"}),
         )
 
     def create_addon_invoice_item(self, subscription, description: str, amount_cents: int):

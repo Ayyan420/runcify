@@ -12,7 +12,7 @@ class NoCapacityAvailable(Exception):
     pass
 
 
-def select_server_for_environment(workspace, plan, kind: str, region: str | None = None) -> Server:
+def select_server_for_environment(workspace, plan, kind: str, region: str | None = None, project=None) -> Server:
     """
     kind is "production" or "staging" -- staging typically needs less RAM,
     so it's picked separately even though both usually land on the same
@@ -29,19 +29,11 @@ def select_server_for_environment(workspace, plan, kind: str, region: str | None
     required_disk_gb = plan.storage_gb
 
     if plan.requires_dedicated_server:
-        server = Server.objects.filter(
-            is_dedicated=True, dedicated_to_workspace=workspace, status="active"
-        ).first()
+        from infrastructure import dedicated
+
+        server = dedicated.server_for(workspace, project)
         if not server:
-            # docs/dev/13-infrastructure-and-placement.md: MVP does not
-            # automate spinning up a new Linode/EC2 instance -- an
-            # Enterprise-tier signup needs a dedicated Server row created
-            # (and the real VM provisioned) by an operator first.
-            raise NoCapacityAvailable(
-                f"Plan '{plan.name}' requires a dedicated server, but no active dedicated "
-                f"server is assigned to this workspace yet. An operator must provision one "
-                f"(see docs/install/) and register it before this project can deploy."
-            )
+            raise NoCapacityAvailable(f"Plan '{plan.name}' runs on its own server, and there is none ready for this project yet. Contact support.")
         return server
 
     candidates = Server.objects.filter(is_dedicated=False, status="active", is_draining=False)

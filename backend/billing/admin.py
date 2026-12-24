@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from billing.models import PlanRegionPrice, CustomInvoice, CustomInvoiceLine, Invoice, Plan, PricingRule, Subscription
+from billing.models import PlanRegionPrice, PlanServerSize, CustomInvoice, CustomInvoiceLine, Invoice, Plan, PricingRule, Subscription
 
 
 @admin.register(PricingRule)
@@ -20,6 +20,12 @@ class PlanRegionPriceInline(admin.TabularInline):
     model = PlanRegionPrice
     extra = 0
     verbose_name_plural = "Prices per region (the whole price there; no row = plan price plus the region's surcharge)"
+
+
+class PlanServerSizeInline(admin.TabularInline):
+    model = PlanServerSize
+    extra = 0
+    verbose_name_plural = "Server size per cloud (only for a plan with its own server that is bought automatically)"
 
 
 @admin.register(Plan)
@@ -50,7 +56,7 @@ class PlanAdmin(admin.ModelAdmin):
         ("Stripe mapping", {"fields": ["stripe_price_monthly_id", "stripe_price_annual_id"]}),
     ]
     actions = [recalculate_prices]
-    inlines = [PlanRegionPriceInline]
+    inlines = [PlanRegionPriceInline, PlanServerSizeInline]
     readonly_fields = ["sizing_preview"]
     filter_horizontal = ["regions"]
     search_fields = ["name", "stack"]

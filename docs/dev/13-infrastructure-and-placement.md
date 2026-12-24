@@ -51,11 +51,11 @@ lands on:
 
 - **`Plan.requires_dedicated_server = True`** (Enterprise tier): find the
   `Server` where `is_dedicated=True` and `dedicated_to_workspace` matches
-  this customer's workspace. If none exists, project creation fails with a
-  clear 400 — **Runcify does not automatically provision a new VM.** An
-  operator has to stand up the dedicated server and register it here
-  first. This is intentional: automating real-money cloud provisioning is
-  a much bigger, riskier piece of work than this MVP scope covers.
+  this customer's workspace. If none exists, the server is bought
+  after the first payment when that is switched on (see
+  [cloud provisioning](22-cloud-provisioning.md#servers-that-are-bought-automatically)).
+  Otherwise project creation fails with a clear 400, and an operator has to
+  add the server first.
 - **Otherwise** (shared pool): scan all `Server` rows with
   `is_dedicated=False, status="active"`, and pick whichever has the most
   free RAM that still fits the plan's requirement
@@ -86,8 +86,7 @@ internal infrastructure map.
 
 ## What this does not do yet
 
-- No automated cloud provisioning (spinning up a new Linode/EC2 instance
-  via their API when capacity runs low) — a human registers new `Server`
+- No automatic new *shared* server when capacity runs low — a human registers new `Server`
   rows after manually provisioning the machine.
 - No CPU-overcommit-aware placement — only RAM is checked against actual
   usage; CPU headroom is assumed fine at MVP scale.

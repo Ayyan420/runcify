@@ -11,7 +11,8 @@ from projects.roles import ADMIN_ROLES
 from billing.models import Invoice, Plan, Subscription
 from billing.providers.registry import card_provider_slug, get_provider
 from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
-from infrastructure.models import Server, min_free_disk_percent
+from infrastructure import dedicated
+from infrastructure.models import min_free_disk_percent
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,16 @@ class SubscriptionCheckoutView(APIView):
         return Response({"checkout_url": session.checkout_url, "provider_session_id": session.provider_session_id})
 
 
+def _project_region(project):
+    from environments.views import _project_region as region
+
+    return region(project)
+
+
+def _no_dedicated_server(plan):
+    return Response({"error": {"code": "no_dedicated_server", "message": f"'{plan.name}' runs on its own server, and there is none ready for this project yet. Contact support."}}, status=409)
+
+
 class SubscriptionChangePlanView(APIView):
     """
     PATCH /billing/subscriptions/{id}/change-plan/ -- self-service plan
@@ -281,29 +292,18 @@ class SubscriptionChangePlanView(APIView):
             dedicated_server = None
             needs_dedicated_migration = False
             if new_plan.requires_dedicated_server:
-                dedicated_server = Server.objects.filter(
-                    is_dedicated=True, dedicated_to_workspace=subscription.project.workspace, status="active"
-                ).first()
+                dedicated_server = dedicated.server_for(subscription.project.workspace, subscription.project)
                 if not dedicated_server:
-                    return Response(
-                        {
-                            "error": {
-                                "code": "no_dedicated_server",
-                                "message": (
-                                    f"'{new_plan.name}' requires a dedicated server, but none is assigned to this "
-                                    "workspace yet. An operator must provision one and register it before this "
-                                    "upgrade can complete."
-                                ),
-                            }
-                        },
-                        status=409,
-                    )
-                needs_dedicated_migration = not production or production.server_id != dedicated_server.id
+                    if subscription.status != "active":
+                        return Response({"error": {"code": "pay_first", "message": "Pay the open invoice first. Then you can change to a plan with its own server."}}, status=409)
+                    if not dedicated.sellable_region(new_plan, _project_region(subscription.project)):
+                        return _no_dedicated_server(new_plan)
+                needs_dedicated_migration = bool(dedicated_server) and (not production or production.server_id != dedicated_server.id)
 
             try:
                 provider = get_provider(card_provider_slug(subscription))
                 subscription.billing_period = billing_period
-                provider.change_subscription_plan(subscription, new_plan)
+                provider.change_subscription_plan(subscription, new_plan, charge_now=new_plan.requires_dedicated_server and not dedicated_server)
             except Exception as exc:
                 return Response(
                     {"error": {"code": "plan_change_failed", "message": str(exc)}},
@@ -337,6 +337,9 @@ class SubscriptionChangePlanView(APIView):
                 redeploy_project_environments(subscription)
             return Response({"changed": True, "checkout_required": False, "plan_id": str(new_plan.id), "plan_name": new_plan.name})
 
+        if new_plan.requires_dedicated_server and not dedicated.server_for(subscription.project.workspace, subscription.project) \
+                and not dedicated.sellable_region(new_plan, _project_region(subscription.project)):
+            return _no_dedicated_server(new_plan)
         subscription.pending_plan = new_plan
         subscription.pending_billing_period = billing_period
         subscription.save(update_fields=["pending_plan", "pending_billing_period"])

@@ -220,6 +220,21 @@ class Plan(TimestampedModel):
         return self.price_monthly_cents, self.price_annual_cents
 
 
+class PlanServerSize(models.Model):
+    """The machine a plan with its own server gets, one row per cloud provider."""
+
+    PROVIDERS = [("linode", "Linode"), ("hetzner", "Hetzner"), ("aws_ec2", "AWS EC2"), ("contabo", "Contabo")]
+    plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="server_sizes")
+    provider = models.CharField(max_length=30, choices=PROVIDERS)
+    size = models.CharField(max_length=60, help_text="The provider's own name: g6-standard-4 (Linode), cpx31 (Hetzner), t3.large (AWS), V45 (Contabo). It needs the memory of production and all included stagings, plus about 1 GB. AWS machines get a 40 GB disk.")
+
+    class Meta:
+        unique_together = [("plan", "provider")]
+
+    def __str__(self):
+        return f"{self.plan} at {self.get_provider_display()}: {self.size}"
+
+
 class PlanRegionPrice(models.Model):
     """The whole price of a plan in one region. Without a row: the plan price plus the region's surcharge."""
 

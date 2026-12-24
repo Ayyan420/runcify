@@ -302,7 +302,8 @@ ALLOW_CLOUD_PROVISIONING = config("ALLOW_CLOUD_PROVISIONING", default=False, cas
 # Weekly whole-server snapshots of cloud-provisioned servers (costs provider storage); keeps the newest AUTO_SNAPSHOT_KEEP per server.
 AUTO_SERVER_SNAPSHOTS = config("AUTO_SERVER_SNAPSHOTS", default=False, cast=bool)
 AUTO_SNAPSHOT_KEEP = config("AUTO_SNAPSHOT_KEEP", default=3, cast=int)
-PROVISION_SSH_KEY_PATH = config("PROVISION_SSH_KEY_PATH", default="")  # private key; its .pub is installed on new servers
+PROVISION_SSH_KEY_PATH = config("PROVISION_SSH_KEY_PATH", default="")  # private key; its .pub is installed on new servers. Empty = one is made in SERVER_KEYS_DIR.
+SERVER_KEYS_DIR = config("SERVER_KEYS_DIR", default=str(BASE_DIR / "server_keys"))
 
 # Free environment addresses are <name>.<this domain> unless Branding sets its own.
 DEFAULT_ENVIRONMENT_DOMAIN = config("DEFAULT_ENVIRONMENT_DOMAIN", default="apps.example.com")

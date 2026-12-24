@@ -17,7 +17,7 @@ A **Plan** is what a customer buys for one project: production size, staging siz
 - **Featured** and **Features text**: highlight a plan on the pricing table and write its bullet points (one per line). Empty features text writes the list from the plan's numbers.
 - **Regions**: where the plan can be bought. Empty means everywhere.
 - **Max extra RAM / storage / staging**: how far a customer can dial add-ons up. 0 means not offered.
-- **Requires dedicated server**: each project on the plan gets its own server.
+- **Requires dedicated server**: each project on the plan gets its own server. You add it by hand, or it is [bought automatically](../dev/22-cloud-provisioning.md#servers-that-are-bought-automatically) after the payment.
 
 ## Prices
 

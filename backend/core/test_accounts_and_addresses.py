@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
+from accounts.mfa import login_as_verified_staff
 from core.ip import client_ip_from_headers
 from core.otp import OTP_MAX_ATTEMPTS, generate_otp, verify_otp
 from core.test_eusol_gaps import Base
@@ -36,8 +37,9 @@ class DeleteUserTests(Base):
         self.assertEqual(invite.invited_by, self.owner)
 
     def test_the_admin_panel_does_not_delete_a_project_that_is_still_running(self):
-        self.client.force_login(self.staff)
-        self.assertEqual(self.client.post(f"/admin/projects/project/{self.project.id}/delete/", {"post": "yes"}).status_code // 100 == 2, False)
+        login_as_verified_staff(self.client, self.staff)
+        self.assertEqual(self.client.get(f"/admin/projects/project/{self.project.id}/change/").status_code, 200)
+        self.assertEqual(self.client.post(f"/admin/projects/project/{self.project.id}/delete/", {"post": "yes"}).status_code, 403)
         self.assertTrue(type(self.project).objects.filter(pk=self.project.pk).exists())
 
 

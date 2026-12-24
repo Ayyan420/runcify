@@ -162,6 +162,8 @@ export interface Project {
   current_user_role: "owner" | "manager" | "admin" | "developer" | "tester" | "billing_viewer" | "viewer" | null;
   github_repo_full_name: string;
   github_repo_url: string;
+  /** While the project's own server is being made: "preparing" or "delayed". */
+  server_setup?: "" | "preparing" | "delayed";
 }
 
 export interface ProjectRuntimeConfig {

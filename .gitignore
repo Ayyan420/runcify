@@ -36,3 +36,4 @@ backend/private_media/
 *private-key*
 personal_access_token*
 update.log
+/backend/server_keys/

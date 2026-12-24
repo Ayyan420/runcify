@@ -116,13 +116,48 @@ def provision_server(request_id: str) -> None:
     from infrastructure import cloud
     from infrastructure.models import ServerProvisionRequest
 
-    req = ServerProvisionRequest.objects.select_related("account").get(pk=request_id)
-    if req.status != "queued":
+    # Taken in one step: a message that is delivered twice must not buy two machines.
+    if not ServerProvisionRequest.objects.filter(pk=request_id, status="queued").update(status="creating", updated_at=timezone.now()):
         return
+    req = ServerProvisionRequest.objects.select_related("account", "project").get(pk=request_id)
     try:
         cloud.provision(req)
-    except Exception:
-        pass  # the reason is already stored on the request, and cleanup done
+    except Exception as exc:  # noqa: BLE001
+        if req.status != "failed":  # stopped before a machine existed; otherwise the reason is stored already and the machine cleaned up
+            req.set_status("failed", str(exc)[:900])
+    if req.project_id:
+        from infrastructure import dedicated
+
+        dedicated.server_ready(req) if req.status == "ready" else dedicated.server_failed(req)
+
+
+@shared_task
+def install_server_proxy(server_id: str) -> None:
+    from audit.models import record
+    from infrastructure import cloud
+
+    server = Server.objects.get(pk=server_id)
+    try:
+        cloud.install_proxy(server.hostname_or_ip, server.ssh_key_path, server.ssh_user, server.ssh_port)
+        result = "The web proxy runs."
+    except Exception as exc:  # noqa: BLE001
+        result = str(exc)[:300]
+    record("server.proxy_installed", server, result=result)
+
+
+@shared_task
+def check_dedicated_servers() -> None:
+    from infrastructure import dedicated
+
+    dedicated.check()
+
+
+@shared_task
+def release_dedicated_server(project_id: str) -> None:
+    from infrastructure import dedicated
+    from projects.models import Project
+
+    dedicated.release(Project.objects.get(pk=project_id))
 
 
 @shared_task

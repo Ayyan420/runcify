@@ -58,6 +58,19 @@ class ServerAdmin(admin.ModelAdmin):
         n = queryset.update(is_draining=False)
         self.message_user(request, f"{n} server(s) accept new environments again.")
 
+    @admin.action(description="Install or repair the web proxy (SSH servers): without it nobody can open an app there")
+    def set_up_proxy(self, request, queryset):
+        from django.contrib import messages
+
+        from infrastructure.tasks import install_server_proxy
+
+        for server in queryset:
+            if server.command_runner != "ssh_docker" or not server.ssh_user:
+                self.message_user(request, f"{server.name}: only for servers that are reached over SSH.", messages.WARNING)
+                continue
+            install_server_proxy.delay(str(server.pk))
+            self.message_user(request, f"{server.name}: started. The result is in the audit log.", messages.SUCCESS)
+
     @admin.action(description="Take a whole-server snapshot (cloud-provisioned servers)")
     def take_snapshot(self, request, queryset):
         from django.contrib import messages
@@ -186,10 +199,10 @@ class IntegrationCredentialAdmin(admin.ModelAdmin):
 class ServerProvisionRequestAdmin(admin.ModelAdmin):
     """Add a request to create a cloud server. Needs ALLOW_CLOUD_PROVISIONING=True and a worker running."""
 
-    list_display = ["name", "account", "region", "plan_type", "status", "server", "created_at"]
+    list_display = ["name", "project", "account", "region", "plan_type", "status", "server", "created_at"]
     list_filter = ["status", "account"]
-    readonly_fields = ["status", "detail", "instance_id", "server"]
-    fields = ["account", "name", "region", "region_code", "plan_type", "status", "detail", "instance_id", "server"]
+    readonly_fields = ["project", "status", "detail", "instance_id", "server"]
+    fields = ["project", "account", "name", "region", "region_code", "plan_type", "status", "detail", "instance_id", "server"]
     actions = ["destroy_selected"]
 
     def get_readonly_fields(self, request, obj=None):

@@ -6,7 +6,19 @@ from billing.pricing import rule_price as _rule_price
 from branding.models import PlatformConfig
 
 
+def costs_money(plan) -> bool:
+    """A free plan (price 0) has nothing to pay."""
+    return bool(plan.price_monthly_cents or plan.price_annual_cents)
+
+
 class PlanSerializer(serializers.ModelSerializer):
+    allow_trial = serializers.SerializerMethodField(help_text="False when it must be paid before it starts.")
+
+    def get_allow_trial(self, obj) -> bool:
+        from infrastructure import dedicated
+
+        return dedicated.trial_allowed(obj)
+
     currency_code = serializers.SerializerMethodField()
     extra_staging_monthly_cents = serializers.SerializerMethodField()
     extra_staging_annual_cents = serializers.SerializerMethodField()

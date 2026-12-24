@@ -1,11 +1,29 @@
 import tempfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest import addModuleCleanup
+from unittest.mock import Mock, patch
 
 from django.test import TestCase, override_settings
 
 from infrastructure import cloud
 from infrastructure.models import CloudProviderAccount, IntegrationCredential, Server, ServerProvisionRequest
+
+
+def setUpModule():
+    """No test connects to a server; ProxyTests looks at the command itself."""
+    proxy = patch("infrastructure.cloud.install_proxy")
+    proxy.start()
+    addModuleCleanup(proxy.stop)
+
+
+class ProxyTests(TestCase):
+    def test_the_web_proxy_is_set_up_like_the_one_on_the_main_server(self):
+        script = cloud.proxy_script()
+        compose = (Path(__file__).resolve().parents[2] / "docker-compose.prod.yml").read_text()
+        self.assertIn(f"image: {cloud.PROXY_IMAGE}\n", compose)
+        for flag in ("--providers.file.directory=/dynamic", "--entrypoints.websecure.address=:443", "acme.httpchallenge.entrypoint=web", "--serversTransport.forwardingTimeouts.dialTimeout=1s"):
+            self.assertIn(flag, script)
+            self.assertIn(flag, compose)
 
 
 class FakeLinode:
@@ -69,14 +87,17 @@ class ProvisionTests(TestCase):
         self.assertIn("deleted", self.req.detail)
         self.assertFalse(Server.objects.filter(name="eu-1").exists())
 
-    def test_off_by_default_and_needs_a_key(self):
+    def test_off_by_default(self):
         with override_settings(ALLOW_CLOUD_PROVISIONING=False):
             with self.assertRaisesMessage(cloud.ProvisioningError, "switched off"):
                 self._run()
-        with override_settings(PROVISION_SSH_KEY_PATH=""):
-            with self.assertRaisesMessage(cloud.ProvisioningError, "PROVISION_SSH_KEY_PATH"):
-                self._run()
         self.assertEqual(FakeLinode.instances_created, [])  # nothing was bought
+
+    def test_a_key_is_made_when_none_is_given(self):
+        with override_settings(PROVISION_SSH_KEY_PATH="", SERVER_KEYS_DIR=self.dir + "/keys"):
+            path = cloud.deploy_key_path()
+            self.assertEqual((Path(path).stat().st_mode & 0o777, cloud.deploy_key_path()), (0o600, path))
+            self.assertTrue(cloud.public_key_for(path).startswith("ssh-ed25519 "))
 
     def test_token_comes_from_env_ref_or_encrypted_credential(self):
         self.assertEqual(cloud.token_for(self.account), "tok")
