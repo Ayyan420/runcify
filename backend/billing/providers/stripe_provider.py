@@ -86,6 +86,13 @@ class StripeProvider:
         ends = [found.get("current_period_end") or 0] + [item.get("current_period_end") or 0 for item in found["items"]["data"]]
         return datetime.fromtimestamp(max(ends), UTC) if any(ends) else None
 
+    def cancel_subscription(self, provider_subscription_id: str) -> None:
+        try:
+            stripe.Subscription.cancel(provider_subscription_id)
+        except stripe.InvalidRequestError as exc:
+            if exc.code != "resource_missing":
+                raise
+
     def _price_id_for_plan(self, subscription, plan=None, billing_period=None) -> str:
         plan = plan or subscription.plan
         billing_period = billing_period or subscription.billing_period

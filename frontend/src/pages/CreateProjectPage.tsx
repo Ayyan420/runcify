@@ -732,8 +732,8 @@ export function CreateProjectPage() {
 
             {githubStatus !== "connected" && (
               <div className="card card-pad" style={{ marginBottom: 10 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
-                  <div>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                  <div style={{ flex: "1 1 240px" }}>
                     <div style={{ fontWeight: 700, marginBottom: 3 }}>GitHub App connection</div>
                     <p className="muted">Choose at GitHub which repositories may be deployed here. You then pick one from a list. Nothing else on your account can be read.</p>
                   </div>

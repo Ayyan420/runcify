@@ -235,6 +235,11 @@ def delete_project(instance, actor, **detail):
         environment.status = "stopped"
         environment.save(update_fields=["status"])
     instance.soft_delete()
+    from billing.tasks import stop_charging_later
+
+    sub = getattr(instance, "subscription", None)
+    if sub:
+        stop_charging_later(sub.payment_provider, sub.provider_subscription_id)
     record("project.deleted", instance, actor=actor, **detail)
 
 

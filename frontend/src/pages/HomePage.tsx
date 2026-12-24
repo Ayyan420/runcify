@@ -368,6 +368,9 @@ export function HomePage() {
   };
 
   // Pricing calculation: every number comes from the plan the operator set up (and the unit prices behind it), nothing is hard-coded.
+  // No public plan (none yet, or all are for staff only): no prices, and no links that lead to them.
+  const hasPlans = !!plans && plans.length > 0;
+  const annualSaving = Math.max(0, ...(plans ?? []).map((p) => (p.price_monthly_cents > 0 ? Math.round(100 - (100 * p.price_annual_cents) / (12 * p.price_monthly_cents)) : 0)));
   const calcPlan = useMemo(() => (plans && plans.length ? plans.find((p) => p.id === calcPlanId) ?? plans[0] : null), [plans, calcPlanId]);
   const currencySymbol = useMemo(() => {
     const code = calcPlan?.currency_code || "USD";
@@ -448,7 +451,7 @@ export function HomePage() {
             <a href="#staging-refresh">Staging Refresh</a>
             <a href="#features">Features</a>
             {brand.comparison.rows.length > 0 && <a href="#comparison">Compare</a>}
-            <a href="#pricing">Pricing</a>
+            {hasPlans && <a href="#pricing">Pricing</a>}
             <a href="#faq">FAQ</a>
           </nav>
 
@@ -508,9 +511,11 @@ export function HomePage() {
                 Platform Comparison
               </a>
             )}
-            <a href="#pricing" onClick={() => setMobileNavOpen(false)}>
-              Pricing &amp; Calculator
-            </a>
+            {hasPlans && (
+              <a href="#pricing" onClick={() => setMobileNavOpen(false)}>
+                Pricing &amp; Calculator
+              </a>
+            )}
             <a href="#faq" onClick={() => setMobileNavOpen(false)}>
               FAQ
             </a>
@@ -1492,6 +1497,7 @@ export function HomePage() {
         )}
 
         {/* ================= DYNAMIC PRICING & CALCULATOR ================= */}
+        {hasPlans && (
         <section id="pricing" className="public-section">
           <Reveal>
             <div className="public-section-head">
@@ -1501,7 +1507,7 @@ export function HomePage() {
               </div>
               <h2>Simple, Resource-Based Pricing Per Project</h2>
               <p>
-                Every plan includes a {brand.trial_days}-day unrestricted free trial. Add extra staging environments, RAM, or storage dynamically.
+                {(plans ?? []).every((p) => p.allow_trial !== false) ? <>Every plan includes a {brand.trial_days}-day free trial. </> : null}Add extra staging environments, RAM, or storage dynamically.
               </p>
             </div>
           </Reveal>
@@ -1521,15 +1527,14 @@ export function HomePage() {
                 className={pricingPeriod === "annual" ? "active" : ""}
                 onClick={() => setPricingPeriod("annual")}
               >
-                Annual Billing <span className="pricing-save">Save ~17%</span>
+                Annual Billing{annualSaving > 0 && <> <span className="pricing-save">Save {plans && plans.length > 1 ? "up to " : ""}{annualSaving}%</span></>}
               </button>
             </div>
           </Reveal>
 
           {/* Pricing Cards Grid */}
           <div className="pricing-grid">
-            {plans && plans.length > 0 ? (
-              plans.map((plan, i) => {
+            {(plans ?? []).map((plan, i) => {
                 const priceCents = pricingPeriod === "monthly" ? plan.price_monthly_cents : plan.price_annual_cents;
                 const anyFeatured = plans.some((x) => x.is_featured);
                 const featured = anyFeatured ? !!plan.is_featured : i === Math.floor((plans.length - 1) / 2);
@@ -1571,75 +1576,11 @@ export function HomePage() {
                     </ul>
 
                     <Link to="/signup" className={`btn ${featured ? "btn-primary-glow" : "btn-secondary"}`} style={{ justifyContent: "center", marginTop: "auto" }}>
-                      Start {brand.trial_days}-Day Trial
+                      {plan.allow_trial === false ? "Get started" : `Start ${brand.trial_days}-Day Trial`}
                     </Link>
                   </Reveal>
                 );
-              })
-            ) : (
-              // Fallback default tiers if backend plans API is loading
-              [
-                {
-                  name: "Starter",
-                  sub: "For single apps & dev teams",
-                  priceMonthly: 2900,
-                  priceAnnual: 2400,
-                  cpu: "1 vCPU",
-                  ram: "2 GB",
-                  staging: "1 Staging",
-                  storage: "25 GB",
-                  backups: "Daily backups (7-day retention)",
-                  featured: false,
-                },
-                {
-                  name: "Professional",
-                  sub: "For production Odoo & SaaS apps",
-                  priceMonthly: 5900,
-                  priceAnnual: 4900,
-                  cpu: "2 vCPU",
-                  ram: "4 GB",
-                  staging: "2 Staging environments",
-                  storage: "60 GB",
-                  backups: "Twice daily backups (14-day retention)",
-                  featured: true,
-                },
-                {
-                  name: "Dedicated Enterprise",
-                  sub: "For high-concurrency client workloads",
-                  priceMonthly: 12900,
-                  priceAnnual: 10900,
-                  cpu: "4 vCPU",
-                  ram: "8 GB",
-                  staging: "4 Staging environments",
-                  storage: "150 GB",
-                  backups: "Hourly backups (30-day retention)",
-                  featured: false,
-                },
-              ].map((tier) => {
-                const price = pricingPeriod === "monthly" ? tier.priceMonthly : tier.priceAnnual;
-                return (
-                  <Reveal key={tier.name} className={`card pricing-card ${tier.featured ? "featured" : ""}`}>
-                    {tier.featured && <span className="pricing-badge">Most Popular</span>}
-                    <h3>{tier.name}</h3>
-                    <div className="pricing-sub">{tier.sub}</div>
-                    <div className="pricing-price">
-                      {formatPrice(price, "USD")}
-                      <span> / {pricingPeriod === "monthly" ? "mo" : "yr"}</span>
-                    </div>
-                    <ul className="pricing-list">
-                      <li><Check size={16} /><span>{tier.cpu} · {tier.ram} RAM</span></li>
-                      <li><Check size={16} /><span>{tier.staging}</span></li>
-                      <li><Check size={16} /><span>{tier.storage} NVMe Storage</span></li>
-                      <li><Check size={16} /><span>{tier.backups}</span></li>
-                      <li><Check size={16} /><span>Restricted audited SSH access</span></li>
-                    </ul>
-                    <Link to="/signup" className={`btn ${tier.featured ? "btn-primary-glow" : "btn-secondary"}`} style={{ justifyContent: "center", marginTop: "auto" }}>
-                      Start {brand.trial_days}-Day Trial
-                    </Link>
-                  </Reveal>
-                );
-              })
-            )}
+              })}
           </div>
 
           {/* ================= DYNAMIC ADDON CALCULATOR ================= */}
@@ -1740,6 +1681,7 @@ export function HomePage() {
             </div>
           </Reveal>
         </section>
+        )}
 
         {/* ================= FAQ ACCORDION ================= */}
         <section id="faq" className="public-section alt">
@@ -2011,7 +1953,7 @@ export function HomePage() {
 
           {brand.footer_links && brand.footer_links.length > 0 ? (
             Object.entries(
-              brand.footer_links.reduce<Record<string, typeof brand.footer_links>>((acc, l) => {
+              brand.footer_links.filter((l) => hasPlans || !l.url.endsWith("#pricing")).reduce<Record<string, typeof brand.footer_links>>((acc, l) => {
                 (acc[l.group] ||= []).push(l);
                 return acc;
               }, {})
@@ -2036,7 +1978,7 @@ export function HomePage() {
             <a href="#odoo-editions">Odoo Editions</a>
             <a href="#staging-refresh">Staging Refresh</a>
             {brand.comparison.rows.length > 0 && <a href="#comparison">Platform Comparison</a>}
-            <a href="#pricing">Pricing &amp; Calculator</a>
+            {hasPlans && <a href="#pricing">Pricing &amp; Calculator</a>}
             <Link to="/signup">Start Free Trial</Link>
           </div>
 

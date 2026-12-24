@@ -12,6 +12,7 @@ normalized ProviderEvent shape, not a Stripe-specific payload.
 
 import logging
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import permissions
 from rest_framework.response import Response
@@ -19,8 +20,10 @@ from rest_framework.views import APIView
 
 from billing.models import Invoice, ProcessedWebhookEvent, Subscription
 from billing.providers.base import ProviderEvent
+from branding.email_delivery import send_platform_email
 from notifications.utils import notify_project
 from billing.providers.registry import get_provider
+from billing.tasks import billing_addresses, stop_charging_later, stop_environments
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,15 @@ class PaymentWebhookView(APIView):
             logger.exception("Payment webhook verification failed for provider=%s", provider)
             return Response({"error": {"code": "invalid_signature", "message": ""}}, status=400)
 
+        try:
+            # All or nothing: when applying it fails, the "seen" mark goes too, so the provider's next try is not taken for a duplicate.
+            with transaction.atomic():
+                return self._apply(provider, event)
+        except Exception:
+            logger.exception("Payment event %s could not be applied", event.event_id)
+            return Response({"error": {"code": "not_applied", "message": "Send it again."}}, status=500)
+
+    def _apply(self, provider, event):
         # Idempotency guard -- providers retry delivery.
         _, created = ProcessedWebhookEvent.objects.get_or_create(
             event_key=f"{provider}:{event.event_id}"
@@ -67,6 +79,8 @@ class PaymentWebhookView(APIView):
                 payment_provider=provider, id=event.client_reference_id
             ).first()
             if subscription:
+                if subscription.provider_subscription_id:  # paid again with a new one: the old one must not be charged as well
+                    stop_charging_later(provider, subscription.provider_subscription_id)
                 subscription.provider_subscription_id = event.provider_subscription_id
                 subscription.provider_customer_id = event.provider_customer_id or subscription.provider_customer_id
                 subscription.save(update_fields=["provider_subscription_id", "provider_customer_id"])
@@ -151,3 +165,10 @@ class PaymentWebhookView(APIView):
     def _on_subscription_deleted(self, sub: Subscription, event: ProviderEvent):
         sub.status = "cancelled"
         sub.save(update_fields=["status"])
+        if sub.project.deleted_at:
+            return
+        transaction.on_commit(lambda: stop_environments(sub))  # nobody pays for it any more; its data is kept
+        title, message = "Your subscription has ended", f"{sub.project.name} is stopped because its card subscription ended. Your data is kept. Open Billing and pay to start it again."
+        notify_project(sub.project, "subscription_expired", title, message, severity="critical")
+        for address in billing_addresses(sub.project):
+            send_platform_email(address, title, message)

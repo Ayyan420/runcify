@@ -9,7 +9,8 @@ active --(payment fails)--> past_due
 past_due --(payment succeeds)--> active
 past_due --(grace period elapses, still unpaid)--> grace --> suspended
 suspended --(payment succeeds)--> active
-active/suspended --(customer or you cancels)--> cancelled
+active/suspended --(the card subscription ends)--> cancelled
+cancelled --(pays again)--> active
 ```
 
 Rules:
@@ -21,6 +22,13 @@ Rules:
   processed events by Stripe's event ID in a small `ProcessedWebhookEvent`
   table; if you've seen the ID before, acknowledge 200 and do nothing else.
   This prevents duplicate subscriptions/invoices from retried deliveries.
+  The mark and the change are saved together: if applying an event fails, the
+  answer is 500 and the next delivery is handled as new.
+- **Never charge for something that is gone.** Deleting a project ends its card
+  subscription (`billing.tasks.stop_charging`), and so does paying again with a
+  new one. The nightly job tries again for deleted projects and e-mails staff
+  while one cannot be ended.
+- **`cancelled` stops the apps and keeps the data.** Paying again starts them.
 - **Recheck status immediately before any destructive action.** The nightly
   expiry job (below) must re-fetch the Subscription's current status right
   before purging, not rely on a status it read hours earlier — a payment

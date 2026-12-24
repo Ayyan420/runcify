@@ -26,6 +26,13 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
   - Add-ons on a card were charged for the first period only, and at the monthly price for people who pay yearly.
   - Renewals and failed cards were not noticed with Stripe's message format of March 2025 and later.
   - A refused card for an add-on could be collected later although the add-on was not given.
+- Card payments. **If you take cards, look in your Stripe dashboard for subscriptions of projects that were deleted.** The nightly job now ends the ones it finds.
+  - Deleting a project did not end its card subscription, so the card was still charged.
+  - When a card subscription ended, the apps kept running unpaid. They now stop, the data is kept, and paying again starts them.
+  - Paying again after a failed card left the old subscription running next to the new one.
+  - A payment message that failed half way was skipped as a duplicate when Stripe sent it again.
+- The home page showed made-up prices when no plan was public. Now the pricing section and its links are hidden, and the yearly saving is worked out from your plans.
+- A customer on a private or retired plan can change between monthly and yearly payment.
 - Signing up no longer fails when the mail server is down.
 - A push deploys every project that uses the repository (a clone was never updated), and a push without a commit message no longer fails.
 

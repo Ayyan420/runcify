@@ -127,6 +127,8 @@ class SubscriptionCheckoutView(APIView):
             Subscription.objects.for_user(request.user).select_related("plan", "project"),
             id=subscription_id,
         )
+        if subscription.status == "active" and subscription.provider_subscription_id:
+            return Response({"error": {"code": "already_paid", "message": "This project is already paid by card. Change its plan instead: a second checkout would charge you twice."}}, status=409)
         provider_slug = subscription.payment_provider or "stripe"
         try:
             provider = get_provider(provider_slug)
@@ -177,8 +179,9 @@ class SubscriptionChangePlanView(APIView):
 
         serializer = ChangePlanSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        new_plan = generics.get_object_or_404(Plan, id=serializer.validated_data["plan_id"], is_active=True)
-        if new_plan.staff_only and not request.user.is_staff:
+        new_plan = generics.get_object_or_404(Plan, id=serializer.validated_data["plan_id"])
+        own = new_plan.pk == subscription.plan_id  # a private or retired plan stays open to the customer who is on it, for example to pay yearly
+        if not own and not (new_plan.is_active and (request.user.is_staff or not new_plan.staff_only)):
             return Response({"error": {"code": "not_found", "message": "This plan is not available."}}, status=404)
 
         if new_plan.stack not in ["any", subscription.project.stack]:

@@ -53,7 +53,7 @@ class PricingTests(Base):
         self.assertEqual([c.kwargs["amount_cents"] for c in item.call_args_list], [7400, 7400])
 
 
-class StripeMessageTests(Base):
+class StripeBase(Base):
     def send(self, kind, obj, event_id="evt"):
         fake = {"id": event_id, "type": kind, "data": {"object": mock.Mock(to_dict=lambda: obj)}}
         with mock.patch("stripe.Webhook.construct_event", return_value=fake):
@@ -68,6 +68,8 @@ class StripeMessageTests(Base):
     def invoice(self, end, **kw):
         return {"id": "in_1", "amount_paid": 1000, "parent": {"subscription_details": {"subscription": "sub_9"}}, "lines": {"data": [{"period": {"end": 5}}, {"period": {"end": end}}]}, **kw}
 
+
+class StripeMessageTests(StripeBase):
     def test_a_renewal_in_stripes_current_format_is_recorded_with_its_period(self):
         self.send("invoice.paid", self.invoice(1830000000))
         self.sub.refresh_from_db()

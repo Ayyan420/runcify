@@ -5,9 +5,11 @@ before acting, per the "recheck status right before purging" rule -- a
 payment that lands in the gap must win the race.
 """
 
+import logging
 from datetime import timedelta
 
 from celery import shared_task
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 
 from audit.models import record
@@ -17,6 +19,8 @@ from branding.email_delivery import send_platform_email
 from deployment_engine.adapter import get_engine
 from notifications.models import Notification
 from notifications.utils import notify_project
+
+logger = logging.getLogger(__name__)
 
 
 def _setting(name: str, default):
@@ -50,7 +54,57 @@ def start_after_payment(sub: Subscription) -> None:
     transaction.on_commit(lambda: redeploy_project_environments(sub))
 
 
-NEEDS_START = ("awaiting_payment", "expired", "suspended")
+NEEDS_START = ("awaiting_payment", "expired", "suspended", "cancelled")
+
+
+@shared_task
+def stop_charging(provider: str, provider_subscription_id: str) -> bool:
+    """End a card subscription that must not be charged any more."""
+    try:
+        get_provider(provider).cancel_subscription(provider_subscription_id)
+    except Exception:
+        logger.exception("Could not cancel the %s subscription %s", provider, provider_subscription_id)
+        return False
+    return True
+
+
+def stop_charging_later(provider: str, provider_subscription_id: str) -> None:
+    from django.db import transaction
+
+    def go():
+        try:
+            stop_charging.delay(provider, provider_subscription_id)
+        except Exception:
+            logger.exception("Could not queue the cancellation of %s", provider_subscription_id)
+
+    if provider_subscription_id:
+        transaction.on_commit(go)
+
+
+def _stop_charging_deleted_projects():
+    """The nightly safety net: a deleted project whose card subscription could not be ended when it was deleted. Staff hear about one that still cannot."""
+    for sub in Subscription.objects.filter(project__deleted_at__isnull=False).exclude(provider_subscription_id="").exclude(status="cancelled").select_related("project"):
+        if stop_charging(sub.payment_provider, sub.provider_subscription_id):
+            sub.status = "cancelled"
+            sub.save(update_fields=["status"])
+        else:
+            for address in get_user_model().objects.filter(is_staff=True, is_active=True).values_list("email", flat=True):
+                send_platform_email(
+                    address,
+                    "Cancel a card subscription by hand",
+                    f"{sub.project.name} was deleted, but {sub.provider_subscription_id} could not be ended, so the customer is still being charged. Cancel it in the payment provider's dashboard.",
+                )
+
+
+def stop_environments(sub: Subscription) -> None:
+    engine = get_engine()
+    for env in sub.project.environments.exclude(status="deleting"):
+        try:
+            engine.stop(env)
+        except Exception:
+            logger.exception("Could not stop environment %s", env.pk)
+        env.status = "stopped"
+        env.save(update_fields=["status"])
 
 
 def billing_addresses(project) -> list[str]:
@@ -64,6 +118,7 @@ def nightly_reconciliation():
     _expire_overdue_trials()
     _purge_expired_past_grace()
     _remove_never_paid()
+    _stop_charging_deleted_projects()
     _escalate_past_due()
     _bill_extra_usage()
     _reminder_emails()
@@ -87,10 +142,7 @@ def _expire_overdue_trials():
         sub.status = "expired"
         sub.save(update_fields=["status"])
         record("subscription.expired", sub, reason="trial_ended")
-        for env in sub.project.environments.all():
-            get_engine().stop(env)
-            env.status = "stopped"
-            env.save(update_fields=["status"])
+        stop_environments(sub)
 
 
 def _purge_expired_past_grace():
@@ -217,14 +269,7 @@ def _escalate_past_due():
             continue  # a late payment already recovered it
         sub.status = "suspended"
         sub.save(update_fields=["status"])
-        engine = get_engine()
-        for env in sub.project.environments.exclude(status="deleting"):
-            try:
-                engine.stop(env)
-            except Exception:
-                pass
-            env.status = "stopped"
-            env.save(update_fields=["status"])
+        stop_environments(sub)
         record("subscription.suspended", sub, reason="payment_never_recovered")
         title = "Your project has been suspended"
         message = (
