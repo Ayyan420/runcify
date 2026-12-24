@@ -46,6 +46,10 @@ class PaymentProvider(Protocol):
 
     def paid_until(self, subscription) -> datetime | None: ...
 
+    def create_invoice_checkout(self, invoice, success_url: str, cancel_url: str) -> CheckoutSession:
+        """One card payment for an invoice written by staff. Its message comes back with client_reference_id "invoice:<id>"."""
+        ...
+
     def cancel_subscription(self, provider_subscription_id: str) -> None:
         """Ends it now, so it is never charged again. One that is already gone counts as ended."""
         ...

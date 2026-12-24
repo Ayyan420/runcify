@@ -39,7 +39,7 @@ def check_receipt(upload) -> None:
 
 def can_pay_manually(subscription: Subscription) -> bool:
     # A live card subscription renews through Stripe; mixing the two would double charge.
-    return not subscription.provider_subscription_id and subscription.status != "cancelled"
+    return not subscription.provider_subscription_id
 
 
 @transaction.atomic

@@ -46,6 +46,22 @@ def app_jwt():
     return jwt.encode(payload, _private_key(), algorithm="RS256")
 
 
+def _why_refused(res) -> str:
+    """What the person can do about it, put before GitHub's own words."""
+    text = res.text.lower()
+    if res.status_code in (403, 429) and ("rate limit" in text or res.headers.get("X-RateLimit-Remaining") == "0"):
+        return "GitHub allows only so many requests per hour and the limit is used up. Try again later. "
+    if "suspended" in text:
+        return "The GitHub App is suspended for this account. Turn it on again in GitHub, Settings, Applications. "
+    if "not accessible by integration" in text:
+        return "The GitHub App is missing a permission. Accept its new permissions in GitHub, Settings, Applications. "
+    if "saml" in text or "ip allow list" in text:
+        return "Your GitHub organization blocks this access. An organization owner has to allow it. "
+    if res.status_code == 401:
+        return "GitHub no longer accepts this connection. Connect GitHub again. "
+    return ""
+
+
 def _github_request(method, url, *, token, **kwargs):
     res = requests.request(
         method,
@@ -60,7 +76,7 @@ def _github_request(method, url, *, token, **kwargs):
         **kwargs,
     )
     if res.status_code >= 400:
-        raise GitHubIntegrationError(f"GitHub API error {res.status_code}: {res.text[:500]}")
+        raise GitHubIntegrationError(f"GitHub API error {res.status_code}: {_why_refused(res)}{res.text[:500]}")
     return res.json() if res.text else {}
 
 

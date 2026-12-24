@@ -184,12 +184,24 @@ function UserPanel({ id, onClose, onOpenProject }: { id: string; onClose: () => 
   const load = () => operator.userDetail(id).then(setD).catch(() => setD(null));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!d) return <Drawer title="User" onClose={onClose}><p className="muted">Loading…</p></Drawer>;
+  const remove = async () => {
+    try {
+      const { blockers } = await operator.userDeleteBlockers(id);
+      if (blockers.length) { toast(blockers.join(" "), "error"); return; }
+      const typed = window.prompt(`This deletes the account for good. Type ${d.email} to confirm.`);
+      if (typed === null) return;
+      await operator.deleteUser(id, typed);
+      toast("Account deleted", "success");
+      onClose();
+    } catch (e) { toast(e instanceof Error ? e.message : "Failed", "error"); }
+  };
   const act = async (fn: () => Promise<any>, ok: string) => { try { await fn(); toast(ok, "success"); await load(); } catch (e) { toast(e instanceof Error ? e.message : "Failed", "error"); } };
   return (
     <Drawer title={d.email} sub={`${d.workspace || "no workspace"} · joined ${ago(d.joined)} · last sign-in ${ago(d.last_login)}`} onClose={onClose}>
       <div className="drawer-actions">
         {!d.is_staff && <button className="btn btn-sm" onClick={() => act(async () => { const r = await operator.impersonateUser(id); window.open(r.url, "_blank", "noopener"); }, "Opened a signed-in tab. It is recorded in the audit log.")}>Sign in as this user</button>}
         {!d.is_superuser && <button className={`btn btn-sm ${d.is_active ? "btn-danger" : "btn-secondary"}`} onClick={() => { if (!d.is_active || window.confirm(`Turn off ${d.email}? They cannot sign in until you turn them on again.`)) act(() => operator.setUserActive(id, !d.is_active), d.is_active ? "Turned off" : "Turned on"); }}>{d.is_active ? "Turn off" : "Turn on"}</button>}
+        {!d.is_staff && !d.is_superuser && <button className="btn btn-secondary btn-sm" onClick={remove}>Delete account</button>}
         <a className="btn btn-secondary btn-sm" href={adminUrl(`/admin/accounts/user/${id}/change/`)} target="_blank" rel="noreferrer">Open in the admin panel <ExternalLink size={12} /></a>
       </div>
       <div className="card card-pad" style={{ marginTop: 14 }}>

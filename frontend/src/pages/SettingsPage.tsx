@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { CreditCard, KeyRound, Receipt, ShieldCheck, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { auth, billing, sshKeys, twoFactor } from "../api/endpoints";
@@ -426,7 +427,7 @@ function BillingHistoryCard() {
           </table>
           {custom.some((i) => i.status === "pending") && (
             <p className="muted" style={{ fontSize: 13, marginTop: 8 }}>
-              To pay an invoice, use the bank details in Pay by bank transfer above and put the invoice number as the reference.
+              Pay an invoice by card on the <Link to="/invoices">Invoices</Link> page, if card payments are on. Or use the bank details in Pay by bank transfer above and put the invoice number as the reference.
             </p>
           )}
         </div>

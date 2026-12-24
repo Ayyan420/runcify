@@ -38,8 +38,13 @@ def verify_otp(purpose: str, identifier: str, code: str) -> bool:
     if not code:
         return False
     attempts_key = _attempts_key(purpose, identifier)
-    attempts = cache.get(attempts_key, 0)
-    if attempts >= OTP_MAX_ATTEMPTS:
+    # Counted before the check, in one step: guesses sent at the same moment cannot slip past the limit.
+    cache.add(attempts_key, 0, timeout=OTP_TTL_SECONDS)
+    try:
+        attempts = cache.incr(attempts_key)
+    except ValueError:  # it ran out between the two lines
+        return False
+    if attempts > OTP_MAX_ATTEMPTS:
         return False
 
     cached = cache.get(_code_key(purpose, identifier))
@@ -48,5 +53,4 @@ def verify_otp(purpose: str, identifier: str, code: str) -> bool:
         cache.delete(attempts_key)
         return True
 
-    cache.set(attempts_key, attempts + 1, timeout=OTP_TTL_SECONDS)
     return False

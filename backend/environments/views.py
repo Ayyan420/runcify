@@ -1630,14 +1630,14 @@ class ProjectStagingEnvironmentCreateView(APIView):
         # honestly once the trial converts and the nightly job runs.
         charged_cents = 0
         if extra_after > 0 and subscription.provider_subscription_id and subscription.status in ["active", "past_due", "grace", "suspended"]:
-            from billing.providers.registry import get_provider
+            from billing.providers.registry import card_provider_slug, get_provider
             from billing.pricing import rule_price
             from billing.tasks import bill_extras
 
             charged_cents = rule_price("staging_environment", plan.stack, subscription.billing_period == "annual")
             if charged_cents > 0:
                 try:
-                    provider = get_provider(subscription.payment_provider or "stripe")
+                    provider = get_provider(card_provider_slug(subscription))
                     provider.charge_addon_now(
                         subscription, description=f"Extra staging environment: {branch}", amount_cents=charged_cents,
                     )

@@ -615,7 +615,8 @@ export const billing = {
 
   listInvoices: () => apiFetch<Paginated<Invoice>>("/billing/invoices/"),
 
-  listCustomInvoices: () => apiFetch<{ results: CustomInvoice[] }>("/billing/custom-invoices/"),
+  listCustomInvoices: () => apiFetch<{ results: CustomInvoice[]; card_available?: boolean }>("/billing/custom-invoices/"),
+  payCustomInvoice: (id: string) => apiFetch<{ checkout_url: string }>(`/billing/custom-invoices/${id}/pay/`, { method: "POST" }),
 
   checkout: (subscriptionId: string) =>
     apiFetch<{ checkout_url: string; provider_session_id: string }>(`/billing/subscriptions/${subscriptionId}/checkout/`, {
@@ -679,6 +680,8 @@ export const operator = {
   impersonateProject: (projectId: string) => apiFetch<{ url: string }>(`/operator/projects/${projectId}/impersonate/`, { method: "POST" }),
   userDetail: (id: string) => apiFetch<any>(`/operator/users/${id}/`),
   impersonateUser: (id: string) => apiFetch<{ url: string }>(`/operator/users/${id}/impersonate/`, { method: "POST" }),
+  userDeleteBlockers: (id: string) => apiFetch<{ blockers: string[] }>(`/operator/users/${id}/delete/`),
+  deleteUser: (id: string, email: string) => apiFetch<{ deleted: boolean }>(`/operator/users/${id}/delete/`, { method: "POST", body: JSON.stringify({ email }) }),
   setUserActive: (id: string, active: boolean) => apiFetch<{ is_active: boolean }>(`/operator/users/${id}/active/`, { method: "POST", body: JSON.stringify({ active }) }),
   payments: (status = "pending") => apiFetch<{ results: any[] }>(`/operator/payments/?status=${status}`),
   paymentAction: (id: string, action: "approve" | "reject", note = "") => apiFetch<{ status: string }>(`/operator/payments/${id}/${action}/`, { method: "POST", body: JSON.stringify({ note }) }),

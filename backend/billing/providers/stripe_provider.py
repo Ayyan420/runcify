@@ -86,6 +86,21 @@ class StripeProvider:
         ends = [found.get("current_period_end") or 0] + [item.get("current_period_end") or 0 for item in found["items"]["data"]]
         return datetime.fromtimestamp(max(ends), UTC) if any(ends) else None
 
+    def create_invoice_checkout(self, invoice, success_url: str, cancel_url: str) -> CheckoutSession:
+        session = stripe.checkout.Session.create(
+            mode="payment",
+            payment_method_types=["card"],  # paid at once: no payment that is confirmed days later
+            customer_email=invoice.workspace.owner.email,
+            line_items=[{"quantity": 1, "price_data": {
+                "currency": invoice.currency.lower(), "unit_amount": invoice.amount_cents,
+                "product_data": {"name": f"Invoice {invoice.number}: {invoice.title}"[:250]},
+            }}],
+            success_url=success_url,
+            cancel_url=cancel_url,
+            client_reference_id=f"invoice:{invoice.id}",
+        )
+        return CheckoutSession(checkout_url=session.url, provider_session_id=session.id)
+
     def cancel_subscription(self, provider_subscription_id: str) -> None:
         try:
             stripe.Subscription.cancel(provider_subscription_id)

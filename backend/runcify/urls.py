@@ -62,6 +62,7 @@ urlpatterns = [
     path("api/operator/projects/<uuid:project_id>/impersonate/", operator_views.ProjectImpersonateView.as_view()),
     path("api/operator/users/<uuid:user_id>/", operator_views.UserDetailView.as_view()),
     path("api/operator/users/<uuid:user_id>/impersonate/", operator_views.UserImpersonateView.as_view()),
+    path("api/operator/users/<uuid:user_id>/delete/", operator_views.UserDeleteView.as_view()),
     path("api/operator/users/<uuid:user_id>/active/", operator_views.UserActiveView.as_view()),
     path("api/operator/payments/", operator_views.PaymentsView.as_view()),
     path("api/operator/payments/<uuid:payment_id>/<str:action>/", operator_views.PaymentActionView.as_view()),

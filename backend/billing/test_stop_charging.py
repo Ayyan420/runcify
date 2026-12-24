@@ -56,9 +56,14 @@ class StopChargingTests(StripeBase):
                 mock.patch("billing.providers.stripe_provider.StripeProvider.paid_until", return_value=None), self.captureOnCommitCallbacks(execute=True):
             self.send("checkout.session.completed", {"id": "cs", "subscription": "sub_new", "client_reference_id": str(self.sub.id)}, "evt2")
         start.assert_called_once()
-        cancel.assert_called_once_with("sub_9")  # the one it replaces
+        cancel.assert_not_called()  # the old one is gone already
         self.sub.refresh_from_db()
         self.assertEqual((self.sub.status, self.sub.provider_subscription_id), ("active", "sub_new"))
+
+    def test_a_new_card_subscription_replaces_the_old_one(self):
+        with mock.patch(CANCEL) as cancel:
+            self.checkout()
+        cancel.assert_called_once_with("sub_9")
 
     def test_a_message_that_could_not_be_applied_is_applied_when_it_is_sent_again(self):
         with mock.patch("billing.webhooks.Invoice.objects.create", side_effect=RuntimeError("database went away")):
@@ -80,3 +85,58 @@ class StopChargingTests(StripeBase):
         self.sub.save()
         res = self.api.patch(f"/api/billing/subscriptions/{self.sub.id}/change-plan/", {"plan_id": str(plan.id), "billing_period": "annual"}, format="json")
         self.assertNotEqual(res.status_code, 404, res.content)
+
+    def checkout(self, event_id="evt", **kw):
+        with mock.patch("billing.providers.stripe_provider.StripeProvider.paid_until", return_value=None), self.captureOnCommitCallbacks(execute=True):
+            return self.send("checkout.session.completed", {"id": "cs", "subscription": "sub_new", "client_reference_id": str(self.sub.id), **kw}, event_id)
+
+    def test_somebody_who_paid_by_bank_transfer_can_change_to_card(self):
+        self.sub.payment_provider, self.sub.provider_subscription_id, self.sub.current_period_end = "manual", "", timezone.now() - timedelta(days=1)
+        self.sub.save()
+        with mock.patch("stripe.checkout.Session.create", return_value=mock.Mock(url="https://pay", id="cs")), mock.patch("billing.providers.stripe_provider.StripeProvider._price_id_for_plan", return_value="price_1"):
+            self.assertEqual(self.api.post(f"/api/billing/subscriptions/{self.sub.id}/checkout/").json().get("checkout_url"), "https://pay")
+        self.checkout()
+        nightly_reconciliation()  # must not take it for a bank transfer that ran out
+        self.sub.refresh_from_db()
+        self.assertEqual((self.sub.status, self.sub.payment_provider, self.sub.provider_subscription_id), ("active", "stripe", "sub_new"))
+
+    def test_after_a_card_subscription_ended_a_bank_transfer_is_possible(self):
+        from billing.manual import can_pay_manually
+
+        self.assertFalse(can_pay_manually(self.sub))
+        with mock.patch("billing.tasks.get_engine"), self.captureOnCommitCallbacks(execute=True):
+            self.send("customer.subscription.deleted", {"id": "sub_9"})
+        self.sub.refresh_from_db()
+        self.assertTrue(can_pay_manually(self.sub))
+
+    def test_paying_for_a_project_that_was_deleted_meanwhile_is_not_charged_every_month(self):
+        self.project.deleted_at = timezone.now()
+        self.project.save()
+        with mock.patch(CANCEL) as cancel, mock.patch("branding.alerts.alert_operator") as alert:
+            self.checkout()
+        cancel.assert_called_once_with("sub_new")
+        self.assertIn("Refund", alert.call_args.args[1])
+
+    def test_an_invoice_written_by_staff_is_paid_by_card_once(self):
+        from billing.models import CustomInvoice
+
+        inv = CustomInvoice.objects.create(workspace=self.ws, title="Training", amount_cents=5000)
+        url = f"/api/billing/custom-invoices/{inv.id}/pay/"
+        with self.settings(STRIPE_SECRET_KEY=""):
+            self.assertEqual(self.api.post(url).status_code, 503)
+        with self.settings(STRIPE_SECRET_KEY="sk_test"), mock.patch("stripe.checkout.Session.create", return_value=mock.Mock(url="https://pay", id="cs")) as create:
+            self.assertEqual(self.api.post(url).json(), {"checkout_url": "https://pay"})
+            self.assertEqual(self.boss.post(url).status_code, 404)  # not their invoice
+        self.assertEqual((create.call_args.kwargs["mode"], create.call_args.kwargs["line_items"][0]["price_data"]["unit_amount"]), ("payment", 5000))
+        inv.refresh_from_db()
+        self.assertEqual(inv.status, "pending")  # opening the page is not paying
+        paid = {"subscription": None, "client_reference_id": create.call_args.kwargs["client_reference_id"]}
+        with mock.patch("branding.alerts.alert_operator") as alert:
+            self.checkout(**paid)
+            inv.refresh_from_db()
+            self.assertEqual(inv.status, "paid")
+            self.checkout("evt2", **paid)
+        self.assertEqual(["refund" in c.args[0] for c in alert.call_args_list], [False, True])
+        self.assertEqual(self.api.post(url).status_code, 409)
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, "past_due")  # the project's own subscription is not touched

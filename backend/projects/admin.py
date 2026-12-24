@@ -26,6 +26,10 @@ class ProjectAdmin(admin.ModelAdmin):
     search_fields = ["name", "workspace__name"]
     inlines = [GitHubInstallationInline, ProjectRuntimeConfigInline]
 
+    def has_delete_permission(self, request, obj=None):
+        """Only the records would go: the apps would run on and the card would still be charged. Delete a project in the Console, which ends both."""
+        return False
+
 
 @admin.register(CustomRole)
 class CustomRoleAdmin(admin.ModelAdmin):

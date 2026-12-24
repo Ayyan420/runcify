@@ -9,6 +9,7 @@ from billing.manual_views import (
 )
 from billing.views import (
     CustomInvoiceListView,
+    CustomInvoicePayView,
     CustomInvoicePdfView,
     CustomReceiptPdfView,
     InvoiceListView,
@@ -30,6 +31,7 @@ urlpatterns = [
     path("subscriptions/<uuid:subscription_id>/manual-payment/", ManualPaymentListCreateView.as_view(), name="manual-payment-submit"),
     path("invoices/", InvoiceListView.as_view(), name="invoice-list"),
     path("custom-invoices/", CustomInvoiceListView.as_view(), name="custom-invoice-list"),
+    path("custom-invoices/<uuid:invoice_id>/pay/", CustomInvoicePayView.as_view(), name="custom-invoice-pay"),
     path("custom-invoices/<uuid:invoice_id>/pdf/", CustomInvoicePdfView.as_view(), name="custom-invoice-pdf"),
     path("custom-invoices/<uuid:invoice_id>/receipt/", CustomReceiptPdfView.as_view(), name="custom-receipt-pdf"),
     path("invoices/<uuid:invoice_id>/pdf/", InvoicePdfView.as_view(), name="invoice-pdf"),

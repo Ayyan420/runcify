@@ -6,8 +6,8 @@ import type { CustomInvoice, Invoice } from "../api/types";
 import { useToast } from "../context/ToastContext";
 import { EmptyState } from "../components/EmptyState";
 
-type Row = { id: string; number: string; project: string; title: string; cents: number; status: string; date: string; custom: boolean };
-const money = (c: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(c / 100);
+type Row = { id: string; number: string; project: string; title: string; cents: number; status: string; date: string; custom: boolean; cur: string };
+const money = (c: number, currency = "USD") => new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 2 }).format(c / 100);
 
 /** Every invoice and receipt, for every project, with filters. Each one downloads as a PDF. */
 export function InvoicesPage() {
@@ -16,13 +16,25 @@ export function InvoicesPage() {
   const [status, setStatus] = useState("");
   const [range, setRange] = useState("");
   const [sort, setSort] = useState("new");
+  const [card, setCard] = useState(false);
+  const [paying, setPaying] = useState("");
   useEffect(() => {
     Promise.all([billing.listInvoices().catch(() => ({ results: [] as Invoice[] })), billing.listCustomInvoices().catch(() => ({ results: [] as CustomInvoice[] }))]).then(([a, b]) => {
-      const inv: Row[] = a.results.map((i: Invoice) => ({ id: i.id, number: i.number, project: i.project_name, title: "Subscription", cents: i.amount_cents, status: i.status, date: i.created_at, custom: false }));
-      const cus: Row[] = b.results.map((i: CustomInvoice) => ({ id: i.id, number: i.number, project: "", title: i.title, cents: i.amount_cents, status: i.status, date: i.created_at, custom: true }));
+      const inv: Row[] = a.results.map((i: Invoice) => ({ id: i.id, number: i.number, project: i.project_name, title: "Subscription", cents: i.amount_cents, status: i.status, date: i.created_at, custom: false, cur: b.results[0]?.currency ?? "USD" }));
+      const cus: Row[] = b.results.map((i: CustomInvoice) => ({ id: i.id, number: i.number, project: "", title: i.title, cents: i.amount_cents, status: i.status, date: i.created_at, custom: true, cur: i.currency }));
+      setCard(!!(b as { card_available?: boolean }).card_available);
       setRows([...inv, ...cus]);
     });
-  }, []);
+    const result = new URLSearchParams(window.location.search).get("checkout"); // back from the card payment page
+    if (result) {
+      toast(result === "success" ? "Payment received. It can take a moment to show up here." : "The payment was cancelled. Nothing was charged.", result === "success" ? "success" : "error");
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const pay = (r: Row) => {
+    setPaying(r.id);
+    billing.payCustomInvoice(r.id).then((x) => window.location.assign(x.checkout_url)).catch((e) => { setPaying(""); toast(e instanceof ApiError ? e.message : "The card payment could not be started", "error"); });
+  };
   const shown = useMemo(() => {
     const now = Date.now();
     const since = range === "month" ? new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime() : range === "30" ? now - 30 * 864e5 : range === "year" ? new Date(new Date().getFullYear(), 0, 1).getTime() : 0;
@@ -47,7 +59,7 @@ export function InvoicesPage() {
         <select className="input" aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)} style={{ maxWidth: 200 }}>
           <option value="new">Newest first</option><option value="old">Oldest first</option><option value="high">Amount: high to low</option><option value="low">Amount: low to high</option>
         </select>
-        <div className="card ops-kpi" style={{ padding: "8px 14px", marginLeft: "auto" }}><div className="stat-tile-label">Paid in this view</div><strong>{money(paid)}</strong></div>
+        <div className="card ops-kpi" style={{ padding: "8px 14px", marginLeft: "auto" }}><div className="stat-tile-label">Paid in this view</div><strong>{money(paid, shown[0]?.cur)}</strong></div>
       </div>
       {!rows && <p className="muted">Loading…</p>}
       {rows && shown.length === 0 && <EmptyState icon={Download} title="No invoices here" description={rows.length ? "Nothing matches these filters." : "Invoices appear after your first payment."} />}
@@ -60,8 +72,9 @@ export function InvoicesPage() {
                 <tr key={r.id}>
                   <td><code>{r.number}</code></td><td>{r.project || r.title}</td><td>{new Date(r.date).toLocaleDateString()}</td>
                   <td><span className={`pill pill-${r.status === "paid" ? "success" : r.status === "failed" ? "danger" : "warning"}`}>{r.status}</span></td>
-                  <td className="num">{money(r.cents)}</td>
+                  <td className="num">{money(r.cents, r.cur)}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
+                    {card && r.custom && r.status === "pending" && <><button className="btn btn-sm" disabled={!!paying} onClick={() => pay(r)}>{paying === r.id ? "Opening…" : "Pay by card"}</button>{" "}</>}
                     <button className="btn btn-secondary btn-sm" onClick={() => get(r, "pdf")}><Download size={13} /> Invoice</button>{" "}
                     {r.status === "paid" && <button className="btn btn-ghost btn-sm" onClick={() => get(r, "receipt")}>Receipt</button>}
                   </td>

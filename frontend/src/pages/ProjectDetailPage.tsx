@@ -3233,7 +3233,7 @@ export function ProjectDetailPage() {
   return (
     <div className="page" style={{ maxWidth: 1080 }}>
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: project.name }]} />
-      {project.subscription && ["awaiting_payment", "grace", "suspended", "expired"].includes(project.subscription.status) && (
+      {project.subscription && ["awaiting_payment", "grace", "suspended", "expired", "cancelled"].includes(project.subscription.status) && (
         <div
           className="card card-pad"
           style={{
@@ -3251,6 +3251,8 @@ export function ProjectDetailPage() {
                   ? "This project is suspended"
                   : project.subscription.status === "expired"
                   ? "This project's trial has expired"
+                  : project.subscription.status === "cancelled"
+                  ? "This project's subscription has ended"
                   : "Payment still hasn't gone through"}
               </strong>
               <p className="muted" style={{ margin: "2px 0 0" }}>
@@ -3260,6 +3262,8 @@ export function ProjectDetailPage() {
                   ? "Production and staging are stopped after repeated failed payments. Your data and backups are untouched — pay now to bring it back online."
                   : project.subscription.status === "expired"
                   ? "Environments have been stopped. Add a payment method to restore this project."
+                  : project.subscription.status === "cancelled"
+                  ? "Its apps are stopped and nothing is charged any more. Your data is kept: pay to start it again."
                   : "We couldn't charge your card. Update your payment method before this project is suspended."}
               </p>
             </div>

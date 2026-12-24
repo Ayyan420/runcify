@@ -90,7 +90,7 @@ Google Drive works the same way with `client_id`, `client_secret` and `refresh_t
 3. In Stripe, add a webhook to `https://console.example.com/api/webhooks/stripe/` with `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed` and `customer.subscription.deleted`.
 4. In `backend/.env`: `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
 
-Use test keys first, and pay once with Stripe's test card. Without Stripe, set up bank transfer in the admin panel: customers upload a receipt and you approve it.
+Use test keys first, and pay once with Stripe's test card. Without Stripe, set up bank transfer in the admin panel: customers upload a receipt and you approve it. Invoices you write yourself can be paid by card too, with no extra set-up in Stripe.
 
 ## Google sign-in (optional)
 

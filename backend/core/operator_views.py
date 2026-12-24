@@ -177,6 +177,63 @@ class UserActiveView(_Base):
         return Response({"is_active": user.is_active})
 
 
+def _why_user_stays(user, actor) -> list[str]:
+    """Why this account cannot be deleted. Nothing of value may go with it: projects and payment records stay."""
+    from billing.models import CustomInvoice
+    from projects.models import Project
+
+    why = []
+    if user.pk == actor.pk:
+        why.append("You cannot delete your own account.")
+    if user.is_staff or user.is_superuser:
+        why.append("Staff accounts are changed in the admin panel.")
+    projects = Project.objects.filter(workspace__owner=user)
+    live = list(projects.filter(deleted_at__isnull=True).values_list("name", flat=True)[:5])
+    if live:
+        why.append(f"They own projects ({', '.join(live)}). Delete those first.")
+    if projects.filter(deleted_at__isnull=False).exists():
+        why.append("Deleted projects and their payment records are kept under this account. Turn the account off instead.")
+    if CustomInvoice.objects.filter(workspace__owner=user).exists():
+        why.append("Invoices were written for this customer and must be kept. Turn the account off instead.")
+    return why
+
+
+class UserDeleteView(_Base):
+    """GET says why an account cannot be deleted (empty = it can). POST {email} deletes it: an account that never had a project or an invoice."""
+
+    def get(self, request, user_id):
+        from accounts.models import User
+
+        return Response({"blockers": _why_user_stays(get_object_or_404(User, pk=user_id), request.user)})
+
+    def post(self, request, user_id):
+        from django.db import transaction
+        from django.db.models import ProtectedError
+
+        from accounts.models import User
+        from projects.models import ProjectInvitation
+
+        with transaction.atomic():
+            user = get_object_or_404(User.objects.select_for_update(), pk=user_id)
+            why = _why_user_stays(user, request.user)
+            if why:
+                return _err("not_allowed", " ".join(why), 409)
+            if str(request.data.get("email", "")).strip().lower() != user.email.lower():
+                return _err("confirm_required", "Type the e-mail address of the account to confirm.")
+            record("operator.user_deleted", user, actor=request.user, email=user.email)
+            for invite in ProjectInvitation.objects.filter(invited_by=user).select_related("project__workspace"):  # sent for somebody else's project: they stay valid
+                invite.invited_by_id = invite.project.workspace.owner_id
+                invite.save(update_fields=["invited_by"])
+            try:
+                with transaction.atomic():
+                    user.owned_workspaces.all().delete()
+                    user.delete()
+            except ProtectedError:
+                transaction.set_rollback(True)
+                return _err("not_allowed", "Other records still belong to this account. Turn it off instead.", 409)
+        return Response({"deleted": True})
+
+
 class PaymentsView(_Base):
     def get(self, request):
         return Response({"results": operator.payments(request.query_params.get("status", "pending"))})

@@ -1,3 +1,4 @@
+import logging
 from django.db.models import Q
 from django.conf import settings
 from django.utils import timezone
@@ -8,9 +9,11 @@ from rest_framework.views import APIView
 from audit.models import record
 from projects.roles import ADMIN_ROLES
 from billing.models import Invoice, Plan, Subscription
-from billing.providers.registry import get_provider
+from billing.providers.registry import card_provider_slug, get_provider
 from billing.serializers import AddOnUpdateSerializer, ChangePlanSerializer, InvoiceSerializer, PlanSerializer
 from infrastructure.models import Server, min_free_disk_percent
+
+logger = logging.getLogger(__name__)
 
 
 def _billing_role(user, project):
@@ -129,7 +132,7 @@ class SubscriptionCheckoutView(APIView):
         )
         if subscription.status == "active" and subscription.provider_subscription_id:
             return Response({"error": {"code": "already_paid", "message": "This project is already paid by card. Change its plan instead: a second checkout would charge you twice."}}, status=409)
-        provider_slug = subscription.payment_provider or "stripe"
+        provider_slug = card_provider_slug(subscription)
         try:
             provider = get_provider(provider_slug)
             session = provider.create_checkout_session(
@@ -298,7 +301,7 @@ class SubscriptionChangePlanView(APIView):
                 needs_dedicated_migration = not production or production.server_id != dedicated_server.id
 
             try:
-                provider = get_provider(subscription.payment_provider or "stripe")
+                provider = get_provider(card_provider_slug(subscription))
                 subscription.billing_period = billing_period
                 provider.change_subscription_plan(subscription, new_plan)
             except Exception as exc:
@@ -338,7 +341,7 @@ class SubscriptionChangePlanView(APIView):
         subscription.pending_billing_period = billing_period
         subscription.save(update_fields=["pending_plan", "pending_billing_period"])
         try:
-            provider = get_provider(subscription.payment_provider or "stripe")
+            provider = get_provider(card_provider_slug(subscription))
             session = provider.create_checkout_session(
                 subscription,
                 success_url=f"{settings.FRONTEND_URL}/projects/{subscription.project.id}?checkout=success",
@@ -514,7 +517,7 @@ class SubscriptionAddOnView(APIView):
         increase_cents = ram_increase * _rule_price("ram_gb", stack, annual) + storage_increase * _rule_price("storage_gb", stack, annual)
         if increase_cents > 0:
             try:
-                provider = get_provider(subscription.payment_provider or "stripe")
+                provider = get_provider(card_provider_slug(subscription))
                 provider.charge_addon_now(
                     subscription,
                     description=f"Extra RAM/storage: +{ram_increase}GB RAM, +{storage_increase}GB storage",
@@ -574,7 +577,7 @@ class CustomInvoiceListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        return Response({"results": [{
+        return Response({"card_available": bool(settings.STRIPE_SECRET_KEY), "results": [{
             "id": str(i.id), "number": i.number, "title": i.title, "project_name": i.project.name if i.project_id else "",
             "amount_cents": i.amount_cents, "currency": i.currency, "status": i.status, "due_date": i.due_date.isoformat() if i.due_date else None,
             "created_at": i.created_at.isoformat(), "note": i.note,
@@ -603,3 +606,23 @@ class CustomInvoicePdfView(APIView):
 
 class CustomReceiptPdfView(CustomInvoicePdfView):
     receipt = True
+
+
+class CustomInvoicePayView(APIView):
+    """POST /billing/custom-invoices/<id>/pay/ -- the address of a page to pay it once by card. It counts as paid when the provider's message arrives, never before."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, invoice_id):
+        inv = generics.get_object_or_404(_my_custom_invoices(request.user), id=invoice_id)
+        if inv.status != "pending":
+            return Response({"error": {"code": "not_payable", "message": "This invoice is not waiting for payment."}}, status=409)
+        if not settings.STRIPE_SECRET_KEY:
+            return Response({"error": {"code": "card_unavailable", "message": "Card payments are not available here. Pay by bank transfer instead."}}, status=503)
+        try:
+            back = f"{settings.FRONTEND_URL}/invoices"
+            session = get_provider("stripe").create_invoice_checkout(inv, f"{back}?checkout=success", f"{back}?checkout=cancelled")
+        except Exception:
+            logger.exception("Could not start the card payment of invoice %s", inv.number)
+            return Response({"error": {"code": "checkout_failed", "message": "The card payment could not be started. Try again, or pay by bank transfer."}}, status=502)
+        return Response({"checkout_url": session.checkout_url})

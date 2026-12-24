@@ -59,6 +59,8 @@ SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0 if DEBUG else 3153
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_HSTS_PRELOAD = not DEBUG
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Only True when every request comes through Cloudflare (orange cloud): then its header says who the visitor is.
+BEHIND_CLOUDFLARE = config("BEHIND_CLOUDFLARE", default=False, cast=bool)
 
 INSTALLED_APPS = [
     # Must come before django.contrib.admin -- it overrides admin templates.

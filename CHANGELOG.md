@@ -11,12 +11,18 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
 - A new password ends all other sessions. An address registered by someone else is taken back when its owner signs in.
 - Google sign-in requires an address that Google has verified.
 - Staff signed in as a customer cannot download backups. Exported invoices cannot carry spreadsheet formulas.
+- The address in the sign-in log can no longer be made up by the visitor. **Behind Cloudflare (orange cloud), set `BEHIND_CLOUDFLARE=True`.**
+- Guesses of an e-mailed code sent at the same moment all count towards the limit.
 - Django, Django REST framework, PyJWT, urllib3, certifi, sqlparse, React Router and Vite updated for known security problems.
 
 ### Added
 
 - Customers confirm their e-mail address before they can create a project, with a "Send it again" button. Works once e-mail sending is set up; switch it off in Admin, Platform configuration.
 - A plan can be for staff only, and a plan can have its own price in a region (Admin, Plans).
+
+- Customers can pay an invoice written by staff by card, on the Invoices page.
+- Staff can delete an account that has no projects, payment records or invoices.
+- When GitHub refuses, the message says why and what to do.
 
 ### Fixed
 
@@ -31,6 +37,10 @@ Update if you connected a GitHub App. After the update, everyone signs in again 
   - When a card subscription ended, the apps kept running unpaid. They now stop, the data is kept, and paying again starts them.
   - Paying again after a failed card left the old subscription running next to the new one.
   - A payment message that failed half way was skipped as a duplicate when Stripe sent it again.
+  - Somebody who had paid by bank transfer could not change to card.
+  - After a card subscription ended, the project had no way to pay again: no notice, not in Billing, and no bank transfer.
+  - A payment made just after its project was deleted started a subscription. It is now cancelled and staff are told to refund it.
+- Deleting a project in the admin panel left its apps running. Projects are deleted in the Console only.
 - The home page showed made-up prices when no plan was public. Now the pricing section and its links are hidden, and the yearly saving is worked out from your plans.
 - A customer on a private or retired plan can change between monthly and yearly payment.
 - Signing up no longer fails when the mail server is down.

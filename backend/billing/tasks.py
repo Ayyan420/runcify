@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from audit.models import record
 from billing.models import Subscription
-from billing.providers.registry import get_provider
+from billing.providers.registry import card_provider_slug, get_provider
 from branding.email_delivery import send_platform_email
 from deployment_engine.adapter import get_engine
 from notifications.models import Notification
@@ -84,7 +84,7 @@ def stop_charging_later(provider: str, provider_subscription_id: str) -> None:
 def _stop_charging_deleted_projects():
     """The nightly safety net: a deleted project whose card subscription could not be ended when it was deleted. Staff hear about one that still cannot."""
     for sub in Subscription.objects.filter(project__deleted_at__isnull=False).exclude(provider_subscription_id="").exclude(status="cancelled").select_related("project"):
-        if stop_charging(sub.payment_provider, sub.provider_subscription_id):
+        if stop_charging(card_provider_slug(sub), sub.provider_subscription_id):
             sub.status = "cancelled"
             sub.save(update_fields=["status"])
         else:
@@ -306,7 +306,7 @@ def bill_extras(sub) -> None:
     if not amount_cents:
         return
     try:
-        get_provider(sub.payment_provider or "stripe").create_addon_invoice_item(
+        get_provider(card_provider_slug(sub)).create_addon_invoice_item(
             sub,
             description=f"On top of the plan: {sub.extra_staging_count} staging, {sub.extra_storage_gb}GB storage, {sub.extra_ram_gb}GB RAM, region",
             amount_cents=amount_cents,

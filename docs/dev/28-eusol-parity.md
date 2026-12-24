@@ -1,6 +1,6 @@
 # Compared with the reference platform (eusol)
 
-The reference platform is the author's earlier, closed project. Its code was read against this one, three times. This page says what is the same, what works differently and what is still not proven. Correct it when something changes.
+The reference platform is the author's earlier, closed project. Its code was read against this one, four times (last on 24 December 2026). This page says what is the same, what works differently and what is still not proven. Correct it when something changes.
 
 ## The same in both
 
@@ -14,8 +14,8 @@ The reference platform is the author's earlier, closed project. Its code was rea
 | Backups | Scheduled, manual, safety copies, several storages at once including SFTP, weekly check, large uploads, restore from any copy that still exists, access requests |
 | Monitoring | Metrics, logs, traffic, uptime, alerts on CPU, memory, disk, slow answers and downtime, load of the whole server with a warning to staff |
 | Teams | Roles, custom roles, invitations, GitHub collaborators, limits on who may change staging |
-| Money | Trials (days, grace and reminders are settings), plans without a trial that start when paid, a limit on trials per customer, card, bank transfer, own invoices, add-ons, plan checks |
-| Staff | Users, projects, sign in as a customer (without access to their passwords, keys or production restores), size of one environment, servers (drain, clean, region, power), DNS test and sync, contact messages, platform logs, audit log, notifications |
+| Money | Trials (days, grace and reminders are settings), plans without a trial that start when paid, a limit on trials per customer, card, bank transfer (and changing between the two), own invoices that can be paid by card, add-ons, plan checks |
+| Staff | Users (turn off, or delete when nothing of value goes with the account), projects, sign in as a customer (without access to their passwords, keys or production restores), size of one environment, servers (drain, clean, region, power), DNS test and sync, contact messages, platform logs, audit log, notifications |
 | Set-up | Stacks from the operator's own source code, Odoo Enterprise, stacks for staff only or for some regions, cloud servers at Linode, Hetzner, AWS and Contabo, website on its own address, visitor statistics after consent, site ownership files for Google and Bing |
 
 ## Different on purpose

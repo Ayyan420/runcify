@@ -7,6 +7,11 @@ _PROVIDERS = {
 }
 
 
+def card_provider_slug(subscription) -> str:
+    """Who takes this subscription's card payments. "manual" only says that the last period was paid by bank transfer."""
+    return subscription.payment_provider if subscription.payment_provider in _PROVIDERS else "stripe"
+
+
 def get_provider(slug: str):
     provider_cls = _PROVIDERS.get(slug)
     if not provider_cls:

@@ -64,6 +64,11 @@ class PaymentWebhookView(APIView):
         if not created:
             return Response({"already_processed": True}, status=200)
 
+        if event.client_reference_id.startswith("invoice:"):
+            if event.event_type == "checkout_completed":
+                self._on_custom_invoice_paid(event)
+            return Response({"received": True}, status=200)
+
         subscription = Subscription.objects.filter(
             payment_provider=provider, provider_subscription_id=event.provider_subscription_id
         ).first()
@@ -75,15 +80,19 @@ class PaymentWebhookView(APIView):
             # provider_subscription_id -- it's empty locally until now.
             # billing/providers/stripe_provider.py sets client_reference_id
             # to the local Subscription.id when creating the session.
-            subscription = Subscription.objects.filter(
-                payment_provider=provider, id=event.client_reference_id
-            ).first()
+            # Not filtered by payment_provider: the last period may have been paid by bank transfer.
+            subscription = Subscription.objects.filter(id=event.client_reference_id).first()
+            if subscription and subscription.project.deleted_at:  # paid from a page that was still open when the project was deleted
+                stop_charging_later(provider, event.provider_subscription_id)
+                self._tell_staff("A deleted project was paid for", f"{subscription.project.name} was deleted before its card payment came in. The subscription is being cancelled. Refund the payment in the payment provider's dashboard.")
+                return Response({"received": True}, status=200)
             if subscription:
                 if subscription.provider_subscription_id:  # paid again with a new one: the old one must not be charged as well
                     stop_charging_later(provider, subscription.provider_subscription_id)
+                subscription.payment_provider = provider
                 subscription.provider_subscription_id = event.provider_subscription_id
                 subscription.provider_customer_id = event.provider_customer_id or subscription.provider_customer_id
-                subscription.save(update_fields=["provider_subscription_id", "provider_customer_id"])
+                subscription.save(update_fields=["payment_provider", "provider_subscription_id", "provider_customer_id"])
 
         if subscription:
             handler = {
@@ -96,6 +105,21 @@ class PaymentWebhookView(APIView):
                 handler(subscription, event)
 
         return Response({"received": True}, status=200)
+
+    def _tell_staff(self, subject, body):
+        from branding.alerts import alert_operator
+
+        transaction.on_commit(lambda: alert_operator(subject, body))
+
+    def _on_custom_invoice_paid(self, event: ProviderEvent):
+        from billing import custom_invoices
+        from billing.models import CustomInvoice
+
+        inv = CustomInvoice.objects.select_for_update().filter(pk=event.client_reference_id.removeprefix("invoice:")).first()
+        if inv and custom_invoices.mark_paid(inv):
+            self._tell_staff(f"Invoice {inv.number} was paid by card", f"{custom_invoices.money(inv.amount_cents, inv.currency)} for {inv.title}.")
+        else:
+            self._tell_staff("A card payment needs a refund", f"Invoice {inv.number if inv else event.client_reference_id} was paid by card, but it was already paid or cancelled. Refund it in the payment provider's dashboard.")
 
     def _on_checkout_completed(self, sub: Subscription, event: ProviderEvent):
         update_fields = ["status", "past_due_at"]
@@ -163,8 +187,8 @@ class PaymentWebhookView(APIView):
         )
 
     def _on_subscription_deleted(self, sub: Subscription, event: ProviderEvent):
-        sub.status = "cancelled"
-        sub.save(update_fields=["status"])
+        sub.status, sub.provider_subscription_id = "cancelled", ""  # it no longer exists there, so a card or a bank transfer can start a new period
+        sub.save(update_fields=["status", "provider_subscription_id"])
         if sub.project.deleted_at:
             return
         transaction.on_commit(lambda: stop_environments(sub))  # nobody pays for it any more; its data is kept

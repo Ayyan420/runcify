@@ -8,7 +8,7 @@ The first page is a dashboard with live numbers (active projects, revenue, serve
 
 - **The Admin area in the web app** (sidebar, "Admin", shown to staff only): the everyday console. Every action is recorded in the audit log.
   - Overview: users, projects, running apps, monthly recurring revenue, servers, payment failures, receipts to approve, deletions, and the system health panel.
-  - Users: search, then **Open** a person for their projects, memberships, two-factor status, browsers and open tickets. Sign in as them (recorded; never for staff accounts) or turn the account on or off (never yourself or a superuser).
+  - Users: search, then **Open** a person for their projects, memberships, two-factor status, browsers and open tickets. Sign in as them (recorded; never for staff accounts) or turn the account on or off (never yourself or a superuser). **Delete account** works only for an account without projects, payment records or invoices; it says why otherwise.
   - Projects: filter by paid, trial, payment failed or stopped, then **Manage** for Environments (address, server, last deploy, **Start / Redeploy / Stop**), Billing (plan, status, **extend the trial**), Team and region, Backups and Activity, plus **Open as owner**.
   - Billing, Servers (promised against installed), Audit log.
   - Payments: bank transfers waiting, with the receipt, **Approve** or **Reject** (with the reason the customer reads).
