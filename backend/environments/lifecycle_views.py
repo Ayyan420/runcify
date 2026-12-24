@@ -106,6 +106,23 @@ class EnvironmentKeepAwakeView(_Base):
         return Response({"keep_awake": env.keep_awake})
 
 
+class EnvironmentOutgoingMailView(_Base):
+    """POST {value: true|false}: let this staging or development send real e-mail and run scheduled jobs. Off by default: its data is a copy of real customers."""
+
+    def post(self, request, environment_id):
+        env, denied = self.load(request, environment_id)
+        if denied:
+            return denied
+        if _project_role(request.user, env.project) not in ADMIN_ROLES and not request.user.is_superuser:
+            return _deny("Only an owner or admin can let a copy send real e-mail.")
+        if env.kind == "production":
+            return Response({"error": {"code": "production_always_may", "message": "Production can always send e-mail."}}, status=409)
+        env.allow_outgoing_mail = bool(request.data.get("value"))
+        env.save(update_fields=["allow_outgoing_mail"])
+        record("environment.outgoing_mail", env, actor=request.user, value=env.allow_outgoing_mail)
+        return Response({"allow_outgoing_mail": env.allow_outgoing_mail, "message": "Saved. Redeploy it to apply."})
+
+
 class EnvironmentBranchView(_Base):
     """POST {branch}: point a staging or development environment at another branch that exists on GitHub. Redeploy to build it."""
 

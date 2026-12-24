@@ -209,7 +209,7 @@ class InfrastructureView(_Base):
 
     def get(self, request):
         from environments.models import Environment, MetricSample
-        from infrastructure.models import CloudProviderAccount, DeploymentRegion, DnsProvider, Server
+        from infrastructure.models import BackupStorage, CloudProviderAccount, DeploymentRegion, DnsProvider, Server, ServerSample
 
         hours = self.RANGES.get(request.query_params.get("range", "24h"), 24)
         since = timezone.now() - timedelta(hours=hours)
@@ -232,8 +232,16 @@ class InfrastructureView(_Base):
                 b["ram"] += ram
                 b["n"] += 1
             series.append({"id": str(s.id), "name": s.name, "cpus": float(s.total_cpu), "ram_mb": s.total_ram_mb, "points": [{"t": b["t"], "cpu": round(b["cpu"], 1), "ram_mb": b["ram"]} for _, b in sorted(buckets.items())]})
+        load = {}
+        for s in Server.objects.filter(status="active"):
+            rows = list(ServerSample.objects.filter(server=s, created_at__gte=since).order_by("created_at").values_list("created_at", "cpu_percent", "ram_percent", "disk_percent"))
+            step = max(len(rows) // 48, 1)
+            load[str(s.id)] = [{"t": t, "cpu": c, "ram": r, "disk": d} for t, c, r, d in rows[::step]] + ([{"t": rows[-1][0], "cpu": rows[-1][1], "ram": rows[-1][2], "disk": rows[-1][3]}] if rows and (len(rows) - 1) % step else [])
+        for item in series:
+            item["load"] = load.get(item["id"], [])
         dns = DnsProvider.objects.first()
         return Response({
+            "storages": [{"name": b.name, "kind": b.get_kind_display(), "active": b.is_active, "last_ok_at": b.last_ok_at, "last_error": b.last_error, "copies": b.copies.filter(copied_at__isnull=False).count()} for b in BackupStorage.objects.all()],
             "regions": regions, "series": series, "range": request.query_params.get("range", "24h"),
             "cloud_accounts": [{"name": a.name, "provider": a.get_provider_display(), "active": a.is_active, "has_token": bool(a.credential_secret_ref)} for a in CloudProviderAccount.objects.all()],
             "dns": {"provider": dns.get_provider_display(), "zone": dns.zone, "enabled": dns.enabled, "last_ok_at": dns.last_ok_at, "last_error": dns.last_error} if dns else None,
@@ -423,3 +431,149 @@ class ServerPowerView(_Base):
             after_power_on.apply_async(args=[str(server.pk)], countdown=60)
         record("operator.server_power", server, actor=request.user, on=on, forced=bool(request.data.get("force")))
         return Response({"status": server.status})
+
+
+class ServerActionView(_Base):
+    """POST /servers/<id>/<drain|resume|clean|check>/: stop or allow new projects here, free disk space, or read its load now. Superusers only, and recorded."""
+
+    def post(self, request, server_id, action):
+        from infrastructure.models import Server
+        from infrastructure.tasks import clean_server
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can change servers.", 403)
+        server = get_object_or_404(Server, pk=server_id)
+        if action in ("drain", "resume"):
+            server.is_draining = action == "drain"
+            server.save(update_fields=["is_draining"])
+            message = "New projects go to other servers. What runs here stays." if server.is_draining else "New projects can come here again."
+        elif action == "clean":
+            clean_server.delay(str(server.pk))
+            message = "Old images and build cache are being removed. The result is in the audit log."
+        else:
+            return _err("bad_action", "Use drain, resume or clean.")
+        record(f"operator.server_{action}", server, actor=request.user)
+        return Response({"draining": server.is_draining, "message": message})
+
+
+class ServerRegionView(_Base):
+    """POST {region}: which region customers see this server in."""
+
+    def post(self, request, server_id):
+        from infrastructure.models import DeploymentRegion, Server
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can change servers.", 403)
+        server, code = get_object_or_404(Server, pk=server_id), str(request.data.get("region", "")).strip()
+        if not DeploymentRegion.objects.filter(code=code).exists():
+            return _err("bad_region", "Choose one of your regions.")
+        old, server.region = server.region, code
+        server.save(update_fields=["region"])
+        record("operator.server_region", server, actor=request.user, old=old, new=code)
+        return Response({"region": code})
+
+
+class DnsView(_Base):
+    """GET the records this platform made. POST {action: test|sync}."""
+
+    def get(self, request):
+        from environments.models import Environment
+        from infrastructure.models import ManagedDnsRecord
+
+        rows = list(ManagedDnsRecord.objects.order_by("fqdn")[:500])
+        known = {str(e.pk): e.project.name for e in Environment.objects.filter(pk__in=[r.environment_id for r in rows if r.environment_id]).select_related("project")}
+        return Response({"results": [{"name": r.fqdn, "ip": r.content, "project": known.get(str(r.environment_id), "")} for r in rows]})
+
+    def post(self, request):
+        from infrastructure import dns
+        from infrastructure.tasks import sync_all_dns
+
+        d = dns.config()
+        if not d:
+            return _err("dns_off", "No DNS provider is switched on. Set one under Admin, DNS provider.", 409)
+        action = request.data.get("action")
+        if action == "test":
+            try:
+                count = dns.check(d)
+            except dns.DnsError as exc:
+                return _err("dns_failed", str(exc), 502)
+            return Response({"message": f"It works: {d.zone} has {count} address records."})
+        if action == "sync":
+            sync_all_dns.delay()
+            record("operator.dns_sync", d, actor=request.user)
+            return Response({"message": "Every project address is being compared with its server."})
+        return _err("bad_action", "Use test or sync.")
+
+
+class EnvironmentSizeView(_Base):
+    """POST {ram_mb, cpu}: give one environment its own size. Empty values go back to the plan's. It applies from the next deploy."""
+
+    def post(self, request, project_id, env_id):
+        from environments.models import Environment
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can change sizes.", 403)
+        env = get_object_or_404(Environment.objects.select_related("server"), pk=env_id, project_id=project_id)
+        try:
+            ram = int(request.data.get("ram_mb") or 0) or None
+            cpu = Decimal(str(request.data.get("cpu") or 0)) or None
+        except (ValueError, InvalidOperation):
+            return _err("bad_size", "Memory is a whole number of MB, CPU a number such as 0.5 or 2.")
+        if (ram and not 128 <= ram <= 1048576) or (cpu and not (cpu.is_finite() and Decimal("0.1") <= cpu <= 64)):
+            return _err("bad_size", "Memory: 128 MB or more. CPU: 0.1 to 64.")
+        if env.server_id and ram and ram > env.server.total_ram_mb:
+            return _err("too_big", f"{env.server.name} has {env.server.total_ram_mb} MB in total.", 409)
+        env.ram_mb_override, env.cpu_override = ram, cpu.quantize(Decimal("0.01")) if cpu else None
+        env.save(update_fields=["ram_mb_override", "cpu_override"])
+        record("operator.environment_size", env, actor=request.user, ram_mb=ram, cpu=str(cpu or ""))
+        return Response({"ram_mb": ram, "cpu": str(env.cpu_override or ""), "message": "Saved. Redeploy it to apply."})
+
+
+class PlatformLogsView(_Base):
+    """GET ?process=&level=&q=: the platform's own newest log lines. Superusers only."""
+
+    def get(self, request):
+        from core import platform_logs
+
+        if not request.user.is_superuser:
+            return _err("forbidden", "Only a superuser can read the platform's logs.", 403)
+        g = request.query_params
+        try:
+            return Response({"results": platform_logs.read(g.get("process", ""), g.get("level", ""), g.get("q", "")[:100])})
+        except Exception as exc:  # noqa: BLE001
+            return _err("logs_unavailable", f"The log store did not answer ({type(exc).__name__}).", 503)
+
+
+class ContactMessagesView(_Base):
+    """GET messages from the website form. POST /<id>/ {body} answers by e-mail, {handled: true} only files it."""
+
+    def get(self, request):
+        from branding.models import ContactMessage
+
+        rows = ContactMessage.objects.all()
+        if request.query_params.get("status", "open") == "open":
+            rows = rows.filter(handled_at__isnull=True)
+        return Response({"results": [{"id": str(m.id), "name": m.name, "email": m.email, "message": m.message, "when": m.created_at, "handled_at": m.handled_at} for m in rows[:100]]})
+
+    def post(self, request, message_id):
+        from branding.email_delivery import send_platform_email
+        from branding.models import ContactMessage
+
+        message = get_object_or_404(ContactMessage, pk=message_id)
+        body = str(request.data.get("body", "")).strip()
+        if not body and not request.data.get("handled"):
+            return _err("bad_body", "Write an answer.")
+        if len(body) > 10000:
+            return _err("bad_body", "Write up to 10,000 characters.")
+        if body:
+            quoted = "\n".join(f"> {line}" for line in message.message.splitlines())
+            try:
+                sent = send_platform_email(message.email, "Re: your message", f"{body}\n\nYou wrote:\n{quoted}")
+            except Exception as exc:  # noqa: BLE001
+                return _err("send_failed", f"The e-mail could not be sent: {str(exc)[:200]}", 502)
+            if not sent:
+                return _err("no_email", "No e-mail provider is set up, so nothing was sent.", 409)
+        message.handled_at = timezone.now()
+        message.save(update_fields=["handled_at"])
+        record("operator.contact_answered" if body else "operator.contact_filed", message, actor=request.user)
+        return Response({"handled_at": message.handled_at})

@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from branding.email_delivery import send_platform_email
-from branding.models import BrandConfig, DatabaseOption, StackConfig
+from branding.models import BrandConfig, DatabaseOption, SourceStack, StackConfig
 from branding.serializers import (
     BrandConfigSerializer,
     ContactMessageSerializer,
@@ -34,6 +34,8 @@ class BrandingView(APIView):
                     "features": [],
                     "comparison": {"names": [], "rows": []},
                     "github_login_enabled": bool(settings.GITHUB_APP_CLIENT_ID and settings.GITHUB_APP_CLIENT_SECRET),
+                    "site_url": (settings.SITE_URL or settings.FRONTEND_URL).rstrip("/"),
+                    "console_url": settings.FRONTEND_URL.rstrip("/"),
                     "logo_url": "",
                     "favicon_url": "",
                     "primary_color": "#e4491b",
@@ -46,6 +48,7 @@ class BrandingView(APIView):
                     "seo_title": "Runcify — Modern Developer PaaS for Odoo, Node.js, Python & Docker",
                     "seo_description": "Deploy Odoo, Node.js, Django, and Docker applications with git-push simplicity. Production & staging environments, automated backups with one-click staging refresh, real-time monitoring, and restricted SSH access.",
                     "seo_keywords": "odoo hosting, odoo sh alternative, nodejs paas, django hosting, fastapi cloud, docker deployment platform, git push deploy, automated backups",
+                    "google_analytics_id": "", "google_tag_manager_id": "", "meta_pixel_id": "",
                     "seo_og_image_url": "",
                     "social_links": [],
                     "footer_links": [],
@@ -78,9 +81,17 @@ class StackCatalogView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        rows = StackConfig.objects.filter(is_active=True)
+        staff = bool(request.user and request.user.is_authenticated and request.user.is_staff)
+        own = [
+            {"stack": f"source:{s.key}", "label": s.label, "subtitle": s.subtitle, "versions": s.version_names, "allowed_database_keys": [s.database], "default_database_key": s.database,
+             "is_active": True, "staff_only": s.staff_only, "regions": [], "logo_url": request.build_absolute_uri(s.logo.url) if s.logo else ""}
+            for s in SourceStack.objects.filter(is_active=True) if staff or not s.staff_only
+        ]
+        rows = StackConfig.objects.filter(is_active=True).prefetch_related("regions")
         if rows.exists():
-            return Response({"results": StackConfigSerializer(rows, many=True).data})
+            if not staff:
+                rows = rows.filter(staff_only=False)
+            return Response({"results": [*StackConfigSerializer(rows, many=True, context={"request": request}).data, *own]})
         return Response(
             {
                 "results": [
@@ -90,6 +101,7 @@ class StackCatalogView(APIView):
                     {"stack": "python_fastapi", "label": "FastAPI", "subtitle": "Python async API", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "python_flask", "label": "Flask", "subtitle": "Python microframework", "versions": ["python-3.13", "python-3.12"], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "postgres", "is_active": True},
                     {"stack": "dockerfile", "label": "Dockerfile", "subtitle": "Bring your own image", "versions": [], "allowed_database_keys": ["none", "postgres", "mysql", "mariadb", "mongodb", "valkey", "minio", "external"], "default_database_key": "none", "is_active": True},
+                    *own,
                 ]
             }
         )

@@ -42,7 +42,7 @@ class UptimeTests(_ProjectFixtureTestCase):
 
     def test_cpu_rule_fires_over_threshold(self):
         AlertRule.objects.create(environment=self.env, metric="cpu", threshold=80)
-        busy = SimpleNamespace(cpu_percent=93.0, ram_used_mb=10, ram_limit_mb=100)
+        busy = SimpleNamespace(cpu_percent=93.0, ram_used_mb=10, ram_limit_mb=100, disk_used_gb=1, disk_limit_gb=10)
         with patch("environments.monitoring.get_engine") as g:
             g.return_value.get_metrics.return_value = busy
             self._probe(UP)

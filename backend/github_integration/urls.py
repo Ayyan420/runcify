@@ -7,6 +7,7 @@ from github_integration.views import (
     GitHubInstallationsView,
     GitHubInstallUrlView,
     GitHubOAuthUrlView,
+    GitHubOwnersView,
     GitHubReposView,
     GitHubTemplatesView,
 )
@@ -18,6 +19,7 @@ urlpatterns = [
     path("repos/", GitHubReposView.as_view(), name="github-repos"),
     path("templates/", GitHubTemplatesView.as_view(), name="github-templates"),
     path("oauth-url/", GitHubOAuthUrlView.as_view(), name="github-oauth-url"),
+    path("owners/", GitHubOwnersView.as_view(), name="github-owners"),
     path("create-repo/", GitHubCreateRepoView.as_view(), name="github-create-repo"),
     path("detect-stack/", GitHubDetectStackView.as_view(), name="github-detect-stack"),
 ]

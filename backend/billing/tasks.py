@@ -18,9 +18,39 @@ from deployment_engine.adapter import get_engine
 from notifications.models import Notification
 from notifications.utils import notify_project
 
-TRIAL_GRACE_PERIOD = timedelta(days=7)
-SUSPENDED_GRACE_PERIOD = timedelta(days=14)  # longer than trial's -- see dev/07-billing-state-machine.md
-TRIAL_REMINDER_DAYS = [14, 7, 3, 1]
+
+def _setting(name: str, default):
+    from branding.models import PlatformConfig
+
+    return getattr(PlatformConfig.objects.first(), name, default)
+
+
+def trial_grace() -> timedelta:
+    return timedelta(days=_setting("trial_grace_days", 7))
+
+
+def suspend_after() -> timedelta:
+    return timedelta(days=max(_setting("suspend_after_days", 14), 1))
+
+
+def grace_after() -> timedelta:
+    """The firm reminder comes halfway between the failed payment and the stop."""
+    return suspend_after() / 2
+
+
+def reminder_days() -> list[int]:
+    days = [int(d) for d in str(_setting("reminder_days", "14,7,3,1")).split(",") if d.strip().isdigit()]
+    return days or [3, 1]
+
+
+def start_after_payment(sub: Subscription) -> None:
+    """A project that was stopped, or never started, because nobody had paid: bring its apps up now that somebody has."""
+    from django.db import transaction
+
+    transaction.on_commit(lambda: redeploy_project_environments(sub))
+
+
+NEEDS_START = ("awaiting_payment", "expired", "suspended")
 
 
 def billing_addresses(project) -> list[str]:
@@ -33,6 +63,7 @@ def billing_addresses(project) -> list[str]:
 def nightly_reconciliation():
     _expire_overdue_trials()
     _purge_expired_past_grace()
+    _remove_never_paid()
     _escalate_past_due()
     _bill_extra_usage()
     _reminder_emails()
@@ -64,7 +95,7 @@ def _expire_overdue_trials():
 
 def _purge_expired_past_grace():
     now = timezone.now()
-    cutoff = now - TRIAL_GRACE_PERIOD
+    cutoff = now - trial_grace()
     to_purge = Subscription.objects.filter(status="expired", trial_ends_at__lt=cutoff).select_related("project")
     for sub in to_purge:
         sub.refresh_from_db()
@@ -72,13 +103,39 @@ def _purge_expired_past_grace():
             continue  # a late payment saved it -- do not purge
         # In a real implementation, check the specific expiry timestamp
         # (not just "updated recently") before tearing anything down.
-        for env in sub.project.environments.all():
+        left = list(sub.project.environments.exclude(status="deleting"))
+        if not left:
+            continue  # done on an earlier night
+        for env in left:
             get_engine().delete(env)
             env.status = "deleting"
             env.save(update_fields=["status"])
         record("project.purged", sub.project, reason="trial_grace_elapsed")
         # NOTE per dev/07-billing-state-machine.md: the customer's GitHub
         # repository is NEVER deleted here -- only Runcify-owned resources.
+
+
+def _remove_never_paid():
+    """A project on a plan without a trial that nobody paid for: remind 3 days and 1 day before, then remove it. Nothing ever ran, so there is no data."""
+    days = _setting("unpaid_start_days", 7)
+    if not days:
+        return
+    now = timezone.now()
+    for sub in Subscription.objects.filter(status="awaiting_payment", project__deleted_at__isnull=True).select_related("project__workspace__owner"):
+        left = days - (now - sub.created_at).days
+        if left in (3, 1):
+            title = f"Pay within {left} day{'' if left == 1 else 's'} to start {sub.project.name}"
+            if not Notification.objects.filter(project=sub.project, title=title).exists():
+                message = "It is waiting for its first payment. Without one it is removed. Open Billing to pay."
+                notify_project(sub.project, "subscription_past_due", title, message, severity="warning")
+                for address in billing_addresses(sub.project):
+                    send_platform_email(address, title, message)
+        sub.refresh_from_db()
+        if left > 0 or sub.status != "awaiting_payment" or sub.manual_payments.filter(status="pending").exists():
+            continue  # paid in the meantime, or a receipt is waiting for staff to look at it
+        from projects.views import delete_project
+
+        delete_project(sub.project, None, reason="never_paid")
 
 
 def redeploy_project_environments(sub: Subscription):
@@ -127,7 +184,7 @@ def _escalate_past_due():
     fails -- billing/webhooks.py's _on_payment_failed). Before this
     existed, nothing anywhere ever moved a subscription past "past_due" --
     a customer whose card failed kept full access forever regardless of
-    how long they went unpaid, and SUSPENDED_GRACE_PERIOD was defined but
+    how long they went unpaid, and the suspension period was defined but
     never referenced.
 
     Same "recheck immediately before acting" rule as _expire_overdue_trials:
@@ -136,7 +193,7 @@ def _escalate_past_due():
     """
     now = timezone.now()
 
-    to_grace = Subscription.objects.filter(status="past_due", past_due_at__lt=now - TRIAL_GRACE_PERIOD).select_related("project")
+    to_grace = Subscription.objects.filter(status="past_due", past_due_at__lt=now - grace_after()).select_related("project")
     for sub in to_grace:
         sub.refresh_from_db()
         if sub.status != "past_due":
@@ -146,14 +203,14 @@ def _escalate_past_due():
         record("subscription.entered_grace", sub)
         title = "Your payment is still past due"
         message = (
-            f"{sub.project.name}'s subscription has an unpaid invoice from over a week ago. "
+            f"{sub.project.name}'s subscription has an invoice that has been unpaid for a while. "
             "Update your payment method now -- continued non-payment will suspend this project."
         )
         notify_project(sub.project, "subscription_past_due", title, message, severity="critical")
         for address in billing_addresses(sub.project):
             send_platform_email(address, title, message)
 
-    to_suspend = Subscription.objects.filter(status="grace", past_due_at__lt=now - SUSPENDED_GRACE_PERIOD).select_related("project")
+    to_suspend = Subscription.objects.filter(status="grace", past_due_at__lt=now - suspend_after()).select_related("project")
     for sub in to_suspend:
         sub.refresh_from_db()
         if sub.status != "grace":
@@ -171,7 +228,7 @@ def _escalate_past_due():
         record("subscription.suspended", sub, reason="payment_never_recovered")
         title = "Your project has been suspended"
         message = (
-            f"{sub.project.name} has been suspended after {SUSPENDED_GRACE_PERIOD.days} days of unpaid "
+            f"{sub.project.name} has been suspended after {suspend_after().days} days of unpaid "
             "invoices. Your data and backups are untouched -- update your payment method to bring it back online."
         )
         notify_project(sub.project, "subscription_expired", title, message, severity="critical")
@@ -255,9 +312,10 @@ def _reminder_emails():
     trialing = Subscription.objects.filter(status="trialing", trial_ends_at__isnull=False).select_related(
         "project__workspace__owner", "project"
     )
+    reminders = reminder_days()
     for sub in trialing:
         days_left = (sub.trial_ends_at.date() - today).days
-        if days_left not in TRIAL_REMINDER_DAYS:
+        if days_left not in reminders:
             continue
         if Notification.objects.filter(project=sub.project, kind="trial_ending", created_at__date=today).exists():
             continue

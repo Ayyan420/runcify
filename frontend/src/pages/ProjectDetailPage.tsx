@@ -18,7 +18,6 @@ import {
   History,
   Info,
   ListChecks,
-  LogIn,
   Network,
   Pause,
   Play,
@@ -35,6 +34,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { DeploymentsTab, TRIGGER_LABEL } from "../components/DeploymentsTab";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
@@ -75,7 +75,6 @@ import { StackIcon, stackLabel } from "../components/StackIcon";
 import { StatusPill } from "../components/StatusPill";
 import { UptimeCard } from "../components/UptimeCard";
 import { DangerZone } from "../components/DangerZone";
-import { BuildLogPanel } from "../components/BuildLogPanel";
 import { CloneDialog } from "../components/CloneDialog";
 import { useToast } from "../context/ToastContext";
 import { Guide, Note } from "../components/Guide";
@@ -202,6 +201,7 @@ function OverviewTab({
       {env.kind !== "production" && (
         <div className="env-controls">
           <label className="check-row"><input type="checkbox" checked={awake} onChange={async (e) => { const v = e.target.checked; setAwake(v); try { await environmentsApi.keepAwake(env.id, v); toast(v ? "It will not be put to sleep." : "It may sleep when idle again.", "success"); onChanged(); } catch (err) { setAwake(!v); toast(err instanceof Error ? err.message : "Could not change it", "error"); } }} /> Never put this to sleep</label>
+          <label className="check-row" title="This is a copy of production, customers' e-mail addresses included"><input type="checkbox" checked={!!env.allow_outgoing_mail} onChange={async (e) => { const v = e.target.checked; if (v && !window.confirm("This copy may hold real customers' addresses. Let it send real e-mail and run scheduled jobs?")) return; try { const r = await environmentsApi.outgoingMail(env.id, v); toast(r.message, "success"); onChanged(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change it", "error"); } }} /> Let it send real e-mail</label>
           <form className="branch-form" onSubmit={async (e) => { e.preventDefault(); const v = String(new FormData(e.currentTarget).get("branch") || "").trim(); if (!v) return; try { const r = await environmentsApi.changeBranch(env.id, v); toast(r.message, "success"); onChanged(); } catch (err) { toast(err instanceof Error ? err.message : "Could not change the branch", "error"); } }}>
             <input className="input mono" name="branch" list={`branches-${env.id}`} placeholder={`Use another branch (now ${env.branch})`} aria-label="Another branch" onFocus={loadBranches} autoComplete="off" />
             <datalist id={`branches-${env.id}`}>{branchNames.map((b) => <option key={b} value={b} />)}</datalist>
@@ -246,7 +246,7 @@ function OverviewTab({
               <StatusPill status={latest.status} />
               <div>
                 <div style={{ fontWeight: 700 }}>{latest.commit_message || "Manual deploy"}</div>
-                <div className="faint">{latest.git_commit_sha.slice(0, 7)} · {latest.triggered_by}{latest.commit_author ? ` · ${latest.commit_author}` : ""} · {timeAgo(latest.created_at)}</div>
+                <div className="faint">{latest.git_commit_sha.slice(0, 7)} · {TRIGGER_LABEL[latest.triggered_by]}{latest.commit_author ? ` · ${latest.commit_author}` : ""} · {timeAgo(latest.created_at)}</div>
               </div>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => onGo?.("deployments")}>History</button>
             </div>
@@ -503,91 +503,6 @@ function MonitorTab({ environmentId, status }: { environmentId: string; status: 
         )}
       </div>
     </div>
-  );
-}
-
-function DeploymentsTab({ environmentId }: { environmentId: string }) {
-  const toast = useToast();
-  const [deployments, setDeployments] = useState<Deployment[] | null>(null);
-  const [connecting, setConnecting] = useState<string | null>(null);
-
-  useEffect(() => {
-    environmentsApi.deployments(environmentId).then((res) => setDeployments(res.results));
-  }, [environmentId]);
-
-  const onConnect = async (deploymentId: string) => {
-    setConnecting(deploymentId);
-    try {
-      const res = await environmentsApi.connect(environmentId);
-      window.open(res.url, "_blank", "noopener,noreferrer");
-      if (!res.sso) {
-        toast("Opened the app — direct admin sign-in isn't available for this stack yet", "info");
-      }
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : "Could not connect.", "error");
-    } finally {
-      setConnecting(null);
-    }
-  };
-
-  if (!deployments) return <Skeleton height={120} />;
-  if (deployments.length === 0) {
-    return (
-      <>
-        <BuildLogPanel environmentId={environmentId} />
-        <EmptyState icon={History} title="No deployments yet" description="Push a commit or trigger a redeploy to see history here." />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <Note title="How a deploy works">
-        Every push to this environment's branch builds a new version in its own container. The new version must pass its health check before traffic moves to it, and if the build or the check fails the version that was running keeps running. You can also deploy by hand with <em>Redeploy</em> on the Overview. Open a row to read its build log.
-      </Note>
-    <BuildLogPanel environmentId={environmentId} />
-    <div className="card">
-      <table>
-        <thead>
-          <tr>
-            <th>Commit</th>
-            <th>Status</th>
-            <th>Trigger</th>
-            <th>When</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {deployments.map((d) => (
-            <tr key={d.id}>
-              <td>
-                {d.commit_url ? (
-                  <a className="mono" href={d.commit_url} target="_blank" rel="noreferrer">
-                    {d.git_commit_sha.slice(0, 7)}
-                  </a>
-                ) : (
-                  <span className="mono">{d.git_commit_sha.slice(0, 7)}</span>
-                )}
-                {d.commit_message && <div className="faint commit-message">{d.commit_message}</div>}
-                {d.commit_author && <div className="faint">by {d.commit_author}</div>}
-              </td>
-              <td><StatusPill status={d.status} /></td>
-              <td style={{ textTransform: "capitalize" }}>{d.triggered_by}</td>
-              <td className="muted">{timeAgo(d.created_at)}</td>
-              <td>
-                {d.status === "succeeded" && (
-                  <button className="btn-ghost btn-sm" onClick={() => onConnect(d.id)} disabled={connecting === d.id}>
-                    <LogIn size={13} />
-                    {connecting === d.id ? "Connecting…" : "Connect"}
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-    </>
   );
 }
 
@@ -1758,6 +1673,7 @@ function DomainsTab({ environmentId, project, env, onChanged }: { environmentId:
                   <td>
                     <StatusPill status={d.ssl_status === "active" ? "succeeded" : "queued"} label={d.ssl_status} />
                     {d.ssl_source === "custom" && <span className="faint" style={{ marginLeft: 6 }}>uploaded</span>}
+                    {d.ssl_expires_at && <div className="faint" style={{ marginTop: 4, ...(new Date(d.ssl_expires_at).getTime() - Date.now() < 14 * 864e5 ? { color: "var(--danger)" } : {}) }}>valid until {new Date(d.ssl_expires_at).toLocaleDateString()}</div>}
                     {d.kind === "custom" && (
                       <div className="faint" style={{ marginTop: 4 }}>
                         {d.dns_checked_at ? (
@@ -3316,7 +3232,7 @@ export function ProjectDetailPage() {
   return (
     <div className="page" style={{ maxWidth: 1080 }}>
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: project.name }]} />
-      {project.subscription && ["grace", "suspended", "expired"].includes(project.subscription.status) && (
+      {project.subscription && ["awaiting_payment", "grace", "suspended", "expired"].includes(project.subscription.status) && (
         <div
           className="card card-pad"
           style={{
@@ -3328,14 +3244,18 @@ export function ProjectDetailPage() {
             <AlertTriangle size={18} style={{ color: "var(--danger)", flexShrink: 0, marginTop: 2 }} />
             <div>
               <strong>
-                {project.subscription.status === "suspended"
+                {project.subscription.status === "awaiting_payment"
+                  ? "Waiting for the first payment"
+                  : project.subscription.status === "suspended"
                   ? "This project is suspended"
                   : project.subscription.status === "expired"
                   ? "This project's trial has expired"
                   : "Payment still hasn't gone through"}
               </strong>
               <p className="muted" style={{ margin: "2px 0 0" }}>
-                {project.subscription.status === "suspended"
+                {project.subscription.status === "awaiting_payment"
+                  ? "This plan has no free trial. Your project is set up and starts by itself as soon as it is paid."
+                  : project.subscription.status === "suspended"
                   ? "Production and staging are stopped after repeated failed payments. Your data and backups are untouched — pay now to bring it back online."
                   : project.subscription.status === "expired"
                   ? "Environments have been stopped. Add a payment method to restore this project."
@@ -3378,7 +3298,7 @@ export function ProjectDetailPage() {
               Change plan
             </button>
           )}
-          {project.subscription && ["trialing", "past_due", "grace", "suspended"].includes(project.subscription.status) && (
+          {project.subscription && ["trialing", "awaiting_payment", "past_due", "grace", "suspended"].includes(project.subscription.status) && (
             <button className="btn btn-secondary btn-sm" onClick={onCheckout} disabled={checkoutLoading}>
               {checkoutLoading ? "Opening checkout…" : "Pay / upgrade"}
             </button>
@@ -3386,7 +3306,7 @@ export function ProjectDetailPage() {
         </div>
       </div>
       <p className="muted" style={{ marginBottom: 24, marginLeft: 48 }}>
-        {stackLabel(project.stack)}
+        {project.stack_label || stackLabel(project.stack)}
         {project.stack_version ? ` ${project.stack_version}` : ""}
         {project.subscription?.status === "trialing" && project.subscription.trial_ends_at && (
           <> · trial ends {new Date(project.subscription.trial_ends_at).toLocaleDateString()}</>
@@ -3652,11 +3572,13 @@ export function ProjectDetailPage() {
         defaultName={`${project.name} copy`}
         busy={cloning}
         onCancel={() => setCloneOpen(false)}
-        onSubmit={async (name) => {
+        project={project}
+        environments={envs ?? []}
+        onSubmit={async (choice) => {
           setCloning(true);
           try {
-            const copy = await projectsApi.clone(project.id, name);
-            toast("Project cloned. It starts with its own trial.", "success");
+            const copy = await projectsApi.clone(project.id, choice);
+            toast(choice.backup_id ? "Project cloned. The data is put in after its first deploy." : "Project cloned.", "success");
             setCloneOpen(false);
             navigate(`/projects/${copy.id}`);
           } catch (err) {

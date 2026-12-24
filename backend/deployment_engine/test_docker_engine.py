@@ -33,10 +33,11 @@ def _env(stack="node", **rt):
         root_directory="", install_command="", build_command="", start_command="npm start", output_directory="",
         app_port=3000, health_check_path="/", migration_command="", dockerfile_path="Dockerfile", **rt,
     )
-    project = SimpleNamespace(stack=stack, stack_version="node-22", runtime_config=runtime, database="none", subscription=None, id="p1")
+    project = SimpleNamespace(stack=stack, stack_version="node-22", runtime_config=runtime, database="none", subscription=None, id="p1", source_stack_id=None, pin_base_image=False)
     return SimpleNamespace(
         id="11111111-2222-3333-4444-555555555555", project=project, project_id="p1", kind="production", branch="main",
-        server=None, domains=_Domains(["app.example.com", "www.example.com"]), db_ref="", db_url="",
+        server=None, server_id=None, domains=_Domains(["app.example.com", "www.example.com"]), db_ref="", db_url="",
+        secrets=SimpleNamespace(all=lambda: []), ram_mb_override=None, cpu_override=None, allow_outgoing_mail=False,
     )
 
 
@@ -180,7 +181,7 @@ class CloneSecurityTests(SimpleTestCase):
 class CutoverTests(SimpleTestCase):
     def _engine(self, healthy):
         engine = DockerEngine()
-        engine.calls, engine.switch_seconds = [], 0
+        engine.calls, engine.switch_seconds, engine.mail_guard = [], 0, False
 
         def docker(environment, *args, **kw):
             engine.calls.append(args)

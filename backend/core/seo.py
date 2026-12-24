@@ -11,7 +11,7 @@ PUBLIC_PATHS = ["/", "/signup", "/login", "/help", "/terms", "/privacy"]
 
 
 def _site() -> str:
-    return settings.FRONTEND_URL.rstrip("/")
+    return (settings.SITE_URL or settings.FRONTEND_URL).rstrip("/")
 
 
 def robots_txt(request):
@@ -56,3 +56,28 @@ def llms_txt(request):
         for f in faqs:
             lines += [f"### {f.question}", f.answer, ""]
     return HttpResponse("\n".join(lines) + "\n", content_type="text/plain; charset=utf-8")
+
+
+def google_check(request, name):
+    """The file Google Search Console looks for (Admin, Brand configuration)."""
+    from django.http import Http404
+
+    from branding.models import BrandConfig
+
+    brand = BrandConfig.objects.first()
+    if not brand or not brand.google_site_verification or name != brand.google_site_verification.strip():
+        raise Http404
+    return HttpResponse(f"google-site-verification: {name}", content_type="text/html; charset=utf-8")
+
+
+def bing_check(request):
+    from xml.sax.saxutils import escape
+
+    from django.http import Http404
+
+    from branding.models import BrandConfig
+
+    brand = BrandConfig.objects.first()
+    if not brand or not brand.bing_site_verification:
+        raise Http404
+    return HttpResponse(f'<?xml version="1.0"?>\n<users>\n\t<user>{escape(brand.bing_site_verification.strip())}</user>\n</users>', content_type="application/xml; charset=utf-8")

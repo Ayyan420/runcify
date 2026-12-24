@@ -76,6 +76,12 @@ class Environment(TimestampedModel):
         related_name="environments",
     )
 
+    # Staff can give one environment its own size (staff console). Empty = the plan's size.
+    ram_mb_override = models.PositiveIntegerField(null=True, blank=True)
+    cpu_override = models.DecimalField(max_digits=4, decimal_places=2, null=True, blank=True)
+    # A staging or development is a copy of production, customers' e-mail addresses included. Until someone says otherwise it cannot send mail.
+    allow_outgoing_mail = models.BooleanField(default=False, help_text="Staging and development only: let it send real e-mail and run scheduled jobs. Production always may.")
+
     # docs/dev/05-deployment-engine-adapter.md: the deployment lock rule --
     # two deployments must never run concurrently against one Environment.
     # A nullable timestamp doubles as a stale-lock guard (see deployment_engine/locks.py).
@@ -124,6 +130,7 @@ class Deployment(TimestampedModel):
     TRIGGERED_BY_CHOICES = [
         ("push", "Push"), ("manual", "Manual"), ("rollback", "Automatic rollback"),
         ("migration", "Dedicated-server migration"),
+        ("commit", "Chosen commit"), ("version", "Back to an earlier version"),
     ]
 
     environment = models.ForeignKey(
@@ -144,6 +151,7 @@ class Deployment(TimestampedModel):
     )
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    reuse_image = models.CharField(max_length=255, blank=True)  # going back to an earlier version: its image, when the server still has it
     log_ref = models.TextField(blank=True)  # why a deploy failed: often many lines of build output
     commit_message = models.CharField(max_length=500, blank=True)
     commit_author = models.CharField(max_length=255, blank=True)
@@ -190,6 +198,8 @@ class Domain(TimestampedModel):
     custom_certificate_pem = EncryptedTextField(blank=True)
     custom_private_key_pem = EncryptedTextField(blank=True)
     custom_ssl_uploaded_at = models.DateTimeField(null=True, blank=True)
+    ssl_expires_at = models.DateTimeField(null=True, blank=True, help_text="When the certificate visitors get runs out (environments/certificates.py).")
+    ssl_warned_days = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
 
     def __str__(self):
         return self.hostname
@@ -218,6 +228,7 @@ class BackupRecord(TimestampedModel):
         ("scheduled", "Scheduled"),
         ("pre_migration", "Pre-migration"),
         ("manual", "Manual"),
+        ("imported", "Imported"),
     ]
 
     environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="backups")
@@ -253,6 +264,22 @@ class BackupRecord(TimestampedModel):
         return f"{self.environment} backup {self.created_at:%Y-%m-%d}"
 
 
+class BackupCopy(TimestampedModel):
+    """One more copy of a backup, in one of the extra storages (infrastructure.BackupStorage). Made by environments/tasks.py."""
+
+    backup = models.ForeignKey(BackupRecord, on_delete=models.CASCADE, related_name="copies")
+    storage = models.ForeignKey("infrastructure.BackupStorage", on_delete=models.CASCADE, related_name="copies")
+    storage_key = models.CharField(max_length=500, blank=True)
+    copied_at = models.DateTimeField(null=True, blank=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name_plural = "Backup copies"
+        constraints = [models.UniqueConstraint(fields=["backup", "storage"], name="uniq_backupcopy_backup_storage")]
+
+
 class UptimeCheck(TimestampedModel):
     """One HTTP probe of an environment's public address (environments/monitoring.py)."""
 
@@ -275,11 +302,11 @@ class AlertRule(TimestampedModel):
     the project's notification bell, once per incident.
     """
 
-    METRIC_CHOICES = [("down", "Site is down"), ("cpu", "CPU percent"), ("memory", "Memory percent")]
+    METRIC_CHOICES = [("down", "Site is down"), ("cpu", "CPU percent"), ("memory", "Memory percent"), ("disk", "Disk percent"), ("response", "Response time (ms)")]
 
     environment = models.ForeignKey(Environment, on_delete=models.CASCADE, related_name="alert_rules")
     metric = models.CharField(max_length=10, choices=METRIC_CHOICES)
-    threshold = models.PositiveSmallIntegerField(help_text="Down: consecutive failed checks. CPU/memory: percent.")
+    threshold = models.PositiveSmallIntegerField(help_text="Down: consecutive failed checks. CPU, memory, disk: percent. Response: milliseconds, average of the last 3 checks.")
     enabled = models.BooleanField(default=True)
     firing = models.BooleanField(default=False, editable=False)
     last_fired_at = models.DateTimeField(null=True, blank=True)

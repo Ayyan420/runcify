@@ -19,6 +19,8 @@ from github_integration.client import (
     create_repo_from_template,
     exchange_oauth_code,
     list_installation_repos,
+    list_owners,
+    valid_username,
 )
 from branding.models import StackConfig
 from github_integration.models import GitHubInstallationLink
@@ -177,11 +179,15 @@ class GitHubCreateRepoView(APIView):
         template_repo = request.data.get("template_repo")
         repo_name = request.data.get("repo_name")
         private = bool(request.data.get("private", True))
+        owner = str(request.data.get("owner") or "").strip()
+        if owner and not valid_username(owner):
+            return Response({"error": {"code": "invalid_owner", "message": "That is not a GitHub account or organization name."}}, status=400)
         if not template_repo or not repo_name:
             return Response({"error": {"code": "invalid_request", "message": "template_repo and repo_name are required."}}, status=400)
         try:
-            token = access_token or exchange_oauth_code(code)
-            repo = create_repo_from_template(token=token, template_repo=template_repo, repo_name=repo_name, private=private)
+            handle = str(request.data.get("handle") or "")
+            token = access_token or (_token_of(request.user, handle) if handle else exchange_oauth_code(code))
+            repo = create_repo_from_template(token=token, template_repo=template_repo, repo_name=repo_name, private=private, new_owner=owner)
         except GitHubIntegrationError as exc:
             return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
         return Response(
@@ -192,6 +198,38 @@ class GitHubCreateRepoView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class GitHubOwnersView(APIView):
+    """POST /github/owners/ {code} -- where a new repository can go. The code works once, so the token it gives is kept for ten minutes, encrypted, under a handle
+    that only this user can use to create the repository."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        import secrets
+
+        from django.core.cache import cache
+        from encrypted_model_fields.fields import encrypt_str
+
+        try:
+            token = exchange_oauth_code(str(request.data.get("code") or ""))
+            owners = list_owners(token)
+        except GitHubIntegrationError as exc:
+            return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
+        handle = secrets.token_urlsafe(24)
+        cache.set(f"github-token:{request.user.pk}:{handle}", encrypt_str(token).decode(), 600)
+        return Response({"owners": owners, "handle": handle})
+
+
+def _token_of(user, handle: str) -> str:
+    from django.core.cache import cache
+    from encrypted_model_fields.fields import decrypt_str
+
+    stored = cache.get(f"github-token:{user.pk}:{handle}")
+    if not stored:
+        raise GitHubIntegrationError("This took longer than ten minutes. Connect to GitHub again.")
+    return decrypt_str(stored)
 
 
 class GitHubDetectStackView(APIView):

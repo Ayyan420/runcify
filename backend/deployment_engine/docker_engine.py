@@ -51,6 +51,15 @@ from deployment_engine.db_tools import NOTHING_TO_DUMP, DatabaseTools
 
 log = logging.getLogger(__name__)
 
+# A staging or development runs on a copy of real data. The first set always wins over the customer's own values, the second only fills gaps.
+SAFE_MODE = {
+    "MAIL_SUPPRESS_SEND": "1", "DISABLE_EMAIL": "1", "EMAIL_ENABLED": "false", "EMAIL_BACKEND": "django.core.mail.backends.console.EmailBackend",
+    "DISABLE_CRON": "1", "CRON_ENABLED": "false", "IS_STAGING": "true",
+}
+SAFE_MODE_DEFAULTS = {"APP_ENV": "staging", "ENVIRONMENT": "staging"}
+# Names that front-end tools copy into the public JavaScript. They must exist while the image is built. Nothing else is given to a build: it would stay in the image.
+PUBLIC_BUILD_PREFIXES = ("NEXT_PUBLIC_", "VITE_", "REACT_APP_", "NUXT_PUBLIC_", "PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "VUE_APP_")
+
 UNPRIVILEGED_SHELL_USER = "65534:65534"
 _SIZE_UNITS = {"b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4}
 
@@ -81,6 +90,8 @@ def _to_bytes(text: str) -> float:
 
 
 def _memory_mb(environment) -> int:
+    if environment.ram_mb_override:
+        return environment.ram_mb_override
     subscription = getattr(environment.project, "subscription", None)
     plan = getattr(subscription, "plan", None)
     if not plan:
@@ -92,6 +103,8 @@ def _memory_mb(environment) -> int:
 
 
 def _cpus(environment) -> str:
+    if environment.cpu_override:
+        return f"{Decimal(environment.cpu_override).normalize():f}"
     plan = getattr(getattr(environment.project, "subscription", None), "plan", None)
     if not plan:
         return ""
@@ -166,6 +179,15 @@ class DockerEngine:
         if check and done.returncode != 0:
             raise DockerEngineError(f"docker {args[0]} failed: {self._text(done.stderr or done.stdout)[-1500:]}")
         return done
+
+    def _stop(self, environment, name: str, seconds: int) -> None:
+        """Stops a container. A very busy server can refuse the first time ("did not receive an exit event"): try again, and never fail in silence."""
+        for _ in range(2):
+            done = self._docker(environment, "stop", "-t", seconds, name, check=False, timeout=90)
+            problem = self._text(done.stderr).strip()
+            if done.returncode == 0 or "No such container" in problem:
+                return
+            log.warning("could not stop %s: %s", name, problem[-300:])
 
     def _stream(self, environment, *args, timeout: int, env=None, cwd=None) -> tuple[int, str]:
         """Runs a docker command, sending each output line to the live build log. Returns (exit code, tail of output)."""
@@ -272,7 +294,12 @@ class DockerEngine:
     def _full_env(self, environment) -> dict[str, str]:
         merged = self._builtin_env(environment)
         merged.update({s.key: s.value for s in environment.secrets.all()})  # customer values win
+        if environment.kind != "production" and not environment.allow_outgoing_mail and environment.project.stack != "odoo":  # Odoo switches itself off, in its database
+            merged = {**SAFE_MODE_DEFAULTS, **merged, **SAFE_MODE}
         return merged
+
+    def _build_variables(self, environment) -> dict[str, str]:
+        return {s.key: s.value for s in environment.secrets.all() if s.key.startswith(PUBLIC_BUILD_PREFIXES) and "\n" not in s.value}
 
     # -- database --------------------------------------------------------
 
@@ -367,17 +394,55 @@ class DockerEngine:
             return False
         return bool(match) and match.group(1) not in scripts
 
-    def _generate_dockerfile(self, environment, context: Path) -> str | None:
+    def _source_base(self, environment, work: Path) -> str:
+        """The operator's own product (branding.SourceStack) as an image, built once per version and commit and shared by every project on this server."""
+        src, version = environment.project.source_stack, environment.project.stack_version
+        branch = (src.versions or {}).get(version)
+        if not branch or not _SAFE_REF.match(branch) or ".." in branch or not _SAFE_REPO.match(src.repo_full_name):
+            raise DockerEngineError(f"{src.label} has no usable version {version!r}. Ask the operator to check it (Admin, Own-source stacks).")
+        env = _base_env()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        if src.token and self.git_base_url.startswith("https://"):
+            raw = base64.b64encode(f"x-access-token:{src.token}".encode()).decode()
+            env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader", GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {raw}")
+        dest = work / "source"
+        self._say(environment, f"Fetching {src.label} {version}")
+        done = subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1", "--branch", branch, f"{self.git_base_url}/{src.repo_full_name}", str(dest)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=900)
+        if done.returncode != 0:  # the reason can name the private repository, so it goes to the operator's log only
+            log.error("own-source stack %s: git clone failed: %s", src.key, self._text(done.stderr)[-500:].replace(src.token or "\0", "***"))
+            raise DockerEngineError(f"{src.label} could not be fetched. The operator has to check the repository, the branch and the token (Admin, Own-source stacks).")
+        sha = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], stdout=subprocess.PIPE, env=env, timeout=30).stdout.decode().strip()[:12]
+        image = f"runcify/source-{src.key}:{_digits(version, version)}-{sha}"
+        if self._out(environment, "image", "inspect", "-f", "{{.Id}}", image, check=False):
+            return image
+        dockerfile = (dest / src.dockerfile_path).resolve()
+        if dest.resolve() not in dockerfile.parents or not dockerfile.is_file():
+            raise DockerEngineError(f"{src.label} has no Dockerfile. The operator has to set its path (Admin, Own-source stacks).")
+        shutil.rmtree(dest / ".git", ignore_errors=True)
+        self._say(environment, f"Building {src.label} {version} (only the first time)")
+        code, tail = self._stream(environment, "build", "--progress=plain", "-t", image, "-f", dockerfile, "--label", "runcify.source=" + src.key, dest, timeout=self.build_timeout)
+        if code != 0:
+            raise DockerEngineError(f"Building {src.label} failed:\n" + tail[-3000:])
+        return image
+
+    def _generate_dockerfile(self, environment, context: Path, work: Path | None = None) -> str | None:
         """Dockerfile text for node/python, or None when the repo's own Dockerfile should be used."""
         stack, rt = environment.project.stack, self._runtime(environment)
         port = self._app_port(environment)
+        if environment.project.source_stack_id:
+            src = environment.project.source_stack
+            base = self._source_base(environment, work)
+            user = self._out(environment, "image", "inspect", "-f", "{{.Config.User}}", base, check=False) or "root"
+            return f"FROM {base}\nCOPY --chown={user} . {src.addons_path}\n"
+        public = "".join(f"ARG {name}\n" for name in self._build_variables(environment))  # the values come as --build-arg
         if stack in ("dockerfile", "odoo"):
             return None
         start = (rt.start_command or "").replace("\n", " ")
         if stack == "node":
             version = _digits(environment.project.stack_version, "22").split(".")[0]
             install = rt.install_command or ("npm ci" if (context / "package-lock.json").exists() else "npm install")
-            lines = [f"FROM node:{version}-slim AS build", "WORKDIR /app", "COPY . .", f"RUN {install}"]
+            lines = [f"FROM node:{version}-slim AS build", "WORKDIR /app", *public.splitlines(), "COPY . .", f"RUN {install}"]
             if rt.build_command and not self._missing_npm_script(context, rt.build_command):
                 lines.append(f"RUN {rt.build_command}")
             if rt.output_directory and not rt.start_command:
@@ -393,7 +458,7 @@ class DockerEngine:
             install = "pip install --no-cache-dir ."
         else:
             install = "true"
-        lines = [f"FROM python:{version}-slim", "ENV PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1", "WORKDIR /app", "COPY . .", f"RUN {install}"]
+        lines = [f"FROM python:{version}-slim", "ENV PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1", "WORKDIR /app", *public.splitlines(), "COPY . .", f"RUN {install}"]
         if rt.build_command:
             lines.append(f"RUN {rt.build_command}")
         lines += [f"ENV PORT={port}", "RUN useradd --system --uid 10001 app && mkdir -p /data && chown -R app /app /data", "USER app", f"EXPOSE {port}", f"CMD [\"sh\", \"-c\", {json.dumps(start)}]"]
@@ -450,7 +515,7 @@ class DockerEngine:
             if repo.resolve() not in [context, *context.parents]:
                 raise DockerEngineError("The root directory must be inside the repository.")
             self._static_port = None
-            text = self._generate_dockerfile(environment, context)
+            text = self._generate_dockerfile(environment, context, work)
             if text is None:
                 dockerfile = (context / (rt.dockerfile_path or "Dockerfile")).resolve()
                 if context not in dockerfile.parents and dockerfile != context:
@@ -463,8 +528,10 @@ class DockerEngine:
             sha = commit_sha[:7] if (commit_sha or "").strip("0") else "head"
             image = f"runcify/{_slug(environment)}:{sha}-{int(time.time())}"
             self._say(environment, f"Building image {image.split('/')[-1]}")
-            pull = [] if environment.project.pin_base_image else ["--pull"]  # follow the newest patched base image, unless the project pinned the one it has
-            build = ["-t", image, "-f", dockerfile, *self._labels(environment, "image"), context]
+            pull = [] if environment.project.pin_base_image or environment.project.source_stack_id else ["--pull"]  # follow the newest patched base image, unless the project pinned the one it has
+            arguments = [part for name, value in self._build_variables(environment).items() for part in ("--build-arg", f"{name}={value}")]
+            # The port goes on the image, so that going back to it later needs no build to find out.
+            build = ["-t", image, "-f", dockerfile, *arguments, *self._labels(environment, "image"), "--label", f"runcify.port={self._static_port or self._app_port(environment)}", context]
             code, tail = self._stream(environment, "build", "--progress=plain", *pull, *build, timeout=self.build_timeout)
             if code != 0 and pull and _REGISTRY_TROUBLE.search(tail):
                 # Docker Hub is down, slow or limiting us. That must not stop a deploy when the base image is already on the server.
@@ -567,6 +634,26 @@ class DockerEngine:
         buildlog.finish(environment.id, True)
         return handle
 
+    def reuse(self, environment, image: str) -> DeploymentHandle | None:
+        """Go back to an image built earlier: no build, no migration. None when this server no longer has it."""
+        from environments import buildlog
+
+        port = self._out(environment, "image", "inspect", "-f", '{{index .Config.Labels "runcify.port"}}', image, check=False)
+        owner = self._out(environment, "image", "inspect", "-f", '{{index .Config.Labels "runcify.env"}}', image, check=False)
+        if not port.isdigit() or owner != str(environment.id):
+            return None
+        buildlog.reset(environment.id)
+        self._say(environment, f"This server still has {image.split('/')[-1]}, so nothing has to be built")
+        try:
+            handle = self._release(environment, image, int(port), migrate=False)
+        except Exception as exc:
+            buildlog.append(environment.id, f"==> FAILED: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
+            buildlog.finish(environment.id, False)
+            raise
+        buildlog.append(environment.id, "==> Done. The earlier version is serving traffic.")
+        buildlog.finish(environment.id, True)
+        return handle
+
     def _deploy(self, environment, commit_sha: str) -> DeploymentHandle:
         self._ensure_network(environment, self.proxy_network)
         self._ensure_network(environment, f"{_slug(environment)}-net")
@@ -586,6 +673,7 @@ class DockerEngine:
         rt = self._runtime(environment)
         self._ensure_network(environment, self.proxy_network)
         self.sync_certificates(environment)
+        self.guard_mail(environment)
         old = self._containers(environment, "app")  # stopped ones too, so none is left behind
         name = f"{slug}-{int(time.time())}"
 
@@ -636,11 +724,87 @@ class DockerEngine:
         if old:
             time.sleep(self.switch_seconds)  # Traefik needs a moment to see the new container; until then only the old one gets visitors
         for old_name in old:  # SIGTERM first, so requests in progress can finish
-            self._docker(environment, "stop", "-t", "15", old_name, check=False, timeout=60)
+            self._stop(environment, old_name, 15)
             self._docker(environment, "rm", old_name, check=False)
         self._switch_helpers(environment, helpers)
         self._prune_images(environment, keep=image)
         return DeploymentHandle(image_ref=image, container_ref=slug)
+
+    # -- outgoing mail of stagings ----------------------------------------
+
+    _GUARD_IMAGE = "runcify/mail-guard:1"
+    # Reads the wanted subnets from its arguments and makes the host's firewall match: adds what is missing, then removes what is no longer wanted.
+    _GUARD_SCRIPT = r"""
+mark=$1; shift
+for ipt in iptables-nft iptables-legacy; do $ipt -S DOCKER-USER >/dev/null 2>&1 && break; ipt=; done
+[ -n "$ipt" ] || { echo "no DOCKER-USER chain"; exit 3; }
+for net in "$@"; do
+  $ipt -C DOCKER-USER -s "$net" -p tcp -m multiport --dports 25,465,587,2525 -m comment --comment "$mark" -j REJECT 2>/dev/null ||
+  $ipt -I DOCKER-USER -s "$net" -p tcp -m multiport --dports 25,465,587,2525 -m comment --comment "$mark" -j REJECT || exit 4
+done
+$ipt -S DOCKER-USER | grep -F -- "$mark" | while read -r _ chain rest; do
+  subnet=$(echo "$rest" | sed -n 's/.*-s \([^ ]*\).*/\1/p'); keep=
+  for net in "$@"; do [ "$net" = "$subnet" ] && keep=1; done
+  [ -n "$keep" ] || $ipt -D DOCKER-USER -s "$subnet" -p tcp -m multiport --dports 25,465,587,2525 -m comment --comment "$mark" -j REJECT
+done
+exit 0
+"""
+
+    guard_name = ""  # the live tests set it, so that runs side by side leave each other's rules alone
+
+    def guard_mail(self, environment) -> bool:
+        """One at a time per server: of two deploys at the same moment, the slower one would write a list from before the other's staging existed."""
+        from django.core.cache import cache
+
+        if not getattr(self, "mail_guard", True):
+            return False
+        key, mine = f"mail-guard:{environment.server_id or 'local'}{self.guard_name}", pysecrets.token_hex(8)
+        for _ in range(240):
+            if cache.add(key, mine, 420):
+                break
+            time.sleep(0.5)
+        try:
+            return self._guard_mail(environment)
+        finally:
+            if cache.get(key) == mine:
+                cache.delete(key)
+
+    def _guard_mail(self, environment) -> bool:
+        """Refuses the mail ports to every staging and development on this environment's server, whatever the app tries. Rules vanish at a reboot, so this also
+        runs at every deploy and every quarter of an hour (environments/maintenance.py). Never stops a deploy."""
+        from environments.models import Environment
+
+        same_place = Environment.objects.filter(server_id=environment.server_id).exclude(kind="production").exclude(allow_outgoing_mail=True)
+        wanted = {f"{_slug(e)}-net" for e in same_place}
+        try:
+            exists = set(self._out(environment, "network", "ls", "--format", "{{.Name}}").split())
+            names = sorted(wanted & exists)
+            subnets = self._out(environment, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *names).split() if names else []
+            if not self._out(environment, "image", "inspect", "-f", "{{.Id}}", self._GUARD_IMAGE, check=False):
+                if not subnets:
+                    return True  # nothing was ever blocked here
+                self._docker(environment, "build", "-t", self._GUARD_IMAGE, "-", input=b"FROM alpine:3.20\nRUN apk add --no-cache iptables iptables-legacy\n", timeout=300)
+            self._docker(environment, "run", "--rm", "-i", "--network", "host", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", self._GUARD_IMAGE,
+                         "sh", "-c", self._GUARD_SCRIPT, "guard", f"runcify-mail-{self.guard_name or str(environment.server_id or 'local')[:8]}", *[s for s in subnets if ":" not in s], timeout=60)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("mail could not be blocked for the stagings on server %s: %s", environment.server_id, exc)
+            if environment.kind != "production" and not environment.allow_outgoing_mail:
+                self._say(environment, "Warning: this server's firewall could not be set, so only the safe-mode variables keep this copy from sending mail")
+            return False
+
+    def host_load(self, server) -> dict:
+        """How busy the whole machine is, in percent: {cpu, ram, disk}. Reads the kernel's own counters, one second apart."""
+        script = ("head -1 /proc/stat; sleep 1; head -1 /proc/stat; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -kP /hostdisk | tail -1")
+        text = self._out(SimpleNamespace(server=server), "run", "--rm", "--network", "none", "-v", "/etc/hostname:/hostdisk:ro", self.tools_image, "sh", "-c", script, timeout=60)
+        rows = [line.split() for line in text.splitlines()]
+        first, second = ([int(v) for v in r[1:9]] for r in rows[:2])
+        spent = [b - a for a, b in zip(first, second)]
+        memory = {r[0].rstrip(":"): int(r[1]) for r in rows[2:4]}
+        disk = rows[4]
+        return {"cpu": round(100 * (1 - (spent[3] + spent[4]) / max(sum(spent), 1)), 1),  # fields 4 and 5 are idle and waiting for the disk
+                "ram": round(100 * (1 - memory["MemAvailable"] / memory["MemTotal"]), 1),
+                "disk": float(disk[4].rstrip("%"))}
 
     def _own_volumes(self, environment, image: str, volumes: list[str]) -> None:
         """Docker makes a new volume root's. An image that runs as another user (Odoo, most careful Dockerfiles) could not write to it."""
@@ -670,7 +834,7 @@ class DockerEngine:
         for role in self._HELPERS:
             for old in self._containers(environment, role):
                 if old not in new:
-                    self._docker(environment, "stop", "-t", "30", old, check=False, timeout=60)
+                    self._stop(environment, old, 30)
                     self._docker(environment, "rm", "-f", old, check=False)
         for helper in new:
             self._say(environment, f"Starting the {helper.rsplit('-', 1)[-1]}")
@@ -709,7 +873,7 @@ class DockerEngine:
 
     def stop(self, environment) -> None:
         for name in self._app_side(environment) + self._containers(environment, "db"):
-            self._docker(environment, "stop", "-t", "15", name, check=False, timeout=60)
+            self._stop(environment, name, 15)
 
     def resume(self, environment) -> None:
         for name in self._containers(environment, "db") + self._app_side(environment):
@@ -743,7 +907,7 @@ class DockerEngine:
     def stop_app(self, environment) -> None:
         """Stops the app but not its database, so data can be copied while nothing writes to it."""
         for name in self._app_side(environment, running_only=True):
-            self._docker(environment, "stop", "-t", "15", name, check=False, timeout=60)
+            self._stop(environment, name, 15)
 
     def delete(self, environment) -> None:
         self.remove(environment)
@@ -917,7 +1081,7 @@ class DockerEngine:
             return self._bundle(environment, slug)
         finally:
             if asleep:
-                self._docker(environment, "stop", "-t", "15", environment.db_ref, check=False, timeout=60)
+                self._stop(environment, environment.db_ref, 15)
 
     def _bundle(self, environment, slug: str) -> bytes:
         bundle = {

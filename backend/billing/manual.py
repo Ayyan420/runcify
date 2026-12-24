@@ -51,7 +51,9 @@ def approve(payment: ManualPayment, reviewer) -> None:
         raise ManualPaymentError("This project is now billed by card, so approving a bank transfer would charge twice. Reject it or ask the customer to cancel the card subscription.")
     now = timezone.now()
     base = sub.current_period_end if sub.status == "active" and sub.current_period_end and sub.current_period_end > now else now
-    was_suspended = sub.status == "suspended"
+    from billing.tasks import NEEDS_START, start_after_payment
+
+    needs_start = sub.status in NEEDS_START
     sub.current_period_end = base + timedelta(days=DAYS_PER_MONTH * payment.months)
     sub.status, sub.past_due_at, sub.payment_provider = "active", None, "manual"
     sub.save(update_fields=["current_period_end", "status", "past_due_at", "payment_provider"])
@@ -61,10 +63,8 @@ def approve(payment: ManualPayment, reviewer) -> None:
     record("manual_payment.approved", payment, actor=reviewer, project=str(sub.project_id))
     notify_project(sub.project, "payment_received", "Payment received",
                    f"Your bank transfer was approved. {sub.project.name} is paid until {sub.current_period_end:%d %b %Y}.", severity="info")
-    if was_suspended:
-        from billing.tasks import redeploy_project_environments
-
-        transaction.on_commit(lambda: redeploy_project_environments(sub))
+    if needs_start:
+        start_after_payment(sub)
 
 
 def reject(payment: ManualPayment, reviewer, note: str) -> None:

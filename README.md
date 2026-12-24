@@ -25,8 +25,8 @@ Runcify is a self-hosted platform for running other people's apps. It exists so 
 ## What you get
 
 For customers
-- Git-push deploys from GitHub (a GitHub App, no keys to paste), with live build logs and one-click rollback.
-- Production plus staging environments, and development branches. Staging is a copy of production data with emails and scheduled jobs switched off.
+- Git-push deploys from GitHub (a GitHub App, no keys to paste), with live build logs and one-click return to an earlier version or any commit.
+- Production plus staging environments, and development branches. Staging is a copy of production data that cannot send e-mail to real customers until you allow it.
 - Automatic daily backups, encrypted, with protected production restore (a code e-mailed to the owner).
 - Custom domains with automatic HTTPS, logs, CPU/memory/disk charts, uptime checks and alerts.
 - A terminal in the browser (and SSH) into the running app.
@@ -41,7 +41,9 @@ For customers
 For operators
 - One admin panel with search everywhere (Ctrl/Cmd+K). See the [admin guide](docs/admin/01-admin-panel-guide.md).
 - Plans with sizing rules (staging as a percent of production, platform minimums), per-plan trial, sleep and region rules.
-- Create cloud servers (Linode, Hetzner, AWS) from the admin, take whole-server snapshots.
+- Create cloud servers (Linode, Hetzner, AWS, Contabo) from the admin, take whole-server snapshots.
+- Sell your own product as a stack: customers' code is added to your private source.
+- Backups in several places at once: another server (SFTP), S3, Google Drive.
 - DNS records created for you (Cloudflare or Hostinger), staff-written invoices with reminders, bank transfer approval.
 - Hide a project's backups until the customer asks for access.
 - Health checks for the platform itself: a job heartbeat page and `manage.py doctor`.
@@ -98,7 +100,7 @@ git clone https://github.com/Ayyan420/runcify.git && cd runcify
 ./install.sh console.example.com you@example.com
 ```
 
-That is the whole install: it makes the secrets, builds the images, starts everything behind HTTPS, creates the first plans and prints your admin login. Run it again to update. Add `APPS_DOMAIN=apps.example.com` in front of it to give customer apps addresses under your own domain.
+That is the whole install: it makes the secrets, builds the images, starts everything behind HTTPS, creates the first plans and prints your admin login. Update later with `./update.sh`. Add `APPS_DOMAIN=apps.example.com` in front of it to give customer apps addresses under your own domain, and `SITE_DOMAIN=example.com` to put the public website on its own address.
 
 Then:
 
@@ -143,7 +145,7 @@ All documentation is indexed in [docs/README.md](docs/README.md).
 
 ```bash
 cd backend && source .venv/bin/activate
-DEPLOYMENT_ENGINE=fake python manage.py test --noinput --parallel auto      # more than 650 tests, one or two minutes
+DEPLOYMENT_ENGINE=fake python manage.py test --noinput --parallel auto      # about 700 tests, one or two minutes
 RUNCIFY_LIVE_DOCKER=1 python manage.py test deployment_engine.test_docker_live   # real deploys on this machine's Docker, about 10 minutes
 cd ../frontend && npx tsc -b && npm run build               # type check and production build
 ```
@@ -152,7 +154,7 @@ cd ../frontend && npx tsc -b && npm run build               # type check and pro
 
 Honest list, so nobody is surprised:
 - Tested for real: the installer and the production stack, deploys of every stack (Odoo 17, 18 and 19 with an own module), all five databases, backups, restores, staging copies, certificates you upload, custom domains, the browser terminal, and a second server over SSH.
-- Covered by mock tests only, because they need a real account: creating servers at Linode, Hetzner and AWS, DNS providers, GitHub App and team sync, card payments, e-mail delivery, certificates from Let's Encrypt, and the Odoo Enterprise addons. Try the ones you need before you rely on them.
+- Covered by mock tests only, because they need a real account: creating servers at Linode, Hetzner, AWS and Contabo, DNS providers, Google Drive, GitHub App, organizations and team sync, card payments, e-mail delivery, certificates from Let's Encrypt, and the Odoo Enterprise addons. Try the ones you need before you rely on them.
 - Not built: automatic failover between regions, a different price per region, restoring a whole-server snapshot automatically (restore at your provider).
 - Cloud provisioning is off unless you set `ALLOW_CLOUD_PROVISIONING=True`.
 - Odoo Enterprise needs your own Odoo licence and a private addons repository. Ask Odoo whether you may host it for customers.

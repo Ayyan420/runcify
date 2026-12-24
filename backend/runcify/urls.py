@@ -2,12 +2,12 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.views.static import serve
-from django.urls import include, path
+from django.urls import include, path, re_path
 from django.conf import settings
 
 from accounts.mfa import staff_mfa_view
 from core import operator_more, operator_views, setup_guide
-from core.seo import llms_txt, robots_txt, sitemap_xml
+from core.seo import bing_check, google_check, llms_txt, robots_txt, sitemap_xml
 from billing.webhooks import PaymentWebhookView
 from github_integration.webhooks import GitHubWebhookView
 
@@ -35,6 +35,8 @@ def favicon_view(request):
 
 urlpatterns = [
     path("favicon.ico", favicon_view),
+    re_path(r"^(?P<name>google[0-9a-f]{8,32}\.html)$", google_check),
+    path("BingSiteAuth.xml", bing_check),
     path("", root_view, name="site-root"),
     # Must be listed before admin.site.urls -- StaffMFAMiddleware redirects
     # every other /admin/ path here until this session verifies its emailed code.
@@ -52,6 +54,7 @@ urlpatterns = [
     path("api/operator/servers/", operator_views.ServersView.as_view()),
     path("api/operator/audit/", operator_views.AuditView.as_view()),
     path("api/operator/projects/<uuid:project_id>/", operator_views.ProjectDetailView.as_view()),
+    path("api/operator/projects/<uuid:project_id>/env/<uuid:env_id>/size/", operator_more.EnvironmentSizeView.as_view()),
     path("api/operator/projects/<uuid:project_id>/env/<uuid:env_id>/<str:action>/", operator_views.ProjectEnvActionView.as_view()),
     path("api/operator/projects/<uuid:project_id>/delete/request/", operator_more.ProjectDeleteRequestView.as_view()),
     path("api/operator/projects/<uuid:project_id>/delete/", operator_more.ProjectDeleteView.as_view()),
@@ -69,6 +72,12 @@ urlpatterns = [
     path("api/operator/invoices/export/", operator_more.InvoicesCsvView.as_view()),
     path("api/operator/infrastructure/", operator_more.InfrastructureView.as_view()),
     path("api/operator/servers/<uuid:server_id>/power/", operator_more.ServerPowerView.as_view()),
+    path("api/operator/servers/<uuid:server_id>/region/", operator_more.ServerRegionView.as_view()),
+    path("api/operator/servers/<uuid:server_id>/<str:action>/", operator_more.ServerActionView.as_view()),
+    path("api/operator/dns/", operator_more.DnsView.as_view()),
+    path("api/operator/logs/", operator_more.PlatformLogsView.as_view()),
+    path("api/operator/contact/", operator_more.ContactMessagesView.as_view()),
+    path("api/operator/contact/<uuid:message_id>/", operator_more.ContactMessagesView.as_view()),
     path("api/operator/test-email/", operator_more.TestEmailView.as_view()),
     path("api/operator/projects/<uuid:project_id>/version/", operator_more.ProjectVersionOverrideView.as_view()),
     path("api/operator/tickets/", operator_more.TicketsView.as_view()),

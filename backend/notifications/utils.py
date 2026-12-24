@@ -11,7 +11,7 @@ ALREADY_EMAILED = {"trial_ending", "subscription_past_due", "subscription_expire
 # Kinds a person gets by email unless they switch them off. Everything else is dashboard-only until they switch it on.
 EMAIL_BY_DEFAULT = {
     "backup_failed", "deployment_failed", "alert_triggered", "payment_received", "payment_rejected",
-    "storage_quota_warning", "environment_migrated", "operator_message",
+    "storage_quota_warning", "certificate_expiring", "environment_migrated", "operator_message",
 }
 BILLING_KINDS = {"payment_received", "payment_rejected"}
 

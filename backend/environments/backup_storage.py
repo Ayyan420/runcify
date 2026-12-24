@@ -8,6 +8,7 @@ is the one seam for engine calls.
 
 import hashlib
 import json
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +35,8 @@ def _credentials(service: str) -> dict:
 
 def _object_key(environment, suffix: str = ".dump") -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    return f"backups/{environment.project_id}/{environment.id}/{stamp}{suffix}"
+    # The random part keeps two backups written in the same second (copies are made one after the other, fast) from overwriting each other.
+    return f"backups/{environment.project_id}/{environment.id}/{stamp}-{secrets.token_hex(4)}{suffix}"
 
 
 def _platform_object_key(suffix: str = ".dump") -> str:
@@ -308,6 +310,133 @@ class GoogleDriveBackupStorage:
         return self._upload(Path(_platform_object_key()).name, data, folder_id), len(data)
 
 
+class SftpBackupStorage:
+    """Another server over SSH, with SFTP only. The server's identity is remembered at the first contact (BackupStorage.host_key) and checked ever after."""
+
+    TIMEOUT = 30
+
+    def __init__(self, place):
+        missing = [k for k in ("host", "username", "directory") if not getattr(place, k)]
+        if missing or not (place.password or place.private_key):
+            raise BackupStorageError(f"Backup storage '{place.name}' needs: {', '.join(missing + ([] if place.password or place.private_key else ['password or private key']))}.")
+        self.place = place
+        self.root = place.directory.rstrip("/") or "/"
+
+    def _run(self, work):
+        """work(sftp) in a connection of its own. Runs beside any event loop the caller may have."""
+        import asyncio
+        import threading
+
+        import asyncssh
+
+        box = {}
+
+        async def go():
+            place = self.place
+            options = {"host": place.host, "port": place.port, "username": place.username, "config": [], "agent_path": None, "login_timeout": self.TIMEOUT, "connect_timeout": self.TIMEOUT}
+            options["client_keys"] = [asyncssh.import_private_key(place.private_key.strip() + "\n")] if place.private_key else None
+            if place.password:
+                options["password"] = place.password
+            if place.host_key:
+                options["known_hosts"] = lambda *_: ([asyncssh.import_public_key(place.host_key)], [], [])
+            else:
+                options["known_hosts"] = None
+            async with asyncssh.connect(**options) as connection:
+                if not place.host_key:
+                    box["host_key"] = connection.get_server_host_key().export_public_key().decode().strip()
+                async with connection.start_sftp_client() as sftp:
+                    box["result"] = await work(sftp)
+
+        def thread():
+            try:
+                asyncio.run(asyncio.wait_for(go(), 6 * 3600))
+            except Exception as exc:  # noqa: BLE001
+                box["error"] = exc
+
+        runner = threading.Thread(target=thread)
+        runner.start()
+        runner.join()
+        error = box.get("error")
+        if box.get("host_key") and not error:
+            self.place.host_key = box["host_key"]
+            if self.place.pk:
+                type(self.place).objects.filter(pk=self.place.pk).update(host_key=self.place.host_key)
+        if isinstance(error, asyncssh.HostKeyNotVerifiable):
+            raise BackupStorageError(f"'{self.place.name}' answered with a different identity than before, so nothing was sent. If you reinstalled that server, empty its host key and test again.")
+        if isinstance(error, asyncssh.PermissionDenied):
+            raise BackupStorageError(f"'{self.place.name}' refused the user name, password or key.")
+        if error:
+            raise BackupStorageError(f"'{self.place.name}' does not work: {str(error)[:200] or type(error).__name__}")
+        return box.get("result")
+
+    def _write(self, key: str, data: bytes) -> tuple[str, int]:
+        path = f"{self.root}/{key}"
+
+        async def work(sftp):
+            await sftp.makedirs(path.rsplit("/", 1)[0], exist_ok=True)
+            async with sftp.open(path + ".part", "wb") as out:  # renamed at the end, so a broken connection never leaves half a backup under a real name
+                await out.write(data)
+            if (await sftp.stat(path + ".part")).size != len(data):
+                raise OSError("the file did not arrive whole")
+            await sftp.rename(path + ".part", path)
+
+        self._run(work)
+        return path, len(data)
+
+    def save(self, environment, data: bytes) -> tuple[str, int]:
+        return self._write(_object_key(environment), data)
+
+    def save_platform(self, data: bytes) -> tuple[str, int]:
+        return self._write(_platform_object_key(), data)
+
+    def read(self, storage_key: str) -> bytes:
+        async def work(sftp):
+            async with sftp.open(storage_key, "rb") as source:
+                return await source.read()
+
+        return self._run(work)
+
+    def download_url(self, storage_key: str) -> str | None:
+        return None
+
+    def delete(self, storage_key: str) -> None:
+        async def work(sftp):
+            if await sftp.exists(storage_key):
+                await sftp.remove(storage_key)
+
+        self._run(work)
+
+
+def open_storage(place):
+    """The storage behind an infrastructure.BackupStorage row, encrypted like every other one."""
+    if place.kind == "sftp":
+        inner = SftpBackupStorage(place)
+    elif place.kind == "s3":
+        inner = S3BackupStorage({"bucket": place.bucket, "access_key_id": place.access_key_id, "secret_access_key": place.secret_access_key, "region": place.region, "endpoint_url": place.endpoint_url})
+    elif place.kind == "google_drive":
+        inner = GoogleDriveBackupStorage({"client_id": place.access_key_id, "client_secret": place.secret_access_key, "refresh_token": place.refresh_token, "folder_id": place.folder_id})
+    elif place.directory:
+        inner = LocalDirectoryBackupStorage(place.directory)
+    else:
+        raise BackupStorageError(f"Backup storage '{place.name}' needs a folder.")
+    return EncryptedBackupStorage(inner)
+
+
+def try_storage(place) -> None:
+    """Writes, reads back and removes a small file. Raises BackupStorageError with the reason."""
+    storage, sample = open_storage(place), b"runcify storage test"
+    try:
+        key, _ = storage.save_platform(sample)
+        same = storage.read(key) == sample
+        storage.delete(key)
+    except BackupStorageError:
+        raise
+    except Exception as exc:  # noqa: BLE001  (boto3, the file system)
+        raise BackupStorageError(f"'{place.name}' does not work: {str(exc)[:200] or type(exc).__name__}") from exc
+    if not same:
+        raise BackupStorageError(f"'{place.name}' gave back something else than was written.")
+
+
 _MAGIC = b"RCBK1"
 
 
@@ -394,6 +523,8 @@ def get_backup_storage(platform):
     BackupStorageError with a message safe to surface to the customer/ops
     user (never a raw stack trace) when the target isn't usable yet.
     """
+    if platform and platform.main_backup_storage_id:
+        return open_storage(platform.main_backup_storage)
     target = getattr(platform, "backup_target", None) or "local_directory"
     if target == "local_directory":
         inner = LocalDirectoryBackupStorage(getattr(platform, "backup_local_directory", "") or "")
@@ -410,14 +541,46 @@ def checksum(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _places(platform, backup, storage=None):
+    """(name, function that opens the storage, key) for every place that should have this backup, the main one first."""
+    if backup.storage_key:
+        yield "main storage", (lambda: storage or get_backup_storage(platform)), backup.storage_key
+    if backup.copied_at and backup.copy_storage_key:
+        yield "second storage", (lambda: get_copy_storage(platform)), backup.copy_storage_key
+    for copy in backup.copies.filter(copied_at__isnull=False).select_related("storage"):
+        yield copy.storage.name, (lambda copy=copy: open_storage(copy.storage)), copy.storage_key
+
+
 def read_backup(platform, backup, storage=None) -> bytes:
-    """Read a backup from the main storage; if that fails and a second copy exists, read the copy instead."""
-    storage = storage or get_backup_storage(platform)
-    try:
-        return storage.read(backup.storage_key)
-    except Exception as first:  # noqa: BLE001
-        if backup.copied_at and backup.copy_storage_key:
-            second = get_copy_storage(platform)
-            if second is not None:
-                return second.read(backup.copy_storage_key)
-        raise first
+    """Read a backup from the main storage; when that fails, from the first other place that still has a good copy."""
+    first = None
+    for _name, opened, key in _places(platform, backup, storage):
+        try:
+            place = opened()
+            if place is None:
+                continue
+            data = place.read(key)
+            if first is not None and backup.checksum and checksum(data) != backup.checksum:
+                continue  # a damaged copy is no replacement
+            return data
+        except Exception as exc:  # noqa: BLE001
+            first = first or exc
+    raise first or BackupStorageError("No stored file belongs to this backup.")
+
+
+def delete_files(backup, storage=None) -> None:
+    """Remove a backup's file from every place it is in. Raises when the main one cannot be removed; a copy that cannot be reached is only noted."""
+    import logging
+
+    from branding.models import PlatformConfig
+
+    platform = PlatformConfig.objects.first()
+    for name, opened, key in _places(platform, backup, storage):
+        try:
+            place = opened()
+            if place is not None:
+                place.delete(key)
+        except Exception as exc:  # noqa: BLE001
+            if name == "main storage":
+                raise
+            logging.getLogger(__name__).warning("backup %s: its copy in %s could not be removed: %s", backup.pk, name, exc)

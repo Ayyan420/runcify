@@ -152,7 +152,7 @@ export function DashboardPage() {
               {filtered.map((p) => (
                 <tr key={p.id}>
                   <td><Link to={`/projects/${p.id}`} className="dash-table-name"><span className="project-card-icon" style={{ background: `color-mix(in srgb, ${stackColor(p.stack)} 16%, var(--surface-sunken))` }}><StackIcon stack={p.stack} size={15} /></span>{p.name}</Link></td>
-                  <td>{stackLabel(p.stack)}{p.stack_version ? ` ${p.stack_version}` : ""}{p.edition === "enterprise" ? " · Enterprise" : ""}</td>
+                  <td>{p.stack_label || stackLabel(p.stack)}{p.stack_version ? ` ${p.stack_version}` : ""}{p.edition === "enterprise" ? " · Enterprise" : ""}</td>
                   <td>{p.subscription ? <StatusPill status={p.subscription.status} /> : "—"}</td>
                   <td>{p.subscription?.plan.name ?? "—"}</td>
                   <td className="num">{p.subscription ? formatPrice(p.subscription.plan.price_monthly_cents, p.subscription.plan.currency_code) : "—"}</td>
@@ -179,7 +179,7 @@ export function DashboardPage() {
                   <div>
                     <div style={{ fontWeight: 700, fontSize: "0.94rem" }}>{project.name}</div>
                     <div className="faint">
-                      {stackLabel(project.stack)}
+                      {project.stack_label || stackLabel(project.stack)}
                       {project.stack_version ? ` ${project.stack_version}` : ""}
                     </div>
                   </div>

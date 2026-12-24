@@ -232,6 +232,7 @@ class Subscription(SoftDeleteModel):
 
     STATUS_CHOICES = [
         ("trialing", "Trialing"),
+        ("awaiting_payment", "Waiting for the first payment"),
         ("active", "Active"),
         ("past_due", "Past due"),
         ("grace", "Grace period"),

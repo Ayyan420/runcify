@@ -1,142 +1,38 @@
-# Feature parity with the reference platform (eusol)
+# Compared with the reference platform (eusol)
 
-A complete comparison, made by reading the reference platform's code (85 models, about 630 documented behaviours, every console page) and checking each against this codebase. Status: **have**, **partial**, **missing**. Update it when you add something.
+The reference platform is the author's earlier, closed project. Its code was read against this one, twice. This page says what is the same, what works differently and what is still not proven. Correct it when something changes.
 
-## Customer console
+## The same in both
 
-| Area | Feature | Status |
-|---|---|---|
-| Projects | Dashboard cards, table view, activity rail, search | have |
-| | Create: stack settings per stack, framework presets, edition (Odoo), live summary, capacity of plan | have |
-| | Capacity check before paying ("is there room on a server now?") | missing |
-| | Rename, change repository / branch / token | partial (runtime settings only) |
-| | Change region (move a project) | missing |
-| | Change stack version (not Odoo) | have |
-| | Staging address word (prefix) | have |
-| | Rename the free address | have |
-| | Delete with emailed code and typed name | have |
-| | Deleted-project records | partial (soft delete, admin filter) |
-| Environments | Production / staging / development, environment bar with details | have |
-| | Merge or rebase one branch onto another | have |
-| | Refresh staging from production | have |
-| | Copy any environment's data into another (not production) | missing |
-| | Point staging/dev at another branch | have |
-| | List branches without building them | missing |
-| | Keep a staging awake | have |
-| | Start / stop / restart a container | partial (sleep, wake, redeploy) |
-| | Which image and commit is running, pin the base image (revision card) | have |
-| | Deploy a chosen commit | partial |
-| | Rebuild without cache | have |
-| Domains | Free address, custom domains, upload own certificate | have |
-| | Step-by-step DNS guide | have |
-| | Real DNS check with a Verify button | have |
-| Variables | Per-environment variables, secrets write-only, warnings | have |
-| | Paste a whole `.env` | partial |
-| Backups | Create, download, restore to staging, production restore with code, import | have |
-| | Hidden backups with access requests | have |
-| | Upload of very large dumps in pieces with progress | missing |
-| | Copies in several storages | missing |
-| | Edition-safe restore | have |
-| Monitoring | Metrics, uptime, alerts, logs, traffic stats | have |
-| Shell | Browser terminal and SSH | have |
-| Team | Roles, custom named roles, GitHub collaborator sync | have |
-| | "Manager" co-owner role | missing |
-| | GitHub collaborators list and user search | missing |
-| | Per-environment staging access (who may change staging) | missing |
-| | Invitation preview page before sign-in | partial |
-| Billing | Billing page (all projects), invoices page with filters and PDFs | have |
-| | Change plan, add-ons, bank transfer, card | have |
-| | "Can this project be on this plan?" check before confirming | missing |
-| | History of every plan and add-on change | partial |
-| | Billing contact who can pay without owning | missing |
-| Support | Tickets with replies, files, ratings | have |
-| | Migration request for an Odoo version change | missing |
-| Account | Password, two-factor, SSH keys, notification e-mail choices | have |
-| | Profile picture, first and last name | missing |
-| | Link and unlink GitHub / Google sign-in | missing |
-| | Notification matrix (bell and e-mail per event), Slack / Discord / webhook | partial (e-mail per kind) |
-
-## Staff console (Admin in the web app)
-
-| Section | Eusol | Here |
-|---|---|---|
-| Overview with system health | yes | have |
-| Infrastructure: server charts, regions table, cloud and DNS | yes | have (charts from recorded app usage, not host agents) |
-| Users: open, sign in as, turn off, delete preview | yes | have (delete in the admin panel) |
-| Projects: manage panel, environments start/stop/redeploy, billing override, team, backups, activity | yes | have (trial extension; plan override in the admin panel) |
-| Billing, Invoices with create and CSV | yes | have |
-| Backup requests, Payments, Notifications with audiences and log | yes | have |
-| Servers | yes | partial (list; add, drain and clean in the admin panel) |
-| Audit log, System setup link | yes | have |
-| Staff project delete in three steps with a code | yes | missing |
-| Staff version override | yes | missing |
-| Send a test e-mail | yes | missing |
-
-## Admin panel (Django)
-
-| Feature | Status |
+| Area | What |
 |---|---|
-| Setup guide as tiles with DONE / TODO | partial (checklist and health panel) |
-| Find a setting in plain words | have |
-| System health | have |
-| Global search (Ctrl+K), every list searchable and filterable | have |
-| Landing page content: hero, cards, FAQ, comparison, footer links, social links, team, contact and team texts | have |
-| SEO: site title, description, image; per-page SEO | partial (site only) |
-| Documentation articles editor | missing |
-| Alert rules, uptime checks, metric records | have (read only) |
-| Backup policy and schedules | partial (per plan) |
-| Regions with provider and per-plan price | partial (no per-region price) |
+| Projects | Create from GitHub (own account or an organization), templates, clone (empty or with a backup's data, on another version), move to another region, delete with an e-mailed code, rename |
+| Environments | Production, staging and development, copy data between them, merge a branch, keep awake, sleep and wake, start, stop, restart |
+| Deploys | On push, by hand, a chosen commit, back to an earlier version without a build, automatic rollback, pinned base image, searchable history, live build log |
+| Safety | A copy of Odoo has e-mail, payments and scheduled jobs off; staging and development of any stack cannot reach mail servers until you allow it; imports from the wrong Odoo edition or version are refused |
+| Domains | Free address, own domains, own certificates, DNS guide and check, a warning before a certificate expires |
+| Backups | Scheduled, manual, safety copies, several storages at once including SFTP, weekly check, large uploads, restore from any copy that still exists, access requests |
+| Monitoring | Metrics, logs, traffic, uptime, alerts on CPU, memory, disk, slow answers and downtime, load of the whole server with a warning to staff |
+| Teams | Roles, custom roles, invitations, GitHub collaborators, limits on who may change staging |
+| Money | Trials (days, grace and reminders are settings), plans without a trial that start when paid, a limit on trials per customer, card, bank transfer, own invoices, add-ons, plan checks |
+| Staff | Users, projects, sign in as a customer (without access to their passwords, keys or production restores), size of one environment, servers (drain, clean, region, power), DNS test and sync, contact messages, platform logs, audit log, notifications |
+| Set-up | Stacks from the operator's own source code, Odoo Enterprise, stacks for staff only or for some regions, cloud servers at Linode, Hetzner, AWS and Contabo, website on its own address, visitor statistics after consent, site ownership files for Google and Bing |
 
-## Infrastructure and agents
+## Different on purpose
 
-| Feature | Status |
+| Reference platform | Here |
 |---|---|
-| Deploy over SSH and Docker | have (the reference uses a node agent: different design) |
-| Create servers at Linode, Hetzner, AWS | have |
-| Whole-server snapshots | have |
-| Drain a server, clean leftovers | missing |
-| Power a cloud server off and on | missing |
-| Rotate a server's credential | n/a (SSH keys) |
-| Move an environment to another server | partial (dedicated-server migration) |
+| An agent program runs on every server | SSH and Docker, nothing to install on a server ([Docker engine](21-docker-engine.md)) |
+| Staff pages for every setting | Daily work in the web app, settings in the admin panel |
+| Accounts are linked to GitHub or Google by hand | Matched by e-mail address, so there is nothing to link |
 
-## Not built on purpose
-Automatic failover between regions, per-region prices. See the README's "Known limits".
+## Only here
 
+Django, FastAPI, Flask, Node.js and any Dockerfile next to Odoo; MySQL, MariaDB, MongoDB and Valkey next to PostgreSQL; a one-command install; an MIT licence; deploys against a real Docker in CI.
 
-## Added since this table was first written
+## Where the reference platform is ahead
 
-| Feature | Status |
-|---|---|
-| Seven project roles: Owner, Manager, Admin, Developer, Tester, Billing, Viewer, one shared permission table (`projects/roles.py`) shown on the Team tab | have |
-| Only the Owner makes a Manager; Manager cannot touch production data, repository settings, Enterprise source or deletion | have |
-| Staging access: the Owner limits who may change staging and development | have |
-| GitHub collaborators list, search, invite and remove, separate from the team | have |
-| Features tab: what is on for this project, with the reason when something is off | have |
-| Owner is told when someone else opens a production terminal | have |
-| Revision card: running image and commit, pin the base image | have |
-| Backup retention rules for manual and safety backups, switch to stop deleting | have |
-| Sign in and sign up with e-mail and password, e-mail code, Google and GitHub | have |
-| Staging word and free-address card with DNS record cards on the Domains tab | have |
+- It has run on the internet with a real domain, certificates, e-mail and GitHub. This one has not yet run for paying customers.
+- These parts are tested here only against stand-ins, because they need a real account: GitHub App and organizations, Stripe, e-mail delivery, Let's Encrypt, Google Drive, DNS providers, Linode, Hetzner, AWS, Contabo, and the Odoo Enterprise build.
 
-## Backup and billing rules compared
-
-| Rule | Reference platform | Here |
-|---|---|---|
-| Scheduled backup retention | days set by the platform, customer may choose | plan count (daily and weekly) |
-| Manual and safety backup retention | days set by the platform | days set in Platform settings (30 and 7 by default) |
-| Delete expired backups can be switched off | yes | yes |
-| Copies of a backup in several storages, weekly check | yes | yes (one second storage) |
-| Trial reminders, trial end stops the app, payment within a grace brings it back, then purge | yes, days editable | yes (past due, grace, suspended, purge), days are constants |
-| Warn days editable in the admin | yes | missing |
-| Backup health alert when the last backups failed | yes | partial (failed backup notifies the owner) |
-
-## Still missing (honest list)
-
-Every feature on the earlier list is built, with two notes:
-
-- OAuth link and unlink: sign-in with Google or GitHub matches by e-mail address, so there is no stored link to manage.
-- Capacity check before paying: it was there already (placement checks the server when a project is created and before an upgrade is charged). Its disk half works since the engine measures real disk use.
-
-What the reference platform still has and this one does not: SFTP as a backup storage, its own agent on each server (this one uses SSH and Docker, see `21-docker-engine.md`), and months of running for real customers.
-
-The reference platform's staff sections were compared from its code. Only its project tabs (Overview to Settings) were walked again in a browser in the latest pass.
+Neither platform moves apps to another region by itself when a region fails.

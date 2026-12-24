@@ -38,7 +38,7 @@ export function BillingPage() {
                 <div className="faint">{p.stack}{p.stack_version ? ` ${p.stack_version}` : ""} · {s.plan.name}</div>
               </div>
               <StatusPill status={s.status} />
-              <div className="bill-when faint">{s.status === "trialing" ? `Trial ends ${day(s.trial_ends_at)}` : `Paid until ${day(s.current_period_end)}`}</div>
+              <div className="bill-when faint">{s.status === "trialing" ? `Trial ends ${day(s.trial_ends_at)}` : s.status === "awaiting_payment" ? "Starts when it is paid" : `Paid until ${day(s.current_period_end)}`}</div>
               <strong>{money(s.billing_period === "annual" ? s.plan.price_annual_cents : s.plan.price_monthly_cents, s.plan.currency_code)}<span className="faint">/{s.billing_period === "annual" ? "yr" : "mo"}</span></strong>
               <Link to={`/projects/${p.id}`} className="btn btn-secondary btn-sm"><CreditCard size={13} /> Manage</Link>
             </div>

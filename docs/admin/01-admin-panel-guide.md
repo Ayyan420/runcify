@@ -53,7 +53,8 @@ The admin home and the web app's Admin area show a "System health" list: debug m
 
 ### Infrastructure
 - **Servers** — the machines apps run on, with free RAM/disk and a Monitor page. The action "Take a whole-server snapshot" works on cloud-provisioned servers.
-- **Server requests (cloud)** — ask for a new Linode, Hetzner or AWS server; a worker creates it, installs Docker and registers it. Off unless `ALLOW_CLOUD_PROVISIONING=True`.
+- **Server requests (cloud)** — ask for a new Linode, Hetzner, AWS or Contabo server; a worker creates it, installs Docker and registers it. Off unless `ALLOW_CLOUD_PROVISIONING=True`.
+- **Backup storages** — extra places that get a copy of every backup: another server (SFTP), S3-compatible storage, Google Drive or a folder. Add one, save, then run its "Test" action. For SFTP the first good test remembers the other server's key, and a different server is refused after that. To keep the main copy there too, choose it as "Main backup storage" in Platform configuration.
 - **Server snapshots** — whole-machine images at the provider. "Check progress" and "Delete at the provider".
 - **Cloud provider accounts** — which provider and which environment variable holds its token.
 - **Deployment regions** — the places customers can choose, with a price adjustment per month.
@@ -65,10 +66,11 @@ The admin home and the web app's Admin area show a "System health" list: debug m
 - **GitHub installations** — which repositories are connected.
 
 ### Branding and platform
-- **Platform configuration** — global switches: currency, trial days, staging sleep, backup storage, payment providers, sizing minimums, disk reserve.
-- **Brand configuration** — product name, logo, favicon, colour, support e-mail, default site domain, home page headline and SEO texts.
+- **Platform configuration** — global switches: currency, trial days, staging sleep, backup storage, payment providers, sizing minimums, disk reserve. Also here: how many trials one customer may have, when unpaid projects stop and are removed, reminder days, the largest upload, when a busy server is reported, and when quiet tickets close.
+- **Brand configuration** — product name, logo, favicon, colour, support e-mail, default site domain, home page headline and SEO texts. Google Analytics, Tag Manager and Meta pixel ids go here too: they load on the public pages only, after the visitor agrees. For Google Search Console choose the HTML file check and enter the file's name; for Bing enter the code in its XML file.
 - **Email configuration** — SMTP, Gmail or Microsoft sending. Without it, codes and notices are printed to the server console.
 - **Stack configuration** — which stacks and versions customers can pick, and their default database.
+- **Own-source stacks** — stacks built from your own repository. See [Stacks, presets and Dockerfiles](03-stacks-presets-and-dockerfiles.md#a-stack-from-your-own-source-code).
 - **Database options** — PostgreSQL, MySQL, MariaDB, MongoDB, Valkey, MinIO.
 - **Social links, Team members, Home page FAQ, feature cards, comparison table** — all the public home page content.
 - **Contact messages** — messages from the home page contact form.

@@ -79,3 +79,9 @@ creation time (no upgrades/downgrades yet — that's a manual ops-panel
 action for now, not self-service). Get the state machine and webhook
 handling correct first; self-service plan changes can come once the core
 loop is proven.
+
+## Plans without a trial, and limits
+
+A project on a plan without a trial starts as `awaiting_payment`: it is set up but nothing runs. The first payment (card or an approved bank transfer) deploys it. If nobody pays within "Unpaid start days" it is removed; no customer data exists at that point.
+
+The number of days in every step (trial, reminders, grace, stop, removal) and the number of trials per customer are fields of Platform configuration in the admin.

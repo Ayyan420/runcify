@@ -188,3 +188,69 @@ def after_power_on(server_id: str) -> None:
     if cloud.refresh_address(server):
         for environment in server.environments.exclude(status="deleting"):
             dns.sync_environment(environment)  # never raises
+
+
+LOAD_READINGS = 3  # five minutes apart: a short peak is normal
+
+
+@shared_task
+def check_server_load() -> int:
+    """Every five minutes: how busy each server is as a whole. Staff get one e-mail when CPU, memory or disk stays above the limit in Platform configuration."""
+    import logging
+
+    from branding.models import PlatformConfig
+    from deployment_engine.adapter import get_engine
+    from infrastructure.models import ServerSample
+
+    engine = get_engine()
+    if not hasattr(engine, "host_load"):
+        return 0
+    platform = PlatformConfig.objects.first()
+    limit, done = (platform.server_alert_percent if platform else 90), 0
+    for server in Server.objects.filter(status="active"):
+        try:
+            load = engine.host_load(server)
+        except Exception as exc:  # noqa: BLE001  (one server away must not hide the others)
+            logging.getLogger(__name__).warning("load of %s is unknown: %s", server.name, exc)
+            continue
+        ServerSample.objects.create(server=server, cpu_percent=load["cpu"], ram_percent=load["ram"], disk_percent=load["disk"])
+        done += 1
+        recent = list(ServerSample.objects.filter(server=server)[:LOAD_READINGS])
+        high = [label for field, label in (("cpu_percent", "CPU"), ("ram_percent", "memory"), ("disk_percent", "disk"))
+                if limit and len(recent) == LOAD_READINGS and all(getattr(r, field) >= limit for r in recent)]
+        if high and not server.last_load_alert_at:
+            now = recent[0]
+            alert_operator(f"Server '{server.name}' is very busy: {', '.join(high)}",
+                           f"For 15 minutes at or above {limit}%. Now: CPU {now.cpu_percent:.0f}%, memory {now.ram_percent:.0f}%, disk {now.disk_percent:.0f}%. "
+                           "Move a project to another server, add one, or look for an app that misbehaves (Admin, Infrastructure).")
+            Server.objects.filter(pk=server.pk).update(last_load_alert_at=timezone.now())
+        elif not high and server.last_load_alert_at:
+            Server.objects.filter(pk=server.pk).update(last_load_alert_at=None)
+    ServerSample.objects.filter(created_at__lt=timezone.now() - timedelta(days=14)).delete()
+    return done
+
+
+@shared_task
+def clean_server(server_id: str) -> str:
+    """Staff pressed Clean: remove unused images and old build cache now instead of tonight."""
+    from audit.models import record
+    from deployment_engine.adapter import get_engine
+
+    server = Server.objects.get(pk=server_id)
+    engine = get_engine()
+    result = engine.cleanup(server) if hasattr(engine, "cleanup") else "This engine cleans up by itself."
+    record("server.cleaned", server, result=str(result)[:300])
+    return result
+
+
+@shared_task
+def sync_all_dns() -> int:
+    """Staff pressed Sync: compare the DNS record of every running environment with the server it is on."""
+    from environments.models import Environment
+    from infrastructure import dns
+
+    done = 0
+    for env in Environment.objects.exclude(status__in=["deleting", "stopped"]).select_related("server"):
+        dns.sync_environment(env)
+        done += 1
+    return done

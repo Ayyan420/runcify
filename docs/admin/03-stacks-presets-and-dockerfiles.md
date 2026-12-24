@@ -50,6 +50,20 @@ Set it up under **Odoo Enterprise source**:
 
 Customers pick **Community** or **Enterprise** when they create the project and confirm they hold a subscription. A database from one edition can never be restored into a project of the other edition.
 
+## A stack from your own source code
+
+For a product of your own that customers extend. In the admin: **Own-source stacks**, Add.
+
+| Field | Example |
+|---|---|
+| Repo full name, token | `acme/shop`, and a read-only GitHub token when it is private. Customers never see it |
+| Versions | `{"2.0": "release-2.0", "1.0": "main"}`: the version customers choose, and its branch |
+| Dockerfile path | The Dockerfile in your repository that starts your product |
+| Addons path | `/app/addons`: the folder in your image where the customer's repository is copied |
+| App port, health check path, database | How your product is reached. It reads `DATABASE_URL` |
+
+Your image is built once per version, then each project is built on top of it. A new stack is for staff only until you untick **Staff only**, so try it first with a project of your own. Packages that a customer's repository lists (`requirements.txt`, `package.json`) are not installed for them: put what they may use in your image, or install them in your start script.
+
 ## Adding a new stack
 
 1. Add it in **Stack configuration** (label, versions, default database, template repository).

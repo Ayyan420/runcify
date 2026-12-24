@@ -1,4 +1,4 @@
-# Cloud server provisioning (Linode, Hetzner Cloud and AWS EC2) and snapshots
+# Cloud server provisioning (Linode, Hetzner Cloud, AWS EC2 and Contabo) and snapshots
 
 Add capacity from the admin instead of by hand. Not tested against a live Linode account yet,
 only with mocks, so try it first with the smallest machine type. Both providers work the same way; pick the provider on the Cloud provider account.
@@ -53,6 +53,10 @@ Create an IAM user that may run, describe, terminate and image instances, import
 account with provider "AWS EC2", then a provision request with the AWS region (`eu-central-1`) and an instance type
 (`t3.medium`, or Arm `t4g.medium`). The machine gets a 40 GB gp3 disk, Ubuntu 24.04, IMDSv2 only, and the group `runcify-servers`
 (ports 22, 80, 443 open). AWS has no simple price call, so the new Server's monthly cost is 0: fill it in on the Server.
+
+## Contabo
+
+The credential is `CLIENT_ID:CLIENT_SECRET:API_USER:API_PASSWORD` from Contabo's control panel, API. A machine type is a product id such as `V45`; a region is `EU`, `US-central`, `SIN` and so on. Contabo bills by the month: removing a server cancels it at the end of the month you paid. Its API does not tell a price, so fill in the monthly cost yourself. Tested with stand-ins only.
 
 ## Whole-server snapshots
 

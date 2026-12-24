@@ -87,3 +87,7 @@ as "keep this one forever" outside of `kind="manual"` (which is never
 auto-pruned). If you want a longer-horizon tier than weekly, that's a
 similar addition to this one (another boolean flag + another retention
 count), not yet built.
+
+## Copies in more places
+
+Every active **Backup storage** (admin, Infrastructure) gets a copy of each finished backup: SFTP, S3-compatible, Google Drive or a folder. Copies are encrypted like the original and one is read back every week. A restore or download uses the main copy, and any other copy when the main one is gone. Deleting a backup deletes its copies. The backups of a deleted project are kept for "Deleted backup days", then removed everywhere.

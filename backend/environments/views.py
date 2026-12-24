@@ -1,13 +1,16 @@
+import re
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 from django.conf import settings
 from projects.roles import ADMIN_ROLES, PRODUCTION_DATA_ROLES
+from django.db.models import Q
 from django.http import FileResponse
 from django.utils.text import slugify
 from django.shortcuts import get_object_or_404
 from core.pagination import LargeListPagination
 from rest_framework import generics, permissions, status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -50,6 +53,9 @@ from environments.serializers import (
 from environments.shell_tickets import issue_ticket
 from environments.tasks import trigger_deployment
 from github_integration.client import (
+    COMMITS_PER_PAGE,
+    get_commit,
+    list_commits,
     GitHubIntegrationError,
     branch_head,
     create_branch_from_source,
@@ -101,7 +107,7 @@ def _project_region(project):
     return production.server.region if production and production.server else None
 
 
-LOCKED_SUBSCRIPTION_STATUSES = ("suspended", "expired", "cancelled")
+LOCKED_SUBSCRIPTION_STATUSES = ("awaiting_payment", "suspended", "expired", "cancelled")
 
 
 def _subscription_locked(project) -> bool:
@@ -120,7 +126,7 @@ def _subscription_locked(project) -> bool:
     return bool(sub and sub.status in LOCKED_SUBSCRIPTION_STATUSES)
 
 
-_SUBSCRIPTION_LOCKED_MESSAGE = "This project is suspended. Pay your outstanding balance to resume this action."
+_SUBSCRIPTION_LOCKED_MESSAGE = "This project is suspended until it is paid. Open Billing to pay; it starts by itself after that."
 
 
 def _subscription_locked_response():
@@ -282,21 +288,89 @@ class ProjectEnvironmentListView(generics.ListAPIView):
         return project.environments.select_related("server").prefetch_related("domains")
 
 
+class DeploymentPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
 class EnvironmentDeploymentListView(generics.ListAPIView):
-    """docs/dev/04-api-reference.md: GET /environments/{id}/deployments/"""
+    """GET /environments/{id}/deployments/?status=&q=&page= -- q looks in the commit id, message and author."""
 
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DeploymentSerializer
+    pagination_class = DeploymentPagination
+    STATUSES = {"live": ["succeeded"], "failed": ["failed", "rolled_back"], "running": ["queued", "building", "testing", "deploying"]}
 
     def get_queryset(self):
         env = get_object_or_404(
             Environment.objects.for_user(self.request.user), pk=self.kwargs["environment_id"]
         )
-        return env.deployments.all()
+        found = env.deployments.all()
+        chosen = self.STATUSES.get(self.request.query_params.get("status", ""))
+        if chosen:
+            found = found.filter(status__in=chosen)
+        text = self.request.query_params.get("q", "").strip()[:100]
+        if text:
+            found = found.filter(Q(git_commit_sha__istartswith=text) | Q(commit_message__icontains=text) | Q(commit_author__icontains=text))
+        return found
+
+
+def _real_installation(project):
+    gh = getattr(project, "github_installation", None)
+    return gh if gh and not gh.installation_id.startswith("manual-") else None
+
+
+class EnvironmentCommitsView(APIView):
+    """GET /environments/{id}/commits/?page= -- commits of this environment's branch, newest first, to choose one to deploy."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, environment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__github_installation"), pk=environment_id)
+        gh = _real_installation(env.project)
+        if not gh:
+            return Response({"commits": [], "more": False, "live": ""})
+        try:
+            page = min(max(int(request.query_params.get("page", 1)), 1), 100)
+        except ValueError:
+            page = 1
+        try:
+            commits = list_commits(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=env.branch, page=page)
+        except GitHubIntegrationError as exc:
+            return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
+        live = env.deployments.filter(status="succeeded").first()
+        return Response({"commits": commits, "more": len(commits) == COMMITS_PER_PAGE, "live": live.git_commit_sha if live else ""})
+
+
+class DeploymentReturnView(APIView):
+    """POST /environments/{id}/deployments/{deployment_id}/return/ -- put this earlier version live again.
+
+    The code goes back, the database does not: it keeps what was written since. Odoo takes a safety backup first, like before every deploy."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, environment_id, deployment_id):
+        env = get_object_or_404(Environment.objects.for_user(request.user).select_related("project__workspace"), pk=environment_id)
+        old = get_object_or_404(env.deployments, pk=deployment_id)
+        if not _can_operate(request.user, env):
+            return _deny("Only owners/admins can deploy production. Developers can deploy staging/development only.")
+        if _subscription_locked(env.project):
+            return _subscription_locked_response()
+        if old.status != "succeeded":
+            return Response({"error": {"code": "never_live", "message": "That version was never live, so there is nothing to go back to."}}, status=409)
+        if env.deployments.filter(status="succeeded").first() == old:
+            return Response({"error": {"code": "already_live", "message": "That version is live now."}}, status=409)
+        deployment = trigger_deployment(
+            env, commit_sha=old.git_commit_sha, triggered_by="version", commit_message=old.commit_message, commit_author=old.commit_author,
+            commit_url=old.commit_url, reuse_image=old.image_ref,
+        )
+        record("deployment.returned", deployment, actor=request.user, to=str(old.id))
+        return Response(DeploymentSerializer(deployment).data, status=status.HTTP_202_ACCEPTED)
 
 
 class EnvironmentDeployView(APIView):
-    """docs/dev/04-api-reference.md: POST /environments/{id}/deploy/ -- manual redeploy of current branch HEAD."""
+    """docs/dev/04-api-reference.md: POST /environments/{id}/deploy/ {commit?} -- the branch's newest commit, or the one asked for."""
 
     permission_classes = [permissions.IsAuthenticated]
 
@@ -318,10 +392,15 @@ class EnvironmentDeployView(APIView):
         # in testing came from a webhook push, which already carries a
         # real commit sha and never goes through this manual endpoint.
         commit_sha, commit_message, commit_author, commit_url = "0" * 40, "", "", ""
-        gh = getattr(env.project, "github_installation", None)
-        if gh and not gh.installation_id.startswith("manual-"):
+        wanted = str(request.data.get("commit", "")).strip().lower()
+        if wanted and not re.fullmatch(r"[0-9a-f]{7,40}", wanted):
+            return Response({"error": {"code": "bad_commit", "message": "A commit is 7 to 40 characters, 0-9 and a-f."}}, status=400)
+        gh = _real_installation(env.project)
+        if wanted and not gh:
+            return Response({"error": {"code": "no_github", "message": "Connect this project to GitHub to choose a commit."}}, status=409)
+        if gh:
             try:
-                head = branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=env.branch)
+                head = get_commit(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, sha=wanted) if wanted else branch_head(installation_id=gh.installation_id, repo_full_name=gh.repo_full_name, branch=env.branch)
             except GitHubIntegrationError as exc:
                 return Response({"error": {"code": "github_api_error", "message": str(exc)}}, status=503)
             commit_sha = head["sha"]
@@ -332,7 +411,7 @@ class EnvironmentDeployView(APIView):
         deployment = trigger_deployment(
             env,
             commit_sha=commit_sha,
-            triggered_by="manual",
+            triggered_by="commit" if wanted else "manual",
             commit_message=commit_message,
             commit_author=commit_author,
             commit_url=commit_url,
@@ -853,6 +932,11 @@ def _chunk_meta(request, env, upload_id):
 from django.core.cache import cache  # noqa: E402
 
 
+def max_import_bytes() -> int:
+    platform = PlatformConfig.objects.first()
+    return min(max(platform.max_import_gb if platform else 20, 1), 50) * 1024**3
+
+
 class BackupChunkUploadView(APIView):
     """
     Upload a big dump in pieces, so a dropped connection costs one piece and not the whole file.
@@ -865,7 +949,6 @@ class BackupChunkUploadView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
     CHUNK_SIZE = 2 * 1024 * 1024  # stays under Django's 2.5 MB request-body limit
-    MAX_BYTES = 20 * 1024 * 1024 * 1024
     TTL = 6 * 3600
 
     def _env(self, request, environment_id):
@@ -894,7 +977,7 @@ class BackupChunkUploadView(APIView):
         except (TypeError, ValueError):
             size = 0
         name = str(request.data.get("filename") or "").strip()[:200]
-        if not name or size <= 0 or size > self.MAX_BYTES:
+        if not name or size <= 0 or size > max_import_bytes():
             return Response(
                 {"error": {"code": "invalid_upload", "message": "Give a file name and a size between 1 byte and 20 GB."}},
                 status=400,
@@ -1118,6 +1201,9 @@ class BackupImportExecuteView(APIView):
         blocked = editions.mismatch_message(inspection.get("edition") or editions.sniff(file_path), target.project)
         if blocked:
             return Response({"error": {"code": "edition_mismatch", "message": blocked}}, status=409)
+        blocked = target.project.stack == "odoo" and editions.version_message(editions.sniff_version(file_path), target.project)
+        if blocked:
+            return Response({"error": {"code": "version_mismatch", "message": blocked}}, status=409)
 
         try:
             payload = prepare_restore_payload(file_path, inspection, target.project)
@@ -1133,7 +1219,7 @@ class BackupImportExecuteView(APIView):
 
         backup = BackupRecord.objects.create(
             environment=target,
-            kind="manual",
+            kind="imported",
             storage_key=storage_key,
             size_bytes=size_bytes,
             checksum=checksum(payload),

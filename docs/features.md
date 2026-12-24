@@ -68,7 +68,7 @@ A project has production, staging and development environments. Switch between t
 
 ![Deployments](images/tab-deployments.png)
 
-**Deployments.** The history of builds with commit, message, status and who started it. Open one to read the full build log, roll back to a version that worked, deploy a specific commit, or rebuild from scratch.
+**Deployments.** The history of builds with commit, message, status and who started it. Search it or filter by status. **Deploy a commit** builds any commit of the branch. **Go back to this** makes an earlier version live again, without a build when its image is still there. Only the code goes back; the database stays as it is.
 
 ![Domains](images/tab-domains.png)
 
@@ -78,7 +78,7 @@ A project has production, staging and development environments. Switch between t
 
 ![Backups](images/tab-backups.png)
 
-**Backups.** Automatic daily backups (encrypted), manual backups, download, and restore. Restoring to production needs a one-time code sent by e-mail to the owner and a typed confirmation. You can copy production data into staging (emails and scheduled jobs are switched off on the copy) and import your own database file. Operators can hide a project's backups until the customer asks for access.
+**Backups.** Automatic daily backups (encrypted), manual backups, download, and restore. Restoring to production needs a one-time code sent by e-mail to the owner and a typed confirmation. You can copy production data into staging (for Odoo, e-mail, payments and scheduled jobs are switched off on the copy) and import your own database file. An import from another Odoo version or edition is refused, because Odoo could not start on it. Operators can hide a project's backups until the customer asks for access.
 
 ![Monitor](images/tab-monitor.png)
 
@@ -142,7 +142,7 @@ Staff (accounts with the staff flag) get an **Admin** entry in the web app. It s
 
 ![Infrastructure](images/operator-infrastructure.png)
 
-**Infrastructure.** Regions, cloud accounts, DNS providers, and server charts.
+**Infrastructure.** Regions, cloud accounts, backup storages, DNS (test, sync, list of records), and charts of customer apps and of each whole server.
 
 ![Users](images/operator-users.png)
 
@@ -154,11 +154,11 @@ Staff (accounts with the staff flag) get an **Admin** entry in the web app. It s
 
 ![Servers](images/operator-servers.png)
 
-**Servers.** Capacity, apps per server, drain a server so no new project is placed on it, snapshots.
+**Servers.** Capacity and apps per server. **Drain** stops new projects from being placed there, **Clean** removes unused images, and the region can be changed.
 
 ![Support inbox](images/operator-support-inbox.png)
 
-**Support inbox, Notifications, Audit log.** Answer tickets, send a message to a chosen audience (everyone, one plan, one stack, one customer) with a log of what was sent, and read the audit trail of important actions.
+**Support inbox, Contact messages, Notifications, Audit log, Platform logs.** Answer tickets and messages from the website, read the platform's own logs, send a message to a chosen audience (everyone, one plan, one stack, one customer) with a log of what was sent, and read the audit trail of important actions.
 
 ![System setup](images/operator-system-setup.png)
 
@@ -187,6 +187,13 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 | Where | What |
 |---|---|
 | Project, Overview | **Restart** starts the app again with the current variables and domains, without a build |
+| Project, Overview | A staging or development environment cannot reach mail servers, so a copy never writes to real customers. **Let it send real e-mail** allows it. The app also sees `RUNCIFY_SAFE_MODE=1` |
+| Project, Domains | The date each certificate is valid until, with a warning before it ends |
+| Project, Monitor | Alerts on disk use and slow answers |
+| Clone | Choose a backup to fill the copy with, and another version |
+| Create a project | The new repository can go into a GitHub organization. A plan without a trial waits for its first payment, then starts by itself |
+| Admin panel, Own-source stacks | Sell your own product: the platform builds your repository and adds each customer's code to it |
+| Admin panel, Backup storages | Any number of extra places for backups: another server (SFTP), S3, Google Drive, a folder |
 | Project, Settings | **Region** moves the project to another region with its data. **Copy data** fills a staging or development environment from another one, after a safety backup |
 | Project, Settings, Project runtime | **Worker command** and **Scheduler command** run next to the app, for example `celery -A shop worker` |
 | Project, Backups | **Download** gives a zip with `dump.sql` and the app's files. An Odoo backup has the layout Odoo itself uses |
@@ -203,7 +210,7 @@ Plans, prices, sizing and regions, stacks and versions, backup storage and reten
 - **Staging refresh.** Staging is a copy of production data with outgoing mail and scheduled jobs off. See [staging refresh](dev/20-staging-refresh.md).
 - **Sleep and wake.** Idle staging environments sleep after a number of hours set per plan, and wake on the next visit. See [wake on visit](dev/24-wake-on-visit.md).
 - **Backups.** Encrypted with AES-GCM using `FIELD_ENCRYPTION_KEY`. Back that key up: without it, backups cannot be read.
-- **Cloud servers.** Create Linode, Hetzner or AWS servers from the admin, and take snapshots. See [cloud provisioning](dev/22-cloud-provisioning.md).
+- **Cloud servers.** Create Linode, Hetzner, AWS or Contabo servers from the admin, and take snapshots. See [cloud provisioning](dev/22-cloud-provisioning.md).
 - **Security.** Two-factor sign-in, staff code on every admin login, secrets encrypted in the database, restricted shell, audit log. See [security model](dev/08-security-model.md).
 
 Not yet proven with real accounts: cloud provisioning, DNS providers, GitHub App and team sync, e-mail delivery, card payments and the Enterprise addons build. They are covered by tests with mocks. Everything else runs for real in CI. Do a trial install first.

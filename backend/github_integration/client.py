@@ -73,17 +73,45 @@ def installation_access_token(installation_id: str):
     return data["token"]
 
 
+MAX_REPO_PAGES = 20  # 2,000 repositories
+COMMITS_PER_PAGE = 30
+
+
 def list_installation_repos(installation_id: str):
-    token = installation_access_token(installation_id)
-    data = _github_request("GET", "https://api.github.com/installation/repositories", token=token)
-    return [
-        {
-            "full_name": repo["full_name"],
-            "default_branch": repo.get("default_branch") or "main",
-            "private": repo.get("private", False),
-        }
-        for repo in data.get("repositories", [])
-    ]
+    token, found = installation_access_token(installation_id), []
+    for page in range(1, MAX_REPO_PAGES + 1):
+        data = _github_request("GET", "https://api.github.com/installation/repositories", token=token, params={"per_page": 100, "page": page})
+        rows = data.get("repositories", [])
+        found += [{"full_name": r["full_name"], "default_branch": r.get("default_branch") or "main", "private": r.get("private", False)} for r in rows]
+        if len(rows) < 100:
+            break
+    return found
+
+
+def _commit(row: dict) -> dict:
+    commit = row.get("commit") or {}
+    author = commit.get("author") or {}
+    return {"sha": row["sha"], "message": ((commit.get("message") or "").splitlines() or [""])[0], "author": author.get("name", ""), "url": row.get("html_url", ""), "date": author.get("date", "")}
+
+
+def list_commits(*, installation_id: str, repo_full_name: str, branch: str, page: int = 1) -> list[dict]:
+    rows = _github_request("GET", f"https://api.github.com/repos/{repo_full_name}/commits", token=installation_access_token(installation_id),
+                           params={"sha": branch, "per_page": COMMITS_PER_PAGE, "page": page})
+    return [_commit(r) for r in rows]
+
+
+def get_commit(*, installation_id: str, repo_full_name: str, sha: str) -> dict:
+    return _commit(_github_request("GET", f"https://api.github.com/repos/{repo_full_name}/commits/{sha}", token=installation_access_token(installation_id)))
+
+
+def list_owners(token: str) -> list[str]:
+    """Where this person can create a repository: their own account first, then their organizations."""
+    me = _github_request("GET", "https://api.github.com/user", token=token)["login"]
+    try:
+        orgs = _github_request("GET", "https://api.github.com/user/memberships/orgs", token=token, params={"state": "active", "per_page": 100})
+    except GitHubIntegrationError:
+        orgs = []  # the App may not read organizations: their own account still works
+    return [me, *sorted(o["organization"]["login"] for o in orgs)]
 
 
 def exchange_oauth_code(code: str):
@@ -105,13 +133,13 @@ def exchange_oauth_code(code: str):
     return data["access_token"]
 
 
-def create_repo_from_template(*, token: str, template_repo: str, repo_name: str, private: bool = True):
+def create_repo_from_template(*, token: str, template_repo: str, repo_name: str, private: bool = True, new_owner: str = ""):
     owner, template = template_repo.split("/", 1)
     return _github_request(
         "POST",
         f"https://api.github.com/repos/{owner}/{template}/generate",
         token=token,
-        json={"name": repo_name, "private": private, "include_all_branches": False},
+        json={"name": repo_name, "private": private, "include_all_branches": False, **({"owner": new_owner} if new_owner else {})},
     )
 
 

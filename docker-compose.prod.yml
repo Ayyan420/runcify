@@ -104,7 +104,7 @@ services:
       - "traefik.enable=true"
       # Above every customer app, whatever hostnames those carry.
       - "traefik.http.routers.runcify-api.priority=100000"
-      - "traefik.http.routers.runcify-api.rule=Host(`${DOMAIN}`) && (Path(`/favicon.ico`) || PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`))"
+      - "traefik.http.routers.runcify-api.rule=(Host(`${DOMAIN}`) || Host(`${SITE_DOMAIN:-${DOMAIN}}`)) && (Path(`/favicon.ico`) || PathPrefix(`/api`) || PathPrefix(`/admin`) || PathPrefix(`/static`) || PathPrefix(`/media`) || Path(`/robots.txt`) || Path(`/sitemap.xml`) || Path(`/llms.txt`) || Path(`/BingSiteAuth.xml`) || PathRegexp(`^/google[0-9a-f]+\\.html$$`))"
       - "traefik.http.routers.runcify-api.entrypoints=websecure"
       - "traefik.http.routers.runcify-api.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-api.loadbalancer.server.port=8000"
@@ -116,6 +116,7 @@ services:
       - "traefik.http.routers.runcify-wake.tls=true"
       - "traefik.http.routers.runcify-wake.service=runcify-api"
     environment:
+      RUNCIFY_PROCESS: web
       TERM_GATEWAY_PUBLIC_URL: wss://${DOMAIN}/ws/term/
       # This process has no Docker access on purpose. Logs, metrics, stop and start are asked from the workers below.
       ENGINE_VIA_WORKER: "True"
@@ -128,7 +129,8 @@ services:
     command: celery -A runcify worker -l info --concurrency=4 -Q celery,ops -n builds@%h
     restart: always
     env_file: ./backend/.env
-    environment:
+    environment: &worker-env
+      RUNCIFY_PROCESS: worker
       # The built-in Docker engine (DEPLOYMENT_ENGINE=docker) starts customer
       # containers through the host's Docker daemon and routes them via Traefik.
       DOCKER_PROXY_NETWORK: traefik-public
@@ -151,6 +153,9 @@ services:
   celery-ops:
     <<: *worker
     command: celery -A runcify worker -l info --concurrency=4 -Q ops -n ops@%h
+    environment:
+      <<: *worker-env
+      RUNCIFY_PROCESS: console-worker
 
   # Browser shell (the Shell tab). It starts a sandbox container per session through the host's Docker,
   # so like the worker it gets the Docker socket. Visitors reach it only through the proxy route below,
@@ -162,6 +167,7 @@ services:
     restart: always
     env_file: ./backend/.env
     environment:
+      RUNCIFY_PROCESS: shell
       DOCKER_PROXY_NETWORK: traefik-public
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -185,6 +191,8 @@ services:
     command: celery -A runcify beat -l info -s /tmp/celerybeat-schedule
     restart: always
     env_file: ./backend/.env
+    environment:
+      RUNCIFY_PROCESS: scheduler
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -201,7 +209,18 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.runcify-web.priority=99999"
-      - "traefik.http.routers.runcify-web.rule=Host(`${DOMAIN}`)"
+      # SITE_DOMAIN: the public website on an address of its own. WWW_DOMAIN: sent on to the same name without www. Both are optional (.env).
+      - "traefik.http.routers.runcify-web.rule=Host(`${DOMAIN}`) || Host(`${SITE_DOMAIN:-${DOMAIN}}`)"
+      - "traefik.http.routers.runcify-www.rule=Host(`${WWW_DOMAIN:-${DOMAIN}}`)"
+      - "traefik.http.routers.runcify-www.priority=99998"
+      - "traefik.http.routers.runcify-www.entrypoints=websecure"
+      - "traefik.http.routers.runcify-www.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.runcify-www.middlewares=runcify-www"
+      - "traefik.http.routers.runcify-www.service=runcify-web"
+      - "traefik.http.routers.runcify-web.service=runcify-web"
+      - "traefik.http.middlewares.runcify-www.redirectregex.regex=^https://www\\.(.+)$$"
+      - "traefik.http.middlewares.runcify-www.redirectregex.replacement=https://$${1}"
+      - "traefik.http.middlewares.runcify-www.redirectregex.permanent=true"
       - "traefik.http.routers.runcify-web.entrypoints=websecure"
       - "traefik.http.routers.runcify-web.tls.certresolver=letsencrypt"
       - "traefik.http.services.runcify-web.loadbalancer.server.port=80"

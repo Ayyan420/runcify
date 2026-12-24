@@ -21,7 +21,7 @@ from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
 from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
 from environments.models import BackupRecord, Deployment
 from environments.odoo_config import normalize_odoo_version
-from environments.tasks import _cancel_superseded, _is_superseded
+from environments.tasks import _cancel_superseded, _is_superseded, start_version, tell_deployed
 from github_integration.client import GitHubIntegrationError, ensure_dockerfile
 
 # Self-contained Dockerfile committed straight into the customer's own
@@ -119,6 +119,7 @@ def _finish_odoo_deploy(engine, environment, deployment, handle):
     deployment.finished_at = timezone.now()
     deployment.save(update_fields=["status", "finished_at"])
     record("deployment.succeeded", deployment, odoo_modules=deployment.odoo_modules)
+    tell_deployed(deployment, environment)
 
     from infrastructure import dns
 
@@ -207,7 +208,7 @@ def run_odoo_deployment(self, deployment_id):
             # one; a no-op on every later deploy.
             gh = getattr(environment.project, "github_installation", None)
             commit_sha = deployment.git_commit_sha
-            if gh and not gh.installation_id.startswith("manual-"):
+            if gh and not gh.installation_id.startswith("manual-") and deployment.triggered_by not in ("commit", "version"):  # a chosen commit is built exactly as it is
                 runtime = getattr(environment.project, "runtime_config", None)
                 # root_directory, not build_context -- the subfolder this
                 # app actually lives in within the repo (e.g. a monorepo's
@@ -248,7 +249,7 @@ def run_odoo_deployment(self, deployment_id):
                     deployment.save(update_fields=["git_commit_sha"])
 
             try:
-                handle = engine.deploy(environment, commit_sha)
+                handle = start_version(engine, environment, deployment, commit_sha)
             except DeploymentStillBuilding as exc:
                 # Not a failure -- see resume_odoo_deployment_wait. Nothing
                 # else in the pipeline (maintenance mode, module update) has

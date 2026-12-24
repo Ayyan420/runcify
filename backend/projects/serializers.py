@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from billing.models import Plan, Subscription
 from billing.serializers import SubscriptionSerializer
-from branding.models import DatabaseOption, PlatformConfig, StackConfig
+from branding.models import DatabaseOption, PlatformConfig, SourceStack, StackConfig
 from deployment_engine.placement import NoCapacityAvailable, select_server_for_environment
 from environments.models import Environment, Domain
 from environments.odoo_config import normalize_odoo_version
@@ -122,11 +122,12 @@ class ProjectListSerializer(serializers.ModelSerializer):
     current_user_role = serializers.SerializerMethodField()
     github_repo_full_name = serializers.SerializerMethodField()
     github_repo_url = serializers.SerializerMethodField()
+    stack_label = serializers.CharField(source="source_stack.label", read_only=True, default="")
 
     class Meta:
         model = Project
         fields = [
-            "id", "name", "stack", "stack_version", "edition", "database", "created_at", "subscription",
+            "id", "name", "stack", "stack_label", "stack_version", "edition", "database", "created_at", "subscription",
             "runtime_config", "current_user_role", "github_repo_full_name", "github_repo_url",
         ]
         read_only_fields = fields
@@ -211,6 +212,18 @@ class ProjectInvitationCreateSerializer(serializers.Serializer):
         return invitation
 
 
+def must_pay(plan) -> bool:
+    """A free plan (price 0) has nothing to pay."""
+    return bool(plan.price_monthly_cents or plan.price_annual_cents)
+
+
+def trial_limit() -> int:
+    from branding.models import PlatformConfig
+
+    platform = PlatformConfig.objects.first()
+    return platform.max_trial_projects if platform else 3
+
+
 class ProjectCreateSerializer(serializers.Serializer):
     """
     docs/dev/04-api-reference.md: POST /projects/ -- "plan validation
@@ -245,6 +258,34 @@ class ProjectCreateSerializer(serializers.Serializer):
     enterprise_branch = serializers.CharField(required=False, allow_blank=True, default="", max_length=100)
     enterprise_token = serializers.CharField(required=False, allow_blank=True, default="", max_length=300, write_only=True)
 
+    def to_internal_value(self, data):
+        # One of the operator's own products (branding.SourceStack) comes as stack "source:<key>". For the platform it is a Dockerfile app with another base.
+        source = str(data.get("stack") or "")
+        if not source.startswith("source:"):
+            return super().to_internal_value(data)
+        user = getattr(self.context.get("request"), "user", None)
+        found = SourceStack.objects.filter(key=source[7:], is_active=True).first()
+        if not found or (found.staff_only and not getattr(user, "is_staff", False)):
+            raise serializers.ValidationError({"stack": ["This stack is not available."]})
+        version = str(data.get("stack_version") or next(iter(found.version_names), ""))
+        if version not in (found.versions or {}):
+            raise serializers.ValidationError({"stack_version": ["This version is not available."]})
+        runtime = {"root_directory": (data.get("runtime_config") or {}).get("root_directory", ""), "app_port": found.app_port, "health_check_path": found.health_check_path}
+        value = super().to_internal_value({**data, "stack": "dockerfile", "stack_version": version, "database": found.database, "runtime_config": runtime})
+        value["source_stack"] = found
+        return value
+
+    def _check_stack(self, stack_config, data):
+        user = getattr(self.context.get("request"), "user", None)
+        if stack_config and stack_config.staff_only and not getattr(user, "is_staff", False) and not data.get("source_stack"):
+            raise serializers.ValidationError({"stack": "This stack is not available."})
+        if stack_config and not data.get("source_stack") and stack_config.regions.exists():
+            allowed = list(stack_config.regions.filter(is_active=True).values_list("code", flat=True))
+            if data.get("region") and data["region"] not in allowed:
+                raise serializers.ValidationError({"region": f"{stack_config.label} does not run in that region. Choose another one."})
+            if not data.get("region") and allowed:
+                data["region"] = allowed[0]
+
     def validate(self, data):
         # ProjectListCreateView.get_serializer_context() sets this to
         # request.user.owned_workspaces.first(), which is None for a user
@@ -262,6 +303,12 @@ class ProjectCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"plan_id": "Unknown or inactive plan."})
         if data.get("start_trial") and not plan.allow_trial:
             raise serializers.ValidationError({"start_trial": "This plan has no free trial: it must be paid first."})
+        owner = self.context["workspace"].owner
+        if data.get("start_trial") and must_pay(plan) and not owner.is_staff:
+            limit = trial_limit()
+            running = Subscription.objects.filter(status="trialing", project__workspace__owner=owner, project__deleted_at__isnull=True).count()
+            if limit and running >= limit:
+                raise serializers.ValidationError({"start_trial": f"You already have {running} projects on a free trial, the most allowed at once. Pay for one of them first, or start this one without a trial."})
         if plan.regions.exists() and data.get("region") and not plan.regions.filter(code=data["region"]).exists():
             raise serializers.ValidationError({"region": "This plan is not sold in that region. Choose another region or plan."})
         if not plan.meets_minimum_for(data["stack"]):
@@ -269,6 +316,7 @@ class ProjectCreateSerializer(serializers.Serializer):
                 {"plan_id": f"This plan does not meet the minimum resources for {data['stack']}."}
             )
         stack_config = StackConfig.objects.filter(stack=data["stack"], is_active=True).first()
+        self._check_stack(stack_config, data)
         default_database = (
             stack_config.default_database_key
             if stack_config and stack_config.default_database_key
@@ -293,10 +341,10 @@ class ProjectCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"edition": "Odoo Enterprise is not available here yet." + (" Add your own Enterprise repository and token." if avail["own_allowed"] else " Ask the operator to set it up.")})
             if own and not enterprise.SAFE_REPO.match(data["enterprise_repo"]):
                 raise serializers.ValidationError({"enterprise_repo": "Use owner/name."})
-        if stack_config and stack_config.allowed_database_keys and database not in stack_config.allowed_database_keys:
+        if not data.get("source_stack") and stack_config and stack_config.allowed_database_keys and database not in stack_config.allowed_database_keys:
             raise serializers.ValidationError({"database": "This database option is not available for the selected stack."})
         active_options = DatabaseOption.objects.filter(is_active=True)
-        if active_options.exists():
+        if active_options.exists() and not data.get("source_stack"):
             option = active_options.filter(key=database).first()
             if not option:
                 raise serializers.ValidationError({"database": "This database option is not available."})
@@ -342,6 +390,7 @@ class ProjectCreateSerializer(serializers.Serializer):
                 stack=validated_data["stack"],
                 stack_version=validated_data.get("stack_version", ""),
                 database=validated_data["database"],
+                source_stack=validated_data.get("source_stack"),
                 edition=validated_data["edition"],
                 enterprise_repo=validated_data["enterprise_repo"] if validated_data["edition"] == "enterprise" else "",
                 enterprise_branch=validated_data["enterprise_branch"] if validated_data["edition"] == "enterprise" else "",
@@ -398,7 +447,7 @@ class ProjectCreateSerializer(serializers.Serializer):
                 project=project,
                 plan=validated_data["plan"],
                 billing_period=validated_data["billing_period"],
-                status="trialing" if validated_data["start_trial"] else "active",
+                status="trialing" if validated_data["start_trial"] else "awaiting_payment" if must_pay(validated_data["plan"]) else "active",
                 trial_ends_at=timezone.now() + timezone.timedelta(days=trial_days())
                 if validated_data["start_trial"]
                 else None,
@@ -464,6 +513,8 @@ class ProjectCreateSerializer(serializers.Serializer):
             # resolves a real sha -- see environments/views.py's
             # EnvironmentDeployView, which hit and fixed the identical bug
             # for the redeploy button.
+            if project.subscription.status == "awaiting_payment":
+                return project  # nothing is built before the first payment (billing/tasks.py starts it then)
             for env in [production, *staging_envs]:
                 commit_sha, commit_message, commit_author, commit_url = "0" * 40, "", "", ""
                 if not installation_id.startswith("manual-"):

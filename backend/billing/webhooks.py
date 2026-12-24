@@ -84,8 +84,12 @@ class PaymentWebhookView(APIView):
         return Response({"received": True}, status=200)
 
     def _on_checkout_completed(self, sub: Subscription, event: ProviderEvent):
-        update_fields = ["status"]
-        sub.status = "active"
+        update_fields = ["status", "past_due_at"]
+        from billing.tasks import NEEDS_START, start_after_payment
+
+        if sub.status in NEEDS_START:
+            start_after_payment(sub)
+        sub.status, sub.past_due_at = "active", None
         # docs/dev/07-billing-state-machine.md: a plan change requested
         # while unbilled (billing/views.py's SubscriptionChangePlanView)
         # only actually takes effect here, once payment for it is
@@ -100,15 +104,15 @@ class PaymentWebhookView(APIView):
         sub.save(update_fields=update_fields)
 
     def _on_invoice_paid(self, sub: Subscription, event: ProviderEvent):
-        if sub.status in ("past_due", "grace", "suspended", "trialing"):
-            was_suspended = sub.status == "suspended"
+        from billing.tasks import NEEDS_START, start_after_payment
+
+        if sub.status in ("past_due", "grace", "trialing", *NEEDS_START):
+            needs_start = sub.status in NEEDS_START
             sub.status = "active"
             sub.past_due_at = None
             sub.save(update_fields=["status", "past_due_at"])
-            if was_suspended:
-                from billing.tasks import redeploy_project_environments
-
-                redeploy_project_environments(sub)
+            if needs_start:
+                start_after_payment(sub)
         # docs/dev/14-payment-providers.md: this is what populates the
         # customer-visible billing history -- GET /billing/invoices/.
         Invoice.objects.create(

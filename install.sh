@@ -6,7 +6,8 @@
 #
 # Safe to run again: it keeps the secrets it made and only updates the containers.
 # Optional: APPS_DOMAIN=apps.example.com for the free addresses of customer apps (needs a *.apps.example.com DNS record).
-#           Without it, apps get an address made from this server's IP (sslip.io), which needs no DNS at all.
+#           SITE_DOMAIN=example.com to give the public website its own address, apart from the console (www.example.com is sent there too).
+#           Without APPS_DOMAIN, apps get an address made from this server's IP (sslip.io), which needs no DNS at all.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -27,11 +28,18 @@ EMAIL="${2:-${ADMIN_EMAIL:-}}"
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z0-9-]+$ ]] || die "'$DOMAIN' is not a host name."
 [[ "$EMAIL" == *@*.* ]] || die "'$EMAIL' is not an e-mail address."
 
+SITE_DOMAIN="${SITE_DOMAIN:-}"
+[ -z "$SITE_DOMAIN" ] || [[ "$SITE_DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z0-9-]+$ ]] || die "'$SITE_DOMAIN' is not a host name."
+WWW_DOMAIN="${WWW_DOMAIN-${SITE_DOMAIN:+www.$SITE_DOMAIN}}"
+
 if [ ! -f .env ]; then
   say "Writing .env"
   umask 077
   cat > .env <<ENV
 DOMAIN=$DOMAIN
+# The public website on its own address, and the www name that is sent on to it. Empty: the website is on DOMAIN too.
+SITE_DOMAIN=$SITE_DOMAIN
+WWW_DOMAIN=$WWW_DOMAIN
 ACME_EMAIL=$EMAIL
 POSTGRES_DB=runcify
 POSTGRES_USER=runcify
@@ -52,9 +60,10 @@ if [ ! -f backend/.env ]; then
 DJANGO_SECRET_KEY=$(random 48)
 FIELD_ENCRYPTION_KEY=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')
 DEBUG=False
-DJANGO_ALLOWED_HOSTS=$DOMAIN
+DJANGO_ALLOWED_HOSTS=$DOMAIN${SITE_DOMAIN:+,$SITE_DOMAIN}
 FRONTEND_URL=https://$DOMAIN
-CORS_ALLOWED_ORIGINS=https://$DOMAIN
+SITE_URL=${SITE_DOMAIN:+https://$SITE_DOMAIN}
+CORS_ALLOWED_ORIGINS=https://$DOMAIN${SITE_DOMAIN:+,https://$SITE_DOMAIN}
 CORS_ALLOWED_ORIGIN_REGEXES=
 POSTGRES_DB=runcify
 POSTGRES_USER=runcify
@@ -98,7 +107,7 @@ compose exec -T celery-worker python manage.py setup_runcify --admin-email "$EMA
 compose exec -T celery-worker python manage.py doctor || true
 
 say "Done: https://$DOMAIN   (admin panel: https://$DOMAIN/admin/)"
-[ -z "$SERVER_IP" ] || echo "DNS: point $DOMAIN${APPS_DOMAIN:+ and *.$APPS_DOMAIN} at $SERVER_IP. The certificate comes by itself a moment after that."
+[ -z "$SERVER_IP" ] || echo "DNS: point $DOMAIN${SITE_DOMAIN:+, $SITE_DOMAIN, www.$SITE_DOMAIN}${APPS_DOMAIN:+ and *.$APPS_DOMAIN} at $SERVER_IP. The certificate comes by itself a moment after that."
 cat <<TXT
 
 The admin panel asks for a code by e-mail. Until e-mail is set up, get the code here:

@@ -249,6 +249,7 @@ export function CreateProjectPage() {
   const [manualInstallationId] = useState(() => `manual-${crypto.randomUUID()}`);
   const [repos, setRepos] = useState<{ full_name: string; default_branch: string }[]>([]);
   const [templates, setTemplates] = useState<{ stack: string; template_repo: string }[]>([]);
+  const [repoFind, setRepoFind] = useState("");
   const [repoFullName, setRepoFullName] = useState(draft?.repoFullName ?? "");
   const [newRepoName, setNewRepoName] = useState(draft?.newRepoName ?? "");
   const [defaultBranch, setDefaultBranch] = useState(draft?.defaultBranch ?? "main");
@@ -310,7 +311,7 @@ export function CreateProjectPage() {
 
   useEffect(() => {
     billing
-      .listPlans(stack)
+      .listPlans(stack.startsWith("source:") ? "dockerfile" : stack)
       .then((res) => {
         setPlans(res.results);
         if (isFirstPlansRun.current && res.results.some((p) => p.id === planId)) {
@@ -511,6 +512,19 @@ export function CreateProjectPage() {
     github.templates().then((res) => setTemplates(res.templates)).catch(() => {});
   }, []);
 
+  // Back from GitHub with a one-time code: ask at once where the new repository may go.
+  const [owners, setOwners] = useState<{ owners: string[]; handle: string } | null>(null);
+  const [owner, setOwner] = useState("");
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    if (!code) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    setRepoMode("create");
+    github.owners(code).then((r) => { setOwners(r); setOwner(r.owners[0] ?? ""); }).catch((err) => toast(err instanceof ApiError ? err.message : "Could not read your GitHub account.", "error"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onAuthorizeRepoCreation = async () => {
     try {
       const res = await github.oauthUrl();
@@ -529,12 +543,11 @@ export function CreateProjectPage() {
       let finalRepoFullName = repoMode === "import" ? repoFullName : `pending/${newRepoName}`;
       let finalDefaultBranch = defaultBranch;
       if (repoMode === "create") {
-        const code = new URLSearchParams(window.location.search).get("code") || "";
         const template = templates.find((item) => item.stack === stack)?.template_repo;
-        if (!code || !template) {
+        if (!owners || !template) {
           throw new ApiError(400, "Authorize GitHub repo creation first, and configure a template for this stack.", "github_repo_creation_not_ready");
         }
-        const repo = await github.createRepo({ code, template_repo: template, repo_name: newRepoName, private: true });
+        const repo = await github.createRepo({ handle: owners.handle, owner: owner === owners.owners[0] ? "" : owner, template_repo: template, repo_name: newRepoName, private: true });
         finalRepoFullName = repo.full_name;
         finalDefaultBranch = repo.default_branch || defaultBranch;
       }
@@ -563,7 +576,7 @@ export function CreateProjectPage() {
       } catch {
         // best-effort cleanup only
       }
-      toast(`${project.name} is provisioning`, "success");
+      toast(project.subscription?.status === "awaiting_payment" ? `${project.name} is ready. It starts as soon as you pay.` : `${project.name} is provisioning`, "success");
       navigate(`/projects/${project.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create project.");
@@ -577,6 +590,11 @@ export function CreateProjectPage() {
   const versionOptions = versionOptionsFor(stack, stackCatalog);
   const selectedPlan = plans.find((p) => p.id === planId);
   const currency = selectedPlan?.currency_code ?? "USD";
+  const stackRegions = stackConfigFor(stack, stackCatalog)?.regions ?? [];
+  const allowedRegions = stackRegions.length ? regions.filter((r) => stackRegions.includes(r.code)) : regions;
+  useEffect(() => {
+    if (allowedRegions.length && !allowedRegions.some((r) => r.code === region)) setRegion(allowedRegions[0].code);
+  }, [allowedRegions, region]);
   const selectedRegion = regions.find((r) => r.code === region);
   const includedStagingCount = selectedPlan?.included_staging_count ?? 0;
   const maxStagingCount = includedStagingCount + 3;
@@ -602,7 +620,7 @@ export function CreateProjectPage() {
       <Breadcrumbs items={[{ label: "Projects", to: "/dashboard" }, { label: "Deploy a project" }]} />
       <h1 style={{ marginBottom: 4 }}>Deploy a project</h1>
       <p className="muted" style={{ marginBottom: 26 }}>
-        Production and staging are provisioned automatically, with a {brand.trial_days}-day free trial.
+        Production and staging are provisioned automatically{selectedPlan?.allow_trial === false ? ". This plan has no free trial: your project starts when it is paid." : `, with a ${brand.trial_days}-day free trial.`}
       </p>
 
       <div className="create-layout">
@@ -653,9 +671,9 @@ export function CreateProjectPage() {
                   }}
                 >
                   <div className="option-icon">
-                    <StackIcon stack={s} size={16} />
+                    {config?.logo_url ? <img src={config.logo_url} alt="" width={20} height={20} style={{ objectFit: "contain" }} /> : <StackIcon stack={s} size={16} />}
                   </div>
-                  <div className="option-title">{config?.label ?? stackLabel(s)}</div>
+                  <div className="option-title">{config?.label ?? stackLabel(s)}{config?.staff_only && <span className="faint"> (staff only)</span>}</div>
                   <div className="option-sub">{subtitle}</div>
                 </div>
                 );
@@ -685,7 +703,7 @@ export function CreateProjectPage() {
             </div>
           )}
 
-          <div className="form-field">
+          {!stack.startsWith("source:") && <div className="form-field">
             <label>Database</label>
             <span className="hint" style={{ display: "block", marginBottom: 8 }}>
               Each database runs in its own container with its own storage and its own backups, next to your app. The connection details reach your app as environment variables. Pick "No database" for a front-end only site, or if you bring your own database.
@@ -716,7 +734,7 @@ export function CreateProjectPage() {
             <span className="hint">
               Firestore and other managed-only databases are connected through environment variables after project creation.
             </span>
-          </div>
+          </div>}
 
           <div className="form-field" style={{ marginTop: 4 }}>
             <label>GitHub repository</label>
@@ -758,6 +776,7 @@ export function CreateProjectPage() {
               <>
                 {githubStatus === "connected" && repos.length > 0 ? (
                   <div style={{ position: "relative" }}>
+                    {repos.length > 15 && <input className="input" type="search" aria-label="Find a repository" placeholder={`Find in ${repos.length} repositories`} value={repoFind} onChange={(e) => setRepoFind(e.target.value)} style={{ marginBottom: 6 }} />}
                     <select
                       className="input"
                       value={repoFullName}
@@ -769,13 +788,13 @@ export function CreateProjectPage() {
                       required
                     >
                       <option value="">Select a repository…</option>
-                      {repos.map((r) => (
+                      {repos.filter((r) => r.full_name === repoFullName || r.full_name.toLowerCase().includes(repoFind.trim().toLowerCase())).map((r) => (
                         <option key={r.full_name} value={r.full_name}>
                           {r.full_name}
                         </option>
                       ))}
                     </select>
-                    <ChevronDown size={14} style={{ position: "absolute", right: 10, top: 11, pointerEvents: "none", color: "var(--text-faint)" }} />
+                    <ChevronDown size={14} style={{ position: "absolute", right: 10, bottom: 11, pointerEvents: "none", color: "var(--text-faint)" }} />
                   </div>
                 ) : (
                   <div>
@@ -805,10 +824,20 @@ export function CreateProjectPage() {
                 <p className="hint" style={{ marginTop: 6 }}>
                   In production this creates a GitHub repository from your selected stack template, then connects it to this project.
                 </p>
-                <AsyncButton type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAuthorizeRepoCreation} pendingLabel="Connecting…">
-                  <GitBranch size={13} />
-                  Authorize GitHub repo creation
-                </AsyncButton>
+                {owners ? (
+                  <div style={{ marginTop: 8 }}>
+                    <label htmlFor="repo-owner">Create it in</label>
+                    <select id="repo-owner" className="input" value={owner} onChange={(e) => setOwner(e.target.value)}>
+                      {owners.owners.map((o, i) => <option key={o} value={o}>{o}{i === 0 ? " (your account)" : ""}</option>)}
+                    </select>
+                    <p className="hint">Install the GitHub App on that account too, or pushes will not deploy.</p>
+                  </div>
+                ) : (
+                  <AsyncButton type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAuthorizeRepoCreation} pendingLabel="Connecting…">
+                    <GitBranch size={13} />
+                    Authorize GitHub repo creation
+                  </AsyncButton>
+                )}
               </div>
             )}
           </div>
@@ -948,7 +977,7 @@ export function CreateProjectPage() {
             <span className="hint" style={{ display: "block", marginBottom: 8 }}>Where your app runs. Pick the one closest to your users.</span>
             {regions.length > 0 ? (
               <div className="region-grid">
-                {regions.map((r) => (
+                {allowedRegions.map((r) => (
                   <button
                     type="button"
                     key={r.code}
@@ -1078,7 +1107,7 @@ export function CreateProjectPage() {
           <h2 style={{ marginTop: 0 }}>Your project</h2>
           <dl className="summary-list">
             <div><dt>Name</dt><dd>{name || <span className="faint">not set yet</span>}</dd></div>
-            <div><dt>Stack</dt><dd>{stackLabel(stack)}{version ? ` ${version}` : ""}{stack === "odoo" ? ` · ${edition === "enterprise" ? "Enterprise" : "Community"}` : ""}</dd></div>
+            <div><dt>Stack</dt><dd>{stackConfigFor(stack, stackCatalog)?.label ?? stackLabel(stack)}{version ? ` ${version}` : ""}{stack === "odoo" ? ` · ${edition === "enterprise" ? "Enterprise" : "Community"}` : ""}</dd></div>
             <div><dt>Database</dt><dd>{databaseOptions.find((d) => d.key === database)?.label ?? database}</dd></div>
             <div><dt>Repository</dt><dd>{(repoMode === "import" ? repoFullName : newRepoName) || <span className="faint">choose one below</span>}</dd></div>
             <div><dt>Region</dt><dd>{selectedRegion?.label ?? region ?? "Default"}</dd></div>

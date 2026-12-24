@@ -38,6 +38,11 @@ export interface Brand {
   seo_title: string;
   seo_description: string;
   seo_keywords: string;
+  site_url?: string;
+  console_url?: string;
+  google_analytics_id?: string;
+  google_tag_manager_id?: string;
+  meta_pixel_id?: string;
   seo_og_image_url: string;
   social_links: SocialLink[];
   footer_links: { group: string; label: string; url: string; new_tab: boolean }[];
@@ -59,6 +64,9 @@ export interface Brand {
 }
 
 export interface StackConfig {
+  logo_url?: string;
+  regions?: string[];
+  staff_only?: boolean;
   stack: Stack;
   label: string;
   subtitle: string;
@@ -110,6 +118,7 @@ export interface Plan {
 
 export type SubscriptionStatus =
   | "trialing"
+  | "awaiting_payment"
   | "active"
   | "past_due"
   | "grace"
@@ -135,6 +144,7 @@ export interface Project {
   id: string;
   name: string;
   stack: Stack;
+  stack_label?: string;
   stack_version: string;
   edition?: "community" | "enterprise";
   database: DatabaseOption["key"];
@@ -172,6 +182,7 @@ export interface Domain {
   ssl_status: "pending" | "active" | "error";
   ssl_source: "auto" | "custom";
   custom_ssl_uploaded_at: string | null;
+  ssl_expires_at?: string | null;
   dns_ok?: boolean;
   dns_checked_at?: string | null;
   dns_message?: string;
@@ -186,6 +197,7 @@ export interface Environment {
   branch: string;
   status: EnvironmentStatus;
   keep_awake?: boolean;
+  allow_outgoing_mail?: boolean;
   // docs/dev/15-custom-domains.md: index 0 is always the default
   // subdomain (created at project-creation time); any others are
   // customer-added custom domains.
@@ -257,7 +269,7 @@ export interface Deployment {
   git_commit_sha: string;
   image_ref: string;
   status: DeploymentStatus;
-  triggered_by: "push" | "manual" | "rollback";
+  triggered_by: "push" | "manual" | "rollback" | "migration" | "commit" | "version";
   commit_message: string;
   commit_author: string;
   commit_url: string;
@@ -265,6 +277,8 @@ export interface Deployment {
   finished_at: string | null;
   created_at: string;
 }
+
+export interface Commit { sha: string; message: string; author: string; url: string; date: string }
 
 export interface Backup {
   id: string;
@@ -474,7 +488,7 @@ export interface UptimeSummary {
 
 export interface AlertRule {
   id: string;
-  metric: "down" | "cpu" | "memory";
+  metric: "down" | "cpu" | "memory" | "disk" | "response";
   threshold: number;
   enabled: boolean;
   firing: boolean;

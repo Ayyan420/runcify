@@ -55,7 +55,7 @@ def unpack(value):
 
 
 # What the web process may ask for. Everything else must run in a worker task of its own.
-SHORT_CALLS = {"stop", "resume", "inspect", "delete", "net_bytes", "get_metrics", "stream_logs"}  # restart and route changes go through long_ops
+SHORT_CALLS = {"stop", "resume", "inspect", "delete", "net_bytes", "get_metrics", "stream_logs", "guard_mail"}  # restart and route changes go through long_ops
 
 
 @shared_task(name="deployment_engine.engine_call")

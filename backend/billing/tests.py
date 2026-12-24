@@ -832,7 +832,7 @@ class PastDueEscalationTests(_ProjectFixtureTestCase):
             event_id="evt_recover1", event_type="invoice_paid",
             provider_subscription_id="sub_live_456", raw={}, amount_cents=1000,
         )
-        with patch("environments.tasks.run_deployment") as mock_run_deployment:
+        with patch("environments.tasks.run_deployment") as mock_run_deployment, self.captureOnCommitCallbacks(execute=True):
             PaymentWebhookView()._on_invoice_paid(self.subscription, event)
 
         self.subscription.refresh_from_db()

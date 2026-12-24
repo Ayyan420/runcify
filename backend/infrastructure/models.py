@@ -1,5 +1,5 @@
 from django.db import models
-from encrypted_model_fields.fields import EncryptedCharField
+from encrypted_model_fields.fields import EncryptedCharField, EncryptedTextField
 
 from core.models import TimestampedModel
 
@@ -16,6 +16,7 @@ class Server(TimestampedModel):
         ("linode", "Linode"),
         ("aws_ec2", "AWS EC2"),
         ("hetzner", "Hetzner"),
+        ("contabo", "Contabo"),
         ("other", "Other"),
     ]
     STATUS_CHOICES = [
@@ -90,6 +91,7 @@ class Server(TimestampedModel):
     # stays low. Cleared once the server is back above the threshold, so
     # a later drop alerts again.
     last_capacity_alert_at = models.DateTimeField(null=True, blank=True)
+    last_load_alert_at = models.DateTimeField(null=True, blank=True, editable=False)  # infrastructure/tasks.py's check_server_load, same idea
 
     class Meta:
         ordering = ["name"]
@@ -107,7 +109,7 @@ class Server(TimestampedModel):
             plan = getattr(getattr(env.project, "subscription", None), "plan", None)
             if not plan:
                 continue
-            total += plan.production_ram_mb if env.kind == "production" else plan.staging_ram_mb
+            total += env.ram_mb_override or (plan.production_ram_mb if env.kind == "production" else plan.staging_ram_mb)
         return total
 
     def free_ram_mb(self) -> int:
@@ -154,6 +156,57 @@ class Server(TimestampedModel):
         return self.free_disk_gb() - reserved_gb
 
 
+class ServerSample(TimestampedModel):
+    """How busy a whole server is (not only customer apps), read every five minutes by infrastructure/tasks.py."""
+
+    server = models.ForeignKey(Server, on_delete=models.CASCADE, related_name="samples")
+    cpu_percent = models.FloatField()
+    ram_percent = models.FloatField()
+    disk_percent = models.FloatField()
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["server", "-created_at"])]
+
+
+class BackupStorage(TimestampedModel):
+    """A place that keeps an extra copy of every backup. Any number of them, of any type. One may also be the main storage (Platform configuration)."""
+
+    KIND_CHOICES = [
+        ("sftp", "Another server (SFTP)"),
+        ("s3", "S3-compatible storage"),
+        ("google_drive", "Google Drive"),
+        ("local_directory", "Folder on this server"),
+    ]
+
+    name = models.CharField(max_length=100, unique=True)
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default="sftp")
+    is_active = models.BooleanField(default=True, help_text="Untick to stop sending new copies here. Copies already there are still used for a restore.")
+    directory = models.CharField(max_length=500, blank=True, help_text="Folder: a full path on this server, inside /app/backups when you use Docker Compose. SFTP: the folder on the other server, for example /backups/runcify.")
+    host = models.CharField(max_length=255, blank=True, help_text="SFTP: the other server's name or IP address.")
+    port = models.PositiveIntegerField(default=22, help_text="SFTP: usually 22.")
+    username = models.CharField(max_length=100, blank=True, help_text="SFTP: the user to sign in as. Make one that can only write to the backup folder.")
+    password = EncryptedCharField(max_length=500, blank=True, help_text="SFTP: password. Leave empty when you use a key.")
+    private_key = EncryptedTextField(blank=True, help_text="SFTP: private key in OpenSSH format, without a passphrase.")
+    host_key = models.TextField(blank=True, help_text="SFTP: the other server's public host key. Filled in by the first successful test; after that a different server is refused.")
+    bucket = models.CharField(max_length=200, blank=True, help_text="S3: bucket name.")
+    region = models.CharField(max_length=60, blank=True, help_text="S3: region, for example eu-central-1.")
+    endpoint_url = models.URLField(blank=True, help_text="S3: address of the service, for anything but Amazon (Backblaze, Wasabi, MinIO ...).")
+    access_key_id = models.CharField(max_length=200, blank=True, help_text="S3: access key id. Google Drive: OAuth client id.")
+    secret_access_key = EncryptedCharField(max_length=500, blank=True, help_text="S3: secret access key. Google Drive: OAuth client secret.")
+    refresh_token = EncryptedCharField(max_length=1000, blank=True, help_text="Google Drive: refresh token from manage.py google_drive_authorize.")
+    folder_id = models.CharField(max_length=200, blank=True, help_text="Google Drive: id of the parent folder. Empty = the top of the drive.")
+    last_ok_at = models.DateTimeField(null=True, blank=True, editable=False)
+    last_error = models.CharField(max_length=300, blank=True, editable=False)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "Backup storage"
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()})"
+
+
 def min_free_disk_percent() -> int:
     """
     PlatformConfig.min_free_disk_percent, defaulting to 15 if no
@@ -179,6 +232,7 @@ class CloudProviderAccount(TimestampedModel):
         ("linode", "Linode"),
         ("google_cloud", "Google Cloud"),
         ("hetzner", "Hetzner"),
+        ("contabo", "Contabo"),
         ("other", "Other"),
     ]
 
@@ -239,6 +293,7 @@ class IntegrationCredential(TimestampedModel):
         ("aws", "AWS"),
         ("linode", "Linode"),
         ("hetzner", "Hetzner"),
+        ("contabo", "Contabo"),
         ("google_cloud", "Google Cloud"),
         ("google_drive", "Google Drive"),
         ("s3", "S3-compatible storage"),
@@ -268,7 +323,7 @@ class ServerProvisionRequest(TimestampedModel):
         ("ready", "Ready"), ("failed", "Failed"), ("destroyed", "Destroyed"),
     ]
 
-    account = models.ForeignKey(CloudProviderAccount, on_delete=models.PROTECT, related_name="provision_requests", limit_choices_to={"provider__in": ["linode", "hetzner", "aws_ec2"]})
+    account = models.ForeignKey(CloudProviderAccount, on_delete=models.PROTECT, related_name="provision_requests", limit_choices_to={"provider__in": ["linode", "hetzner", "contabo", "aws_ec2"]})
     name = models.SlugField(max_length=60, unique=True, help_text="Also the machine's label, e.g. eu-shared-2.")
     region = models.CharField(max_length=40, help_text="The provider's region id: Linode eu-central or ap-south, Hetzner fsn1, nbg1, hel1, ash or sin, AWS eu-central-1 or us-east-1.")
     region_code = models.CharField(max_length=64, blank=True, help_text="Runcify region this server belongs to (a Deployment region code). Blank uses the provider region id.")

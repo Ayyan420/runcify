@@ -12,6 +12,8 @@ Two places hold configuration: environment variables (secrets and infrastructure
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames the API answers to. |
 | `FIELD_ENCRYPTION_KEY` | dev key | Encrypts stored tokens and secrets. Generate your own, back it up; losing it makes stored secrets unreadable. |
 | `FRONTEND_URL` | `http://localhost:5173` | Public address of the web app (used in e-mail links). |
+| `SITE_URL` | same as `FRONTEND_URL` | Address of the public website when it differs from the console. `install.sh` sets it from `SITE_DOMAIN`. |
+| `PLATFORM_LOGS` | on unless `DEBUG` | Keeps the newest log lines of every part for Admin, Platform logs. |
 | `CORS_ALLOWED_ORIGINS` | local | Origins allowed to call the API. |
 | `DEFAULT_ENVIRONMENT_DOMAIN` | `apps.example.com` | Base domain for project addresses (`name.apps.example.com`). Needs a wildcard DNS record. |
 
@@ -54,7 +56,7 @@ Two places hold configuration: environment variables (secrets and infrastructure
 | `AUTO_SERVER_SNAPSHOTS` | `False` | Weekly whole-server snapshots of cloud servers. |
 | `AUTO_SNAPSHOT_KEEP` | `3` | How many automatic snapshots to keep per server. |
 
-Cloud provider tokens are read from the variable named in **Cloud provider accounts**, for example `env:HETZNER_TOKEN`. AWS uses `ACCESS_KEY_ID:SECRET_ACCESS_KEY`.
+Cloud provider tokens are read from the variable named in **Cloud provider accounts**, for example `env:HETZNER_TOKEN`. AWS uses `ACCESS_KEY_ID:SECRET_ACCESS_KEY`. Contabo uses `CLIENT_ID:CLIENT_SECRET:API_USER:API_PASSWORD`.
 
 ## Settings in the admin panel
 - **Platform configuration**: currency, trial days, staging sleep hours, disk reserve, backup storage, payment providers, platform backups, minimum staging and production sizes.

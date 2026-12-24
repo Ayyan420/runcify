@@ -20,7 +20,7 @@ from branding.alerts import alert_operator
 from branding.models import PlatformConfig
 from deployment_engine.adapter import DeploymentStillBuilding, get_engine
 from deployment_engine.locks import EnvironmentLocked, environment_deploy_lock
-from environments.backup_storage import BackupStorageError, checksum, get_backup_storage
+from environments.backup_storage import BackupStorageError, checksum, delete_files, get_backup_storage
 from environments.models import BackupRecord, Deployment, Environment
 from notifications.utils import notify_project
 
@@ -84,6 +84,21 @@ def _fail_deployment(deployment, environment, reason, **metadata):
     )
 
 
+def tell_deployed(deployment, environment) -> None:
+    """The bell says a deploy is live. E-mail only for people who switched it on (notifications/utils.py)."""
+    what = deployment.commit_message.splitlines()[0][:150] if deployment.commit_message else deployment.git_commit_sha[:7]
+    notify_project(environment.project, "deployment_succeeded", f"{environment.get_kind_display()} ({environment.branch}) is live", what, severity="info")
+
+
+def start_version(engine, environment, deployment, commit_sha):
+    """Puts a commit live. Going back to an earlier version uses its image when the server still has it, so it takes seconds and runs no migration."""
+    if deployment.reuse_image and hasattr(engine, "reuse"):
+        handle = engine.reuse(environment, deployment.reuse_image)
+        if handle:
+            return handle
+    return engine.deploy(environment, commit_sha)
+
+
 def _finish_deploy(deployment, environment, engine, handle):
     """
     Health check + success, shared by the normal deploy path and by
@@ -120,6 +135,7 @@ def _finish_deploy(deployment, environment, engine, handle):
     deployment.finished_at = timezone.now()
     deployment.save(update_fields=["status", "finished_at"])
     record("deployment.succeeded", deployment)
+    tell_deployed(deployment, environment)
 
     from infrastructure import dns
 
@@ -167,7 +183,7 @@ def run_deployment(self, deployment_id):
 
             engine = get_engine()
             try:
-                handle = engine.deploy(environment, deployment.git_commit_sha)
+                handle = start_version(engine, environment, deployment, deployment.git_commit_sha)
             except DeploymentStillBuilding as exc:
                 # Not a failure -- see resume_deployment_wait.
                 deployment.status = "deploying"
@@ -210,6 +226,7 @@ def trigger_deployment(
     commit_message: str = "",
     commit_author: str = "",
     commit_url: str = "",
+    reuse_image: str = "",
 ):
     """
     Entry point used by both the GitHub webhook handler and the manual
@@ -232,6 +249,7 @@ def trigger_deployment(
         commit_message=commit_message[:500],
         commit_author=commit_author[:255],
         commit_url=commit_url,
+        reuse_image=reuse_image,
     )
     if environment.project.stack == "odoo":
         from environments.odoo_tasks import run_odoo_deployment
@@ -300,7 +318,7 @@ def _prune_scheduled_backups(environment, plan, storage):
     stale = BackupRecord.objects.filter(environment=environment, kind="scheduled").exclude(id__in=keep_ids)
     for backup in stale:
         try:
-            storage.delete(backup.storage_key)
+            delete_files(backup, storage)
         except Exception as exc:  # noqa: BLE001 -- a storage-delete failure must not block the loop
             record("backup.prune_failed", environment, error=str(exc), backup_id=str(backup.id))
             continue
@@ -327,7 +345,7 @@ def prune_backups_by_age():
             continue
         for backup in BackupRecord.objects.filter(kind=kind, created_at__lt=now - timedelta(days=days)).select_related("environment"):
             try:
-                storage.delete(backup.storage_key)
+                delete_files(backup, storage)
             except Exception as exc:  # noqa: BLE001 -- one failed delete must not stop the rest
                 record("backup.prune_failed", backup.environment, error=str(exc), backup_id=str(backup.id))
                 continue
@@ -472,3 +490,122 @@ def verify_backup_copies(limit: int = 25) -> int:
             b.copied_at, b.copy_verified_at, b.copy_error = None, None, "The second copy failed its check and will be copied again."
         b.save(update_fields=["copied_at", "copy_verified_at", "copy_error"])
     return good
+
+
+# -- extra storages (infrastructure.BackupStorage) ---------------------------
+
+
+@shared_task
+def copy_backups_to_extra_storages(limit: int = 25) -> int:
+    """Every hour: put each backup in every active extra storage that does not have it yet. A failure is noted on the copy and tried again next time."""
+    from environments.backup_storage import open_storage, read_backup
+    from environments.models import BackupCopy
+    from infrastructure.models import BackupStorage
+
+    platform = PlatformConfig.objects.first()
+    done = 0
+    for place in BackupStorage.objects.filter(is_active=True):
+        if platform and platform.main_backup_storage_id == place.pk:
+            continue
+        have = BackupCopy.objects.filter(storage=place, copied_at__isnull=False).values("backup_id")
+        todo = BackupRecord.objects.exclude(storage_key="").exclude(pk__in=have).select_related("environment__project").order_by("created_at")[:limit]
+        if not todo:
+            continue
+        try:
+            storage, problem = open_storage(place), ""
+        except BackupStorageError as exc:
+            problem = str(exc)
+        for backup in [] if problem else todo:
+            copy, _ = BackupCopy.objects.get_or_create(backup=backup, storage=place)
+            try:
+                data = read_backup(platform, backup)
+                if backup.checksum and checksum(data) != backup.checksum:
+                    raise BackupStorageError("The main copy does not match its checksum.")
+                copy.storage_key, _ = storage.save(backup.environment, data)
+                copy.copied_at, copy.verified_at, copy.error = timezone.now(), None, ""
+                done += 1
+            except Exception as exc:  # noqa: BLE001 -- one bad backup must not stop the others
+                copy.error = problem = str(exc)[:300] or type(exc).__name__
+            copy.save()
+        note_storage(place, problem)
+    return done
+
+
+def note_storage(place, problem: str) -> None:
+    """Remembers how a storage is doing. Staff hear once when it stops working, not every hour."""
+    if problem and not place.last_error:
+        alert_operator(f"Backup storage '{place.name}' does not work", f"New backups are not copied there until this is fixed. The main copies are fine.\n\n{problem}")
+    place.last_error = problem[:300]
+    if not problem:
+        place.last_ok_at = timezone.now()
+    place.save(update_fields=["last_error", "last_ok_at"])
+
+
+@shared_task
+def verify_extra_copies(limit: int = 25) -> int:
+    """Weekly: read copies back and compare them with the checksum. A bad one is cleared, so it is copied again."""
+    from environments.backup_storage import open_storage
+    from environments.models import BackupCopy
+
+    good, opened = 0, {}
+    due = BackupCopy.objects.filter(copied_at__isnull=False).exclude(backup__checksum="").filter(
+        Q(verified_at__isnull=True) | Q(verified_at__lt=timezone.now() - timedelta(days=7))).select_related("backup", "storage")
+    for copy in due.order_by("verified_at")[:limit]:
+        try:
+            if copy.storage_id not in opened:
+                opened[copy.storage_id] = open_storage(copy.storage)
+            storage = opened[copy.storage_id]
+        except BackupStorageError:
+            continue  # the storage is away, which says nothing about the copy
+        try:
+            ok = checksum(storage.read(copy.storage_key)) == copy.backup.checksum
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            copy.verified_at, copy.error = timezone.now(), ""
+            good += 1
+        else:
+            copy.copied_at, copy.verified_at, copy.error = None, None, "This copy failed its check and will be made again."
+        copy.save()
+    return good
+
+
+@shared_task
+def purge_deleted_project_backups() -> int:
+    """Daily: the backup files of projects deleted more than PlatformConfig.deleted_backup_days ago leave every storage."""
+    platform = PlatformConfig.objects.first()
+    days = platform.deleted_backup_days if platform else 30
+    if not days or (platform and not platform.delete_expired_backups):
+        return 0
+    old = BackupRecord.objects.filter(environment__project__deleted_at__lt=timezone.now() - timedelta(days=days)).select_related("environment")
+    removed = 0
+    for backup in old:
+        try:
+            delete_files(backup)
+        except Exception as exc:  # noqa: BLE001 -- tried again tomorrow
+            record("backup.prune_failed", backup.environment, error=str(exc), backup_id=str(backup.id))
+            continue
+        backup.delete()
+        removed += 1
+    return removed
+
+
+@shared_task(bind=True, max_retries=120)
+def fill_clone(self, environment_id: str, backup_id: str, actor_id: str | None) -> None:
+    """A clone that was asked to bring data along: once its first deploy is live, the chosen backup goes in."""
+    from accounts.models import User
+    from environments import long_ops
+
+    environment = Environment.objects.select_related("project").get(pk=environment_id)
+    if environment.status == "failed":
+        notify_project(environment.project, "backup_failed", "The data was not copied into this clone", "Its first deploy failed. Fix the deploy, then restore a backup from the original project.")
+        return
+    if environment.status != "running":
+        raise self.retry(countdown=30)
+    try:
+        long_ops._perform("fill_clone", environment, User.objects.filter(pk=actor_id).first(), backup_id=backup_id)
+    except EnvironmentLocked as exc:
+        raise self.retry(countdown=30) from exc
+    except Exception as exc:  # noqa: BLE001
+        record("environment.long_operation_failed", environment, operation="fill_clone", error=str(exc)[:500])
+        notify_project(environment.project, "backup_failed", long_ops.TITLES["fill_clone"], str(exc)[:800], severity="critical")

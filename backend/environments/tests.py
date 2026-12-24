@@ -171,7 +171,7 @@ class BackupTargetSelectionTests(TestCase):
     def test_google_drive_target_no_longer_hardcoded_unavailable(self):
         from environments.backup_storage import BackupStorageError, get_backup_storage
 
-        platform = Mock(backup_target="google_drive")
+        platform = Mock(backup_target="google_drive", main_backup_storage_id=None)
         # Real credentials aren't configured in this test -- the error
         # must now be about missing credentials, not "isn't built yet".
         with self.assertRaises(BackupStorageError) as ctx:

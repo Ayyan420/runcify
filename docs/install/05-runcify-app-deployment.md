@@ -15,6 +15,7 @@ On a server with Docker, in a clone of this repository:
 | You want | Do |
 |---|---|
 | Customer apps under your own domain | `APPS_DOMAIN=apps.example.com ./install.sh ...`, and a `*.apps.example.com` DNS record pointing at the server |
+| The website on its own address | `SITE_DOMAIN=example.com ./install.sh console.example.com ...`. `www.example.com` is sent to it. Point both names at the server |
 | No domain for apps | Nothing. They get `my-shop.203-0-113-7.sslip.io` style addresses |
 | Your own Traefik | `COMPOSE_PROFILES= ./install.sh ...`, with Traefik on the `traefik-public` network. See "Your own Traefik" below |
 | Other ports | `HTTP_PORT=8080 HTTPS_PORT=8443 ./install.sh ...` (certificates need the real 80 and 443) |
@@ -52,8 +53,11 @@ It needs the Docker provider, the `traefik-public` network and:
 ## Update
 
 ```bash
-git pull && ./install.sh
+./update.sh             # now
+./update.sh --nightly   # by itself every night, --manual stops it
 ```
+
+It backs up the platform's own database, fetches the newest version and runs `./install.sh`. If the new version does not start, it puts the one before it back. It does nothing when you changed files here by hand. Nightly updates are handy for a trial; on a server with customers, read the [changelog](../CHANGELOG.md) and update by hand.
 
 The database is brought up to date before the new version starts. Customer apps keep running: they are not part of this stack.
 

@@ -3,6 +3,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -41,3 +42,28 @@ class EditionTests(SimpleTestCase):
         self.assertIsNone(editions.mismatch_message("enterprise", ee))
         self.assertIsNone(editions.mismatch_message("", ce))
         self.assertIsNone(editions.mismatch_message("enterprise", node))
+
+
+class VersionTests(SimpleTestCase):
+    def test_version_from_manifest_and_from_the_base_module(self):
+        rows = b"SET x;\nCOPY public.ir_module_module (id, name, latest_version, state) FROM stdin;\n1\tweb\t18.0.1.0\tinstalled\n2\tbase\t18.0.1.3\tinstalled\n\\.\n"
+        self.assertEqual(editions.sniff_version(tmp("a.sql", rows)), "18")
+        self.assertEqual(editions.sniff_version(tmp("a.sql.gz", rows)), "18")
+        with mock.patch.object(editions, "CHUNK", 7):  # the table header split over many reads
+            self.assertEqual(editions.sniff_version(tmp("a.sql", rows)), "18")
+        self.assertEqual(editions.sniff_version(tmp("a.zip", rows)), "18")
+        backup = tmp("b.zip", b"select 1;")
+        with zipfile.ZipFile(backup, "a") as zf:
+            zf.writestr("manifest.json", '{"version": "17.0", "db_name": "x"}')
+        self.assertEqual(editions.sniff_version(backup), "17")
+        broken = tmp("c.sql", b"broken").rename(Path(tempfile.mkdtemp()) / "c.zip")
+        self.assertEqual(editions.sniff_version(broken), "")
+        for name, data in (("a.sql", b"select 1;"), ("a.dump", b"PGDMP\0\1")):
+            self.assertEqual(editions.sniff_version(tmp(name, data)), "", name)
+
+    def test_only_another_major_version_is_refused(self):
+        odoo = SimpleNamespace(stack="odoo", stack_version="17")
+        self.assertIn("Odoo 18", editions.version_message("18", odoo))
+        self.assertIsNone(editions.version_message("17", odoo))
+        self.assertIsNone(editions.version_message("", odoo))
+        self.assertIsNone(editions.version_message("18", SimpleNamespace(stack="node", stack_version="22")))

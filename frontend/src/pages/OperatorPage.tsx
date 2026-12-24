@@ -9,8 +9,8 @@ import { StatusPill } from "../components/StatusPill";
 import { Note } from "../components/Guide";
 import { useBranding } from "../context/BrandingContext";
 
-type Tab = "overview" | "infra" | "users" | "projects" | "billing" | "invoices" | "backups" | "payments" | "servers" | "support" | "notify" | "audit" | "setup";
-const TABS: [Tab, string][] = [["overview", "Overview"], ["infra", "Infrastructure"], ["users", "Users"], ["projects", "Projects"], ["billing", "Billing"], ["invoices", "Invoices"], ["backups", "Backup requests"], ["payments", "Payments"], ["servers", "Servers"], ["support", "Support inbox"], ["notify", "Notifications"], ["audit", "Audit log"], ["setup", "System setup"]];
+type Tab = "overview" | "infra" | "users" | "projects" | "billing" | "invoices" | "backups" | "payments" | "servers" | "support" | "notify" | "audit" | "logs" | "contact" | "setup";
+const TABS: [Tab, string][] = [["overview", "Overview"], ["infra", "Infrastructure"], ["users", "Users"], ["projects", "Projects"], ["billing", "Billing"], ["invoices", "Invoices"], ["backups", "Backup requests"], ["payments", "Payments"], ["servers", "Servers"], ["support", "Support inbox"], ["contact", "Contact messages"], ["notify", "Notifications"], ["audit", "Audit log"], ["logs", "Platform logs"], ["setup", "System setup"]];
 
 const money = (cents: number, cur = "USD") => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 0 }).format((cents || 0) / 100);
 const ago = (iso?: string | null) => {
@@ -131,6 +131,12 @@ function ProjectPanel({ id, onClose }: { id: string; onClose: () => void }) {
             <button className="btn btn-danger btn-sm" disabled={!!busy || !["running", "sleeping"].includes(e.status)} onClick={() => { if (window.confirm(`Stop ${e.kind} ${e.branch} of ${d.name}? The site goes offline.`)) run(e.id + "x", () => operator.envAction(id, e.id, "stop"), "Stopped"); }}>Stop</button>
             <span className="faint">{e.backups} backups</span>
           </div>
+          <form className="drawer-actions" onSubmit={(ev) => { ev.preventDefault(); const f = new FormData(ev.currentTarget); run(e.id + "z", () => operator.environmentSize(id, e.id, String(f.get("ram") || ""), String(f.get("cpu") || "")), "Saved. Redeploy it to apply."); }}>
+            <span className="faint">Own size (blank = the plan's):</span>
+            <input className="input" name="ram" type="number" min={128} defaultValue={e.ram_mb ?? ""} placeholder="MB" aria-label="Memory in MB" style={{ maxWidth: 100 }} />
+            <input className="input" name="cpu" type="number" min={0.1} step={0.05} defaultValue={e.cpu || ""} placeholder="CPU" aria-label="CPU" style={{ maxWidth: 90 }} />
+            <button className="btn btn-secondary btn-sm" disabled={!!busy}>Save size</button>
+          </form>
         </div>
       ))}
       {tab === "Billing" && (sub ? (
@@ -384,6 +390,9 @@ function Infrastructure() {
           <div className="ops-two">
             <div><div className="stat-tile-label">CPU used by customer apps (cores x 100%)</div><Chart points={s.points} valueKey="cpu" max={s.cpus * 100} unit="CPU" color="var(--brand)" /></div>
             <div><div className="stat-tile-label">Memory used by customer apps (MB)</div><Chart points={s.points} valueKey="ram_mb" max={s.ram_mb} unit="memory" color="var(--success)" /></div>
+            {([["cpu", "CPU"], ["ram", "Memory"], ["disk", "Disk"]] as const).map(([k, l]) => (
+              <div key={k}><div className="stat-tile-label">{l} of the whole server{s.load?.length ? `: ${Math.round(s.load[s.load.length - 1][k])}%` : ""}</div><Chart points={s.load ?? []} valueKey={k} max={100} unit={`${l} percent`} color="var(--brand)" /></div>
+            ))}
           </div>
         </div>
       ))}
@@ -395,8 +404,73 @@ function Infrastructure() {
       ])} />
       <h3>Cloud accounts</h3>
       <Table head={["Account", "Provider", "Active", "Key set"]} rows={d.cloud_accounts.map((a: any) => [<strong>{a.name}</strong>, a.provider, a.active ? "yes" : "no", a.has_token ? "yes" : "no"])} />
+      <h3>Extra backup storages</h3>
+      {d.storages?.length ? <Table head={["Storage", "Type", "Copies", "State"]} rows={d.storages.map((b: any) => [<strong>{b.name}</strong>, b.kind, b.copies, b.last_error ? <span style={{ color: "var(--danger)" }}>{b.last_error}</span> : !b.active ? "off" : b.last_ok_at ? `worked ${ago(b.last_ok_at)}` : "not used yet"])} /> : <p className="muted">None. <a href={adminUrl("/admin/infrastructure/backupstorage/")} target="_blank" rel="noreferrer">Add one</a> so that backups survive the loss of this server.</p>}
       <h3>DNS</h3>
-      {d.dns ? <p>{d.dns.provider} for <code>{d.dns.zone || "(no domain yet)"}</code>: {d.dns.enabled ? "on" : "off"}{d.dns.last_error ? <span style={{ color: "var(--danger)" }}> · last error: {d.dns.last_error}</span> : null}</p> : <p className="muted">Not set up. Project addresses on their own servers are not created automatically.</p>}
+      {d.dns ? <><p>{d.dns.provider} for <code>{d.dns.zone || "(no domain yet)"}</code>: {d.dns.enabled ? "on" : "off"}{d.dns.last_error ? <span style={{ color: "var(--danger)" }}> · last error: {d.dns.last_error}</span> : null}</p><Dns /></> : <p className="muted">Not set up. Project addresses on their own servers are not created automatically.</p>}
+    </>
+  );
+}
+
+function Dns() {
+  const toast = useToast();
+  const rows = useList(() => operator.dnsRecords(), []);
+  const act = async (action: "test" | "sync") => { try { toast((await operator.dnsAction(action)).message, "success"); } catch (e) { toast(e instanceof Error ? e.message : "It did not work", "error"); } };
+  return (
+    <>
+      <div className="drawer-actions"><button className="btn btn-secondary btn-sm" onClick={() => act("test")}>Test</button><button className="btn btn-secondary btn-sm" onClick={() => act("sync")}>Sync every address</button></div>
+      {!!rows?.length && <Table head={["Address", "Points to", "Project"]} rows={rows.map((r) => [<code>{r.name}</code>, r.ip, r.project || "—"])} />}
+    </>
+  );
+}
+
+function Contact() {
+  const toast = useToast();
+  const [status, setStatus] = useState("open");
+  const [open, setOpen] = useState<any>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [n, setN] = useState(0);
+  const rows = useList(() => operator.contactMessages(status), [status, n]);
+  const answer = async (body: string) => {
+    setBusy(true);
+    try { await operator.answerContact(open.id, body); toast(body ? `Sent to ${open.email}.` : "Filed.", "success"); setOpen(null); setText(""); setN((x) => x + 1); } catch (e) { toast(e instanceof Error ? e.message : "It did not work", "error"); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <div className="view-toggle" role="group" aria-label="Message status" style={{ marginBottom: 14 }}>{[["open", "Waiting"], ["all", "All"]].map(([k, l]) => <button key={k} type="button" className={status === k ? "active" : ""} onClick={() => setStatus(k)}>{l}</button>)}</div>
+      <Table head={["When", "From", "Message", ""]} rows={(rows ?? []).map((m) => [ago(m.when), <><strong>{m.name}</strong><div className="faint">{m.email}</div></>, m.message.slice(0, 140), <button className="btn btn-secondary btn-sm" onClick={() => { setText(""); setOpen(m); }}>{m.handled_at ? "Read" : "Answer"}</button>])} />
+      {open && (
+        <Drawer title={open.name} sub={open.email} onClose={() => setOpen(null)}>
+          <div className="bubble" style={{ whiteSpace: "pre-wrap" }}>{open.message}</div>
+          <textarea className="input" rows={6} style={{ marginTop: 12 }} aria-label="Answer" value={text} onChange={(e) => setText(e.target.value)} placeholder="Write an answer. It is sent by e-mail, with their message below it." />
+          <div className="drawer-actions"><button className="btn btn-sm" disabled={busy || !text.trim()} onClick={() => answer(text.trim())}>Send</button>{!open.handled_at && <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => answer("")}>File without an answer</button>}</div>
+        </Drawer>
+      )}
+    </>
+  );
+}
+
+function Logs() {
+  const [process, setProcess] = useState("");
+  const [level, setLevel] = useState("");
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [problem, setProblem] = useState("");
+  const [n, setN] = useState(0);
+  useEffect(() => { operator.logs({ process, level, q }).then((r) => { setRows(r.results); setProblem(""); }).catch((e) => { setRows([]); setProblem(e instanceof Error ? e.message : "Not available"); }); }, [process, level, q, n]);
+  return (
+    <>
+      <Note title="What the platform itself is doing">The newest lines of the web server, the workers, the scheduler and the shell, newest first. Passwords and tokens are blanked. Logs of a customer's app are on that project.</Note>
+      <div className="deploy-tools">
+        <select className="input" aria-label="Part" value={process} onChange={(e) => setProcess(e.target.value)}>{[["", "Every part"], ["web", "Web"], ["worker", "Worker"], ["console-worker", "Console worker"], ["scheduler", "Scheduler"], ["shell", "Shell"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        <select className="input" aria-label="Level" value={level} onChange={(e) => setLevel(e.target.value)}>{[["", "Every level"], ["warning", "Warnings and errors"], ["error", "Errors"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        <input className="input" type="search" aria-label="Search the logs" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button className="btn btn-secondary btn-sm" onClick={() => setN(n + 1)}>Refresh</button>
+      </div>
+      {problem && <p className="error-text">{problem}</p>}
+      {rows?.length === 0 && !problem && <p className="muted">Nothing here.</p>}
+      {!!rows?.length && <div className="platform-logs">{rows.map((r, i) => <div key={i} className={`log-${r.level}`}><span className="faint">{new Date(r.t * 1000).toLocaleString()} {r.process} {r.logger}</span><pre>{r.text}</pre></div>)}</div>}
     </>
   );
 }
@@ -539,7 +613,7 @@ function Projects({ openProject }: { openProject: (id: string) => void }) {
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
   const rows = useList(() => operator.projects(status, q), [status, q]);
-  const filters = [["", "All"], ["active", "Paid"], ["trialing", "On trial"], ["past_due", "Payment failed"], ["suspended", "Stopped"]];
+  const filters = [["", "All"], ["active", "Paid"], ["trialing", "On trial"], ["awaiting_payment", "Not paid yet"], ["past_due", "Payment failed"], ["suspended", "Stopped"]];
   return (
     <>
       <div className="inbox-tools">
@@ -579,6 +653,9 @@ function Servers() {
   const toast = useToast();
   const [n, setN] = useState(0);
   const rows = useList(() => operator.servers(), [n]);
+  const [regions, setRegions] = useState<any[]>([]);
+  useEffect(() => { operator.infrastructure("1h").then((d) => setRegions(d.regions)).catch(() => {}); }, []);
+  const act = async (what: () => Promise<{ message: string }>) => { try { toast((await what()).message, "success"); } catch (e) { toast(e instanceof Error ? e.message : "It did not work", "error"); } setN((x) => x + 1); };
   const power = async (s: any, on: boolean, force = false): Promise<void> => {
     if (!on && !force && !window.confirm(`Switch ${s.name} off at the provider? The provider goes on charging for it.`)) return;
     try { await operator.serverPower(s.id, on, force); toast(on ? "Starting. It can take a minute." : "Switching off.", "success"); setN((x) => x + 1); }
@@ -592,11 +669,15 @@ function Servers() {
     <>
       <Note title="The machines that run your customers' apps">Add servers, take snapshots and create cloud servers in the admin panel. This list shows what is promised to customers against what is installed.</Note>
       <Table head={["Server", "Where", "Status", "RAM promised", "Free disk", "Apps", "Cost", ""]} rows={(rows ?? []).map((s) => [
-        <><strong>{s.name}</strong><div className="faint">{s.ip}{s.dedicated ? " · dedicated" : ""}</div></>, `${s.provider} · ${s.region}`,
+        <><strong>{s.name}</strong><div className="faint">{s.ip}{s.dedicated ? " · dedicated" : ""}</div></>, <>{s.provider}<select className="input" aria-label={`Region of ${s.name}`} value={s.region} style={{ minWidth: 110, padding: "4px 6px" }} onChange={(e) => act(async () => { await operator.serverRegion(s.id, e.target.value); return { message: "Region saved." }; })}>{!regions.some((r) => r.code === s.region) && <option value={s.region}>{s.region}</option>}{regions.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}</select></>,
         <><span className={`pill pill-${s.status === "active" ? "success" : "neutral"}`}>{s.status}</span>{s.draining && <span className="pill pill-warning" style={{ marginLeft: 6 }} title="No new environments are placed here">draining</span>}</>,
         <div className="meter" title={`${s.ram_used_pct}% of ${(s.ram_mb / 1024).toFixed(1)} GB`}><div style={{ width: `${s.ram_used_pct}%` }} className={s.ram_used_pct > 85 ? "hot" : ""} /><span>{s.ram_used_pct}%</span></div>,
         `${s.free_disk_gb} of ${s.disk_gb} GB`, s.environments, s.monthly_cost_cents ? money(s.monthly_cost_cents) : "—",
-        s.cloud ? <button className="btn btn-secondary btn-sm" onClick={() => power(s, s.status !== "active")}>{s.status === "active" ? "Switch off" : "Switch on"}</button> : null,
+        <div className="drawer-actions" style={{ margin: 0 }}>
+          <button className="btn btn-secondary btn-sm" title={s.draining ? "New projects may come here again" : "New projects go to other servers. What runs here stays."} onClick={() => act(() => operator.serverAction(s.id, s.draining ? "resume" : "drain"))}>{s.draining ? "Resume" : "Drain"}</button>
+          <button className="btn btn-secondary btn-sm" title="Remove unused images and old build cache" onClick={() => act(() => operator.serverAction(s.id, "clean"))}>Clean</button>
+          {s.cloud && <button className="btn btn-secondary btn-sm" onClick={() => power(s, s.status !== "active")}>{s.status === "active" ? "Switch off" : "Switch on"}</button>}
+        </div>,
       ])} />
     </>
   );
@@ -630,7 +711,7 @@ export function OperatorPage() {
   const [userId, setUserId] = useState<string | null>(null);
   const body = useMemo(() => ({
     overview: <Overview />, infra: <Infrastructure />, users: <Users openUser={setUserId} />, projects: <Projects openProject={setProjectId} />, billing: <Billing />, invoices: <Invoices />,
-    backups: <BackupRequests />, payments: <Payments />, servers: <Servers />, support: <Support />, notify: <Notify />, audit: <Audit />, setup: <Setup />,
+    backups: <BackupRequests />, payments: <Payments />, servers: <Servers />, support: <Support />, contact: <Contact />, logs: <Logs />, notify: <Notify />, audit: <Audit />, setup: <Setup />,
   })[tab], [tab]);
   return (
     <div className="page">

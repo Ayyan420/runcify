@@ -14,6 +14,7 @@ from branding.models import (FooterLink,
     PlatformBackupRecord,
     PlatformConfig,
     SocialLink,
+    SourceStack,
     StackConfig,
     TeamMember,
 )
@@ -43,6 +44,7 @@ class BrandConfigAdmin(admin.ModelAdmin):
         ("Home page", {"fields": ["hero_title", "hero_subtitle", "comparison_names"], "description": "Leave blank to use the built-in text. Feature cards and questions are edited under Feature cards and FAQ items."}),
         ("Branding", {"fields": ["product_name", "logo", "logo_url", "favicon", "favicon_url", "primary_color", "support_email", "default_environment_domain"]}),
         ("SEO and link previews", {"fields": ["seo_title", "seo_description", "seo_keywords", "seo_og_image", "seo_twitter_handle"], "description": "Title up to 70 characters, description up to 160 is best. The share image (1200x630) is used for link previews. Sitemap, robots.txt and the page address are generated for you."}),
+        ("Visitor statistics and site ownership", {"fields": ["google_analytics_id", "google_tag_manager_id", "meta_pixel_id", "google_site_verification", "bing_site_verification"], "description": "Loaded on the public pages only, never in the console. In many countries you must ask visitors first: a small question appears by itself when one of the first three is filled in."}),
         ("Team section", {"fields": ["team_kicker", "team_title", "team_intro"], "description": "The text above the team cards on the home page. The people themselves are under Team members. Blank uses the built-in text."}),
         ("Contact section", {"fields": ["contact_kicker", "contact_title", "contact_intro", "contact_response_text", "contact_enterprise_title", "contact_enterprise_text"], "description": "The text of the contact block on the home page. The support email is under Branding; messages sent from the form are under Contact messages."}),
         ("Footer", {"fields": ["footer_tagline", "copyright_name"], "description": "Footer columns are edited under Footer links; social icons under Social links."}),
@@ -108,10 +110,39 @@ class StackConfigAdmin(admin.ModelAdmin):
     list_filter = ["is_active", "stack"]
     search_fields = ["label", "subtitle"]
     fieldsets = [
-        (None, {"fields": ["stack", "label", "subtitle", "versions", "is_active", "sort_order"]}),
+        (None, {"fields": ["stack", "label", "subtitle", "logo", "versions", "is_active", "staff_only", "regions", "sort_order"]}),
         ("Database availability", {"fields": ["default_database_key", "allowed_database_keys"]}),
         ("Starter template", {"fields": ["template_repo"]}),
     ]
+
+
+@admin.register(SourceStack)
+class SourceStackAdmin(admin.ModelAdmin):
+    list_display = ["label", "key", "repo_full_name", "staff_only", "is_active", "sort_order"]
+    list_filter = ["is_active", "staff_only"]
+    search_fields = ["label", "key", "repo_full_name"]
+    fieldsets = [
+        (None, {"fields": ["key", "label", "subtitle", "logo", "is_active", "staff_only", "sort_order"]}),
+        ("Your source code", {"fields": ["repo_full_name", "token", "versions", "dockerfile_path"], "description": "Your product is built from this repository, once per version. Customers never see the repository or the token."}),
+        ("How it runs", {"fields": ["addons_path", "app_port", "health_check_path", "database"], "description": "The customer's own repository is copied into the addons folder."}),
+    ]
+
+    def get_readonly_fields(self, request, obj=None):
+        return ["key"] if obj else []
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if db_field.name == "token":
+            from django import forms
+
+            field.widget = forms.PasswordInput(render_value=False)
+            field.help_text += " Leave it empty to keep the one that is saved."
+        return field
+
+    def save_model(self, request, obj, form, change):
+        if change and not form.cleaned_data.get("token"):
+            obj.token = SourceStack.objects.get(pk=obj.pk).token
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(DatabaseOption)
@@ -125,8 +156,10 @@ class DatabaseOptionAdmin(admin.ModelAdmin):
 class PlatformConfigAdmin(admin.ModelAdmin):
     fieldsets = [
         ("Deployment", {"fields": ["deployment_mode"]}),
-        ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code", "trial_days"]}),
-        ("Backups", {"fields": ["backups_enabled", "backup_target", "backup_local_directory", "backup_copy_target", "backup_copy_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled"]}),
+        ("Payments", {"fields": ["payment_provider", "payment_public_label", "currency_code"]}),
+        ("Trials and unpaid projects", {"fields": ["trial_days", "max_trial_projects", "reminder_days", "trial_grace_days", "suspend_after_days", "unpaid_start_days"]}),
+        ("Support and alerts", {"fields": ["ticket_autoclose_days", "server_alert_percent"]}),
+        ("Backups", {"fields": ["backups_enabled", "main_backup_storage", "backup_target", "backup_local_directory", "backup_copy_target", "backup_copy_local_directory", "backup_times_utc", "customer_downloads_enabled", "staging_restore_enabled", "max_import_gb", "deleted_backup_days"]}),
         (
             "Runcify's own database backup",
             {

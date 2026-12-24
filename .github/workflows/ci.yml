@@ -98,6 +98,10 @@ jobs:
           - test_static_site_and_own_dockerfile
           - test_custom_domains_and_uploaded_certificate
           - test_traffic_never_drops_during_a_release
+          - test_staging_cannot_reach_mail_servers_and_production_can
+          - test_public_values_are_built_in_secrets_are_not_and_versions_come_back
+          - test_own_source_stack_carries_the_customers_code
+          - test_load_of_the_whole_machine
         odoo: [""]
         include:
           - { tests: test_odoo_with_an_own_module, odoo: "17" }

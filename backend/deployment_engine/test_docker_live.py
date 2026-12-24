@@ -68,7 +68,7 @@ class LiveDockerTests(TestCase):
         cls.root = Path(tempfile.mkdtemp(prefix="rclive-git-"))
         cls.engine = DockerEngine()
         cls.engine.git_base_url = f"file://{cls.root}"
-        cls.engine.proxy_network, cls.engine.certs_volume, cls.engine.health_timeout = PROXY_NET, CERTS, 60
+        cls.engine.proxy_network, cls.engine.certs_volume, cls.engine.health_timeout, cls.engine.guard_name = PROXY_NET, CERTS, 60, f"live{TAG}"
         if not SSH:
             sh("docker", "rm", "-f", PROXY)
             sh("docker", "network", "create", PROXY_NET)
@@ -240,8 +240,9 @@ class LiveDockerTests(TestCase):
         self.assertTrue(self.engine.inspect(env).healthy)
         self.engine.stop(env)
         self.assertFalse(self.engine.inspect(env).running)
+        self.assertFalse(self.engine._containers(env, "db", running_only=True), "the database still runs after a stop")
         self.assertIn(b"files_tar_gz_b64", self.engine.dump_data(env))
-        self.assertFalse(self.engine._containers(env, "db", running_only=True))
+        self.assertFalse(self.engine._containers(env, "db", running_only=True), "a backup of a sleeping project left its database running")
         self.engine.resume(env)
         self.assertTrue(self.engine.inspect(env).running)
 
@@ -452,3 +453,98 @@ class LiveDockerTests(TestCase):
             thread.join()
         failed = [r for r in results if r != 200]
         self.assertEqual(failed, [], f"{len(failed)} of {len(results)} requests failed while switching")
+
+    # -- what a staging may do, versions, build variables, own-source stacks ----
+
+    SAFE_APP = """
+const http = require('http'), net = require('net'), fs = require('fs');
+const dial = (host, port) => new Promise(ok => { const s = net.connect({host, port, timeout: 4000}); const end = v => { s.destroy(); ok(v); };
+  s.on('connect', () => end('open')); s.on('timeout', () => end('timeout')); s.on('error', e => end(e.code)); });
+http.createServer(async (q, r) => {
+  if (q.url === '/env') return r.end(JSON.stringify({mail: process.env.DISABLE_EMAIL || '', built: fs.existsSync('built.txt') ? fs.readFileSync('built.txt', 'utf8').trim() : '', secret: process.env.HIDDEN || ''}));
+  if (q.url.startsWith('/dial/')) { const [h, p] = q.url.slice(6).split(':'); return r.end(await dial(h, +p)); }
+  r.end('VERSION');
+}).listen(process.env.PORT);
+"""
+
+    def test_staging_cannot_reach_mail_servers_and_production_can(self):
+        project, repo = self.project("node", version="node-22")
+        self.commit(repo, {"server.js": self.SAFE_APP, "package.json": json.dumps({"scripts": {"start": "node server.js"}})})
+        sh("git", "-C", str(self.root / repo), "branch", "-f", "stage")
+        prod, stage = self.environment(project), self.environment(project, kind="staging", branch="stage")
+        sha = sh("git", "-C", str(self.root / repo), "rev-parse", "HEAD").stdout.strip()
+        mail = f"rclive{TAG}-mail"
+        sh("docker", "rm", "-f", mail)
+        self.engine.deploy(prod, sha)
+        self.engine.deploy(stage, sha)
+        self.docker(prod, "run", "-d", "--name", mail, "--network", PROXY_NET, "busybox:1.36", "sh", "-c", "for p in 25 587 8080; do (while :; do echo hi | nc -l -p $p; done) & done; wait")
+        try:
+            ip = self.docker(prod, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", mail)
+            rules = self.docker(prod, "run", "--rm", "--network", "host", "--cap-add", "NET_ADMIN", self.engine._GUARD_IMAGE, "sh", "-c", "iptables-nft -S DOCKER-USER; iptables-legacy -S DOCKER-USER 2>/dev/null; true")
+            subnet = lambda env: self.docker(env, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}}{{end}}", f"{_slug(env)}-net")
+            self.assertIn(subnet(stage), rules)
+            self.assertNotIn(subnet(prod), rules)
+            self.assertEqual(json.loads(self.inside(stage, "/env"))["mail"], "1")
+            self.assertEqual(json.loads(self.inside(prod, "/env"))["mail"], "")
+            self.assertNotEqual(self.inside(stage, "/dial/smtp.gmail.com:587"), "open")
+            self.assertEqual(self.inside(stage, "/dial/github.com:443"), "open")  # everything else still works
+            print("  production to a mail port outside:", self.inside(prod, "/dial/smtp.gmail.com:587"), "| mail container", ip)
+            stage.allow_outgoing_mail = True
+            stage.save()
+            self.assertTrue(self.engine.guard_mail(stage))
+            rules = self.docker(prod, "run", "--rm", "--network", "host", "--cap-add", "NET_ADMIN", self.engine._GUARD_IMAGE, "sh", "-c", "iptables-nft -S DOCKER-USER; iptables-legacy -S DOCKER-USER 2>/dev/null; true")
+            self.assertNotIn(subnet(stage), rules)
+        finally:
+            sh("docker", "rm", "-f", mail)
+
+    def test_public_values_are_built_in_secrets_are_not_and_versions_come_back(self):
+        project, repo = self.project("node", version="node-22", build_command="node -e \"require('fs').writeFileSync('built.txt', (process.env.VITE_NAME||'')+'|'+(process.env.HIDDEN||''))\"")
+        package = json.dumps({"scripts": {"start": "node server.js"}})
+        first = self.commit(repo, {"server.js": self.SAFE_APP.replace("VERSION", "one"), "package.json": package})
+        env = self.environment(project)
+        Secret.objects.create(environment=env, key="VITE_NAME", value="My shop's $name")
+        Secret.objects.create(environment=env, key="HIDDEN", value="s3cret-value")
+        old = self.engine.deploy(env, first)
+        got = json.loads(self.inside(env, "/env"))
+        self.assertEqual((got["built"], got["secret"]), ("My shop's $name|", "s3cret-value"))
+        self.assertNotIn("s3cret-value", self.docker(env, "history", "--no-trunc", old.image_ref))
+        second = self.commit(repo, {"server.js": self.SAFE_APP.replace("VERSION", "two")})
+        self.engine.deploy(env, second)
+        self.assertEqual(self.inside(env), "two")
+        started = time.time()
+        self.assertIsNotNone(self.engine.reuse(env, old.image_ref))
+        self.assertEqual(self.inside(env), "one")
+        print(f"  back to the first version in {time.time() - started:.0f}s")
+        self.assertIsNone(self.engine.reuse(env, "runcify/rc-000000000000:gone"))
+
+    def test_own_source_stack_carries_the_customers_code(self):
+        from branding.models import SourceStack
+
+        self.commit("me/product", {"Dockerfile": "FROM python:3.13-slim\nWORKDIR /srv\nCOPY app.py .\nRUN useradd -u 1500 app && mkdir /srv/addons && chown app /srv/addons\nUSER app\nCMD [\"python\", \"app.py\"]\n",
+                                   "app.py": PY_APP.replace('b"VERSION"', 'open("/srv/addons/hello.txt", "rb").read()')}, branch="release")
+        project, repo = self.project("dockerfile", app_port=8000)
+        project.source_stack = SourceStack.objects.create(key="product", label="Product", repo_full_name="me/product", versions={"2.0": "release"}, addons_path="/srv/addons", app_port=8000)
+        project.stack_version = "2.0"
+        project.save()
+        sha = self.commit(repo, {"hello.txt": "from the customer"})
+        env = self.environment(project)
+        self.engine.deploy(env, sha)
+        self.assertEqual(self.inside(env), "from the customer")
+        bases = lambda: self.docker(env, "image", "ls", "--filter", "label=runcify.source=product", "--format", "{{.Repository}}:{{.Tag}}").split()
+        source = [b for b in bases() if b.startswith("runcify/source-product")]
+        try:
+            self.assertEqual(len(source), 1)
+            self.engine.deploy(env, self.commit(repo, {"hello.txt": "again"}))
+            self.assertEqual(self.inside(env), "again")
+            self.assertEqual([b for b in bases() if b.startswith("runcify/source-product")], source)  # built once
+        finally:
+            self.engine.delete(env)
+            for image in source:
+                sh("docker", "rmi", "-f", image)
+
+    def test_load_of_the_whole_machine(self):
+        load = self.engine.host_load(self.server)
+        self.assertEqual(set(load), {"cpu", "ram", "disk"})
+        for value in load.values():
+            self.assertTrue(0 <= value <= 100, load)
+        print("  ", load)

@@ -419,6 +419,7 @@ class ImpersonationExchangeView(APIView):
 
         record("user.impersonation_exchanged", user, ip=client_ip_from_headers(request.headers, request.META.get("REMOTE_ADDR", "")))
         refresh = RefreshToken.for_user(user)
+        refresh["by_staff"] = True  # carried into every access token made from it (accounts/staff_session.py)
         return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
 
 

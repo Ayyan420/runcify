@@ -6,8 +6,9 @@ import type { AlertRule, UptimeSummary } from "../api/types";
 import { useToast } from "../context/ToastContext";
 
 const RANGES = ["1h", "24h", "7d", "14d"];
-const METRIC_LABEL: Record<string, string> = { down: "Site is down", cpu: "CPU", memory: "Memory" };
-const UNIT: Record<string, string> = { down: "failed checks in a row", cpu: "% or more", memory: "% or more" };
+const METRIC_LABEL: Record<string, string> = { down: "Site is down", cpu: "CPU", memory: "Memory", disk: "Disk", response: "Slow answers" };
+const START: Record<string, number> = { down: 3, response: 2000 };
+const UNIT: Record<string, string> = { down: "failed checks in a row", cpu: "% or more", memory: "% or more", disk: "% or more", response: "ms or more" };
 
 export function UptimeCard({ environmentId }: { environmentId: string }) {
   const toast = useToast();
@@ -70,10 +71,10 @@ export function UptimeCard({ environmentId }: { environmentId: string }) {
         </div>
       ))}
       <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
-        <select className="input" aria-label="Alert metric" style={{ width: "auto" }} value={metric} onChange={(e) => { setMetric(e.target.value); setThreshold(e.target.value === "down" ? 3 : 85); }}>
-          <option value="cpu">CPU</option><option value="memory">Memory</option><option value="down">Site is down</option>
+        <select className="input" aria-label="Alert metric" style={{ width: "auto" }} value={metric} onChange={(e) => { setMetric(e.target.value); setThreshold(START[e.target.value] ?? 85); }}>
+          <option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Disk</option><option value="response">Slow answers</option><option value="down">Site is down</option>
         </select>
-        <input className="input" aria-label="Alert threshold" type="number" min={1} max={100} style={{ width: 90 }} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+        <input className="input" aria-label="Alert threshold" type="number" min={1} max={metric === "response" ? 30000 : 100} style={{ width: 90 }} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
         <span className="muted">{UNIT[metric]}</span>
         <button className="btn btn-sm" onClick={save}>Save alert</button>
       </div>

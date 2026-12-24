@@ -16,6 +16,17 @@ The platform was installed with the new `./install.sh` behind its own Traefik an
 
 ### New
 
+- Go back to an earlier version without a build, deploy any commit, search and filter the deployment history.
+- A staging or development environment cannot reach mail servers until you allow it. Every app is told when it is a copy (`RUNCIFY_SAFE_MODE`).
+- Backup storages: any number of extra copies on another server (SFTP), S3, Google Drive or a folder. A restore uses whichever copy still exists.
+- Stacks from the operator's own source code, stacks for staff only or for some regions, and Contabo servers.
+- Plans without a trial start when they are paid. Days, reminders and trial limits are settings.
+- Clone with a backup's data or on another version. Imports from another Odoo version are refused with the reason.
+- Alerts on disk use and slow answers, certificate dates with a warning, load of whole servers with an e-mail to staff.
+- Staff console: platform logs, contact messages, drain, clean and region of a server, DNS test and sync, size of one environment.
+- The website can have its own address (`SITE_DOMAIN`). Visitor statistics load only after consent. `./update.sh` updates with a backup first.
+- Staff who sign in as a customer cannot change that customer's password, two-factor or keys.
+- Fixed: two backups made in the same second could overwrite each other.
 - Change a project's region, and copy data from one environment into another. A move keeps the old copy until the new one works.
 - Upload large dumps in pieces, a second copy of every backup, Slack, Discord and JSON alerts, an invitation page, Restart, branch suggestions.
 - Profile pictures, help articles written in the admin, title and description per public page, cloud servers switched on and off from the staff console, ticket assignment with internal notes, staff project delete in three steps.

@@ -29,6 +29,13 @@ app.conf.imports = ["deployment_engine.remote"]  # not a Django app of its own, 
 app.conf.beat_schedule = {
     "environments-copy-backups": {"task": "environments.tasks.copy_backups_to_second_storage", "schedule": crontab(minute=20)},
     "environments-verify-backup-copies": {"task": "environments.tasks.verify_backup_copies", "schedule": crontab(day_of_week="monday", hour=4, minute=10)},
+    "environments-extra-copies": {"task": "environments.tasks.copy_backups_to_extra_storages", "schedule": crontab(minute=35)},
+    "environments-verify-extra-copies": {"task": "environments.tasks.verify_extra_copies", "schedule": crontab(day_of_week="tuesday", hour=4, minute=10)},
+    "environments-purge-deleted-backups": {"task": "environments.tasks.purge_deleted_project_backups", "schedule": crontab(hour=4, minute=40)},
+    "environments-certificates": {"task": "environments.monitoring.check_certificates", "schedule": crontab(hour=6, minute=20)},
+    "environments-guard-mail": {"task": "environments.maintenance.guard_mail", "schedule": crontab(minute="*/15")},
+    "infrastructure-server-load": {"task": "infrastructure.tasks.check_server_load", "schedule": crontab(minute="*/5")},
+    "support-housekeeping": {"task": "support.tasks.close_quiet_tickets", "schedule": crontab(hour=5, minute=10)},
     "infrastructure-refresh-snapshots": {"task": "infrastructure.tasks.refresh_snapshots", "schedule": crontab(minute="*/15")},
     "infrastructure-weekly-snapshots": {"task": "infrastructure.tasks.weekly_server_snapshots", "schedule": crontab(day_of_week="sunday", hour=3, minute=30)},
     "billing-nightly-reconciliation": {

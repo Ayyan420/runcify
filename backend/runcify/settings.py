@@ -174,7 +174,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "accounts.staff_session.Authentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "core.pagination.CreatedAtCursorPagination",
@@ -304,6 +304,8 @@ DEFAULT_ENVIRONMENT_DOMAIN = config("DEFAULT_ENVIRONMENT_DOMAIN", default="apps.
 # Direct visits to /admin/login/ carry no ?next=, so without this staff land on a 404 (/accounts/profile/).
 LOGIN_REDIRECT_URL = "/admin/"
 FRONTEND_URL = config("FRONTEND_URL", default="http://localhost:5173")
+# The public website can have an address of its own (SITE_DOMAIN in .env). Empty: website and console share FRONTEND_URL.
+SITE_URL = config("SITE_URL", default="")
 
 # environments/odoo_tasks.py builds each Odoo project's Dockerfile
 # straight from the real, public, always-available official odoo:X.0
@@ -475,4 +477,20 @@ UNFOLD = {
             },
         ],
     },
+}
+
+
+# -- logs ---------------------------------------------------------------------
+# To the normal output (docker compose logs), and the newest lines to Valkey for the staff console (core/platform_logs.py).
+PLATFORM_LOGS = config("PLATFORM_LOGS", default=not DEBUG, cast=bool)
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}, "text": {"format": "%(message)s"}},
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+        **({"shared": {"class": "core.platform_logs.SharedHandler", "formatter": "text"}} if PLATFORM_LOGS else {}),
+    },
+    "root": {"handlers": ["console", *(["shared"] if PLATFORM_LOGS else [])], "level": "INFO" if PLATFORM_LOGS else "WARNING"},
+    "loggers": {"django.server": {"propagate": False, "handlers": ["console"], "level": "INFO"}, "asyncssh": {"level": "WARNING"}, "botocore": {"level": "WARNING"}, "urllib3": {"level": "WARNING"}, "httpx": {"level": "WARNING"}},
 }

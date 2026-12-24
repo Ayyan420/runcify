@@ -129,7 +129,7 @@ def project_detail(project) -> dict:
         d = e.domains.filter(kind="default_subdomain").first() or e.domains.first()
         last = Deployment.objects.filter(environment=e).order_by("-created_at").first()
         envs.append({
-            "id": str(e.id), "kind": e.kind, "branch": e.branch, "status": e.status, "url": d.hostname if d else "",
+            "id": str(e.id), "kind": e.kind, "branch": e.branch, "status": e.status, "url": d.hostname if d else "", "ram_mb": e.ram_mb_override, "cpu": str(e.cpu_override or ""),
             "server": {"name": e.server.name, "provider": e.server.provider, "region": e.server.region} if e.server_id else None,
             "last_deploy": {"status": last.status, "sha": last.git_commit_sha[:7], "message": last.commit_message, "author": last.commit_author, "created": last.created_at} if last else None,
             "backups": BackupRecord.objects.filter(environment=e).count(),

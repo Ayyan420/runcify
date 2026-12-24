@@ -22,6 +22,43 @@ def mark_active(environment) -> None:
     Environment.objects.filter(pk=environment.pk).update(last_active_at=timezone.now())
 
 
+def _far_over_storage(engine, env, plan) -> bool:
+    """A staging that writes without end would fill the disk everybody shares. At twice its plan's storage it is stopped; its data is kept."""
+    limit = getattr(plan, "storage_gb", 0) or 0
+    if not limit:
+        return False
+    try:
+        used = engine.get_metrics(env).disk_used_gb
+    except Exception:  # noqa: BLE001
+        return False
+    if used <= limit * 2:
+        return False
+    try:
+        engine.stop(env)
+    except Exception:  # noqa: BLE001
+        log.exception("could not stop %s, which uses %.1f GB", env.id, used)
+        return False
+    Environment.objects.filter(pk=env.pk).update(status="sleeping")
+    record("environment.slept", env, reason="storage", used_gb=round(used, 1), limit_gb=limit)
+    notify_project(env.project, "storage_quota_warning", f"{env.get_kind_display()} ({env.branch}) was stopped: it uses {used:.1f} GB",
+                   f"Your plan includes {limit} GB. Nothing was deleted. Wake it, remove what it wrote, or refresh it from production.", severity="critical")
+    return True
+
+
+@shared_task
+def guard_mail() -> int:
+    """Puts the rules that stop stagings from sending mail back on every server. A reboot or a firewall restart drops them."""
+    engine = get_engine()
+    if not hasattr(engine, "guard_mail"):
+        return 0
+    done, seen = 0, set()
+    for env in Environment.objects.exclude(kind="production").exclude(status__in=["deleting", "stopped"]).select_related("server", "project"):
+        if env.server_id not in seen:
+            seen.add(env.server_id)
+            done += bool(engine.guard_mail(env))
+    return done
+
+
 @shared_task
 def sleep_idle_environments() -> int:
     """
@@ -40,6 +77,9 @@ def sleep_idle_environments() -> int:
         plan = getattr(getattr(env.project, "subscription", None), "plan", None)
         hours = platform_hours if plan is None or plan.staging_sleep_hours is None else plan.staging_sleep_hours  # a plan can override the platform value
         if not hours or env.keep_awake:
+            continue
+        if _far_over_storage(engine, env, plan):
+            slept += 1
             continue
         try:
             total = engine.net_bytes(env)

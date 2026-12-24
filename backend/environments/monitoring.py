@@ -75,20 +75,88 @@ def _evaluate_down(env: Environment) -> None:
 
 
 def _evaluate_usage(env: Environment) -> None:
-    rules = list(env.alert_rules.filter(metric__in=["cpu", "memory"], enabled=True))
+    rules = list(env.alert_rules.filter(metric__in=["cpu", "memory", "disk"], enabled=True))
     if not rules:
         return
     try:
         m = get_engine().get_metrics(env)
     except Exception:
         return
-    values = {"cpu": m.cpu_percent, "memory": (m.ram_used_mb / m.ram_limit_mb * 100) if m.ram_limit_mb else 0}
+    values = {"cpu": m.cpu_percent, "memory": (m.ram_used_mb / m.ram_limit_mb * 100) if m.ram_limit_mb else 0,
+              "disk": (m.disk_used_gb / m.disk_limit_gb * 100) if m.disk_limit_gb else 0}
     for rule in rules:
         label = f"{env.get_kind_display()} ({env.branch}) {rule.get_metric_display()}"
         if values[rule.metric] >= rule.threshold:
             _fire(rule, f"{label} is at {values[rule.metric]:.0f}%", f"It crossed your {rule.threshold}% limit.")
         elif values[rule.metric] < rule.threshold * 0.9:  # hysteresis, so it does not flap
             _clear(rule, f"{label} is back under {rule.threshold}%")
+
+
+def _evaluate_response(env: Environment) -> None:
+    rule = env.alert_rules.filter(metric="response", enabled=True).first()
+    recent = list(UptimeCheck.objects.filter(environment=env, ok=True).order_by("-created_at").values_list("response_ms", flat=True)[:3]) if rule else []
+    if len(recent) < 3:
+        return
+    average, label = sum(recent) // 3, f"{env.get_kind_display()} ({env.branch})"
+    if average >= rule.threshold:
+        _fire(rule, f"{label} answers slowly: {average} ms", f"The last 3 checks were above your {rule.threshold} ms limit on average.")
+    elif average < rule.threshold * 0.9:
+        _clear(rule, f"{label} answers in time again")
+
+
+CERTIFICATE_WARNINGS = (14, 7, 3, 1)
+
+
+def served_certificate_end(hostname: str):
+    """When the certificate that visitors of this name get runs out. None when the name does not answer over HTTPS or is not public."""
+    import socket
+    import ssl
+
+    from cryptography import x509
+
+    if not _is_public_host(hostname):
+        return None
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # an expired or wrong one is exactly what we want to read
+    try:
+        with socket.create_connection((hostname, 443), 8) as raw, context.wrap_socket(raw, server_hostname=hostname) as tls:
+            return x509.load_der_x509_certificate(tls.getpeercert(True)).not_valid_after_utc
+    except (OSError, ValueError):
+        return None
+
+
+def uploaded_certificate_end(pem: str):
+    from cryptography import x509
+
+    try:
+        return x509.load_pem_x509_certificate(pem.encode()).not_valid_after_utc
+    except ValueError:
+        return None
+
+
+@shared_task
+def check_certificates() -> int:
+    """Daily: read when each certificate runs out, and warn 14, 7, 3 and 1 day before. An uploaded one is the customer's to renew. A free one renews
+    itself a month early, so when it is this close something blocks the renewal (usually changed DNS)."""
+    from environments.models import Domain
+
+    warned, now = 0, timezone.now()
+    for domain in Domain.objects.exclude(environment__status__in=["deleting", "stopped"]).filter(environment__project__deleted_at__isnull=True).select_related("environment__project"):
+        own = domain.ssl_source == "custom" and domain.custom_certificate_pem
+        if not own and domain.kind != "custom":
+            continue  # the free addresses are the platform's own business
+        end = uploaded_certificate_end(domain.custom_certificate_pem) if own else served_certificate_end(domain.hostname)
+        if end is None:
+            continue
+        left = (end - now).days
+        step = next((d for d in reversed(CERTIFICATE_WARNINGS) if left <= d), None)
+        if step is not None and domain.ssl_warned_days != step:
+            title = f"The certificate of {domain.hostname} {'has run out' if end <= now else f'runs out in {left} day' + ('' if left == 1 else 's')}"
+            advice = "Upload a new one on the Domains tab, or remove yours to use the free automatic one." if own else "It should have renewed by itself. Check on the Domains tab that the name still points here."
+            notify_project(domain.environment.project, "certificate_expiring", title[:200], f"After that, browsers show visitors a warning. {advice}", severity="critical" if left <= 3 else "warning")
+            warned += 1
+        Domain.objects.filter(pk=domain.pk).update(ssl_expires_at=end, ssl_warned_days=step)
+    return warned
 
 
 @shared_task
@@ -102,6 +170,7 @@ def run_uptime_probes() -> int:
         UptimeCheck.objects.create(environment=env, **probe(f"https://{domain.hostname}/"))
         _evaluate_down(env)
         _evaluate_usage(env)
+        _evaluate_response(env)
         done += 1
     UptimeCheck.objects.filter(created_at__lt=timezone.now() - timedelta(days=KEEP_DAYS)).delete()
     return done

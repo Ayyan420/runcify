@@ -13,7 +13,7 @@ MAX_QUIET_HOURS = {
     "environments.tasks.run_scheduled_backups": 3,
 }
 DEFAULT_QUIET_HOURS = 26
-WEEKLY = {"infrastructure.tasks.weekly_server_snapshots": 24 * 8}
+WEEKLY = {name: 24 * 8 for name in ("infrastructure.tasks.weekly_server_snapshots", "environments.tasks.verify_backup_copies", "environments.tasks.verify_extra_copies")}
 
 
 def beat_names() -> list[str]:

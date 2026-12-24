@@ -1,5 +1,6 @@
 import { apiFetch, downloadFile, setTokens } from "./client";
 import type {
+  Commit,
   AppNotification,
   Backup,
   Brand,
@@ -270,8 +271,8 @@ export const projects = {
     apiFetch<void>(`/projects/${id}/`, { method: "DELETE", body: JSON.stringify({ project_name, code }) }),
   leave: (id: string) => apiFetch<void>(`/projects/${id}/leave/`, { method: "POST", body: JSON.stringify({ confirm: "yes" }) }),
 
-  clone: (id: string, name?: string) =>
-    apiFetch<Project>(`/projects/${id}/clone/`, { method: "POST", body: JSON.stringify({ name }) }),
+  clone: (id: string, choice: { name?: string; stack_version?: string; backup_id?: string }) =>
+    apiFetch<Project>(`/projects/${id}/clone/`, { method: "POST", body: JSON.stringify(choice) }),
 
   create: (payload: {
     name: string;
@@ -370,8 +371,17 @@ export const environments = {
   requestBackupAccess: (projectId: string, message: string) =>
     apiFetch<{ id: string; status: string }>(`/environments/backup-access/${projectId}/`, { method: "POST", body: JSON.stringify({ message }) }),
 
-  deployments: (environmentId: string) =>
-    apiFetch<Paginated<Deployment>>(`/environments/${environmentId}/deployments/`),
+  deployments: (environmentId: string, query: { page?: number; status?: string; q?: string } = {}) =>
+    apiFetch<Paginated<Deployment> & { count: number }>(`/environments/${environmentId}/deployments/?page=${query.page ?? 1}&status=${query.status ?? ""}&q=${encodeURIComponent(query.q ?? "")}`),
+
+  commits: (environmentId: string, page = 1) =>
+    apiFetch<{ commits: Commit[]; more: boolean; live: string }>(`/environments/${environmentId}/commits/?page=${page}`),
+
+  returnTo: (environmentId: string, deploymentId: string) =>
+    apiFetch<Deployment>(`/environments/${environmentId}/deployments/${deploymentId}/return/`, { method: "POST" }),
+
+  outgoingMail: (environmentId: string, value: boolean) =>
+    apiFetch<{ allow_outgoing_mail: boolean; message: string }>(`/environments/${environmentId}/outgoing-mail/`, { method: "POST", body: JSON.stringify({ value }) }),
 
   uptime: (environmentId: string, range = "24h") =>
     apiFetch<UptimeSummary>(`/environments/${environmentId}/uptime/?range=${range}`),
@@ -391,8 +401,8 @@ export const environments = {
   restart: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/restart/`, { method: "POST" }),
   wake: (environmentId: string) => apiFetch<{ status: string }>(`/environments/${environmentId}/wake/`, { method: "POST" }),
 
-  deploy: (environmentId: string) =>
-    apiFetch<Deployment>(`/environments/${environmentId}/deploy/`, { method: "POST" }),
+  deploy: (environmentId: string, commit = "") =>
+    apiFetch<Deployment>(`/environments/${environmentId}/deploy/`, { method: "POST", body: JSON.stringify(commit ? { commit } : {}) }),
 
   logs: (environmentId: string, range: DateRange = "24h", level?: string) =>
     apiFetch<{ lines: LogLine[] }>(
@@ -571,7 +581,9 @@ export const github = {
   templates: () =>
     apiFetch<{ templates: { stack: string; template_repo: string }[] }>("/github/templates/"),
 
-  createRepo: (payload: { code?: string; access_token?: string; template_repo: string; repo_name: string; private?: boolean }) =>
+  owners: (code: string) => apiFetch<{ owners: string[]; handle: string }>("/github/owners/", { method: "POST", body: JSON.stringify({ code }) }),
+
+  createRepo: (payload: { code?: string; handle?: string; owner?: string; access_token?: string; template_repo: string; repo_name: string; private?: boolean }) =>
     apiFetch<{ full_name: string; default_branch: string; html_url?: string }>("/github/create-repo/", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -670,6 +682,15 @@ export const operator = {
   setUserActive: (id: string, active: boolean) => apiFetch<{ is_active: boolean }>(`/operator/users/${id}/active/`, { method: "POST", body: JSON.stringify({ active }) }),
   payments: (status = "pending") => apiFetch<{ results: any[] }>(`/operator/payments/?status=${status}`),
   paymentAction: (id: string, action: "approve" | "reject", note = "") => apiFetch<{ status: string }>(`/operator/payments/${id}/${action}/`, { method: "POST", body: JSON.stringify({ note }) }),
+  serverAction: (id: string, action: "drain" | "resume" | "clean") => apiFetch<{ message: string }>(`/operator/servers/${id}/${action}/`, { method: "POST" }),
+  serverRegion: (id: string, region: string) => apiFetch<{ region: string }>(`/operator/servers/${id}/region/`, { method: "POST", body: JSON.stringify({ region }) }),
+  environmentSize: (projectId: string, envId: string, ram_mb: string, cpu: string) =>
+    apiFetch<{ message: string }>(`/operator/projects/${projectId}/env/${envId}/size/`, { method: "POST", body: JSON.stringify({ ram_mb, cpu }) }),
+  dnsRecords: () => apiFetch<{ results: any[] }>("/operator/dns/"),
+  dnsAction: (action: "test" | "sync") => apiFetch<{ message: string }>("/operator/dns/", { method: "POST", body: JSON.stringify({ action }) }),
+  logs: (q: { process?: string; level?: string; q?: string }) => apiFetch<{ results: any[] }>(`/operator/logs/?process=${q.process ?? ""}&level=${q.level ?? ""}&q=${encodeURIComponent(q.q ?? "")}`),
+  contactMessages: (status = "open") => apiFetch<{ results: any[] }>(`/operator/contact/?status=${status}`),
+  answerContact: (id: string, body: string) => apiFetch<unknown>(`/operator/contact/${id}/`, { method: "POST", body: JSON.stringify(body ? { body } : { handled: true }) }),
   testEmail: () => apiFetch<{ sent: boolean; message: string }>("/operator/test-email/", { method: "POST" }),
   setProjectVersion: (id: string, stack_version: string) => apiFetch<{ message: string }>(`/operator/projects/${id}/version/`, { method: "POST", body: JSON.stringify({ stack_version }) }),
   notify: (p: { audience: string; emails?: string; title: string; message: string; level: string; link: string; send_email: boolean }) =>

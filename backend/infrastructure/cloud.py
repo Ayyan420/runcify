@@ -33,7 +33,7 @@ class ProvisioningError(RuntimeError):
     pass
 
 
-LABELS = {"linode": "Linode", "hetzner": "Hetzner", "aws_ec2": "AWS"}
+LABELS = {"linode": "Linode", "hetzner": "Hetzner", "contabo": "Contabo", "aws_ec2": "AWS"}
 
 
 def token_for(account) -> str:
@@ -276,7 +276,79 @@ class AwsClient:
                     self._guard(self.ec2.delete_snapshot, SnapshotId=m["Ebs"]["SnapshotId"])
 
 
-CLIENTS = {"linode": LinodeClient, "hetzner": HetznerClient, "aws_ec2": AwsClient}
+class ContaboClient:
+    """
+    Contabo. The credential is "CLIENT_ID:CLIENT_SECRET:API_USER:API_PASSWORD" (Customer control panel, API; the password may contain colons).
+    A machine type is a product id such as V45; a region is EU, US-central, SIN ... Contabo bills by the month: deleting cancels at the end of the paid month.
+    There is no call that tells size or price of a product, so they are read from the machine once it exists, and the cost stays 0 until you fill it in.
+    """
+
+    AUTH = "https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
+    API = "https://api.contabo.com/v1"
+
+    def __init__(self, token: str):
+        parts = token.split(":", 3)
+        if len(parts) != 4:
+            raise ProvisioningError("The Contabo credential must be CLIENT_ID:CLIENT_SECRET:API_USER:API_PASSWORD.")
+        self.credential = parts
+
+    def _call(self, method: str, path: str, **kw):
+        import uuid
+
+        client_id, secret, user, password = self.credential
+        res = requests.post(self.AUTH, timeout=30, data={"client_id": client_id, "client_secret": secret, "username": user, "password": password, "grant_type": "password"})
+        if res.status_code >= 400:
+            raise ProvisioningError(f"Contabo refused the sign-in ({res.status_code}). Check the four parts of the credential.")
+        headers = {"Authorization": f"Bearer {res.json()['access_token']}", "x-request-id": str(uuid.uuid4()), "x-trace-id": "runcify"}
+        res = requests.request(method, f"{self.API}{path}", headers=headers, timeout=60, **kw)
+        if res.status_code >= 400:
+            raise ProvisioningError(f"Contabo API {res.status_code}: {res.text[:300]}")
+        return res.json() if res.text else {}
+
+    def _machine(self, instance_id) -> dict:
+        return (self._call("GET", f"/compute/instances/{instance_id}").get("data") or [{}])[0]
+
+    def type_specs(self, type_id: str) -> dict:
+        return {"cpu": 0, "ram_mb": 0, "disk_gb": 0, "monthly_cents": 0}  # not known before the machine exists: see machine_specs
+
+    def machine_specs(self, instance_id) -> dict:
+        m = self._machine(instance_id)
+        return {"cpu": m.get("cpuCores") or 0, "ram_mb": int(m.get("ramMb") or 0), "disk_gb": int(m.get("diskMb") or 0) // 1024, "monthly_cents": 0}
+
+    def create(self, *, label: str, region: str, type_id: str, root_pass: str, public_key: str, user_data: str) -> dict:
+        images = self._call("GET", "/compute/images", params={"standardImage": "true", "size": 100}).get("data") or []
+        image = next((i["imageId"] for want in ("24.04", "22.04") for i in images if "ubuntu" in i.get("name", "").lower() and want in i["name"]), None)
+        if not image:
+            raise ProvisioningError("Contabo offers no Ubuntu 24.04 or 22.04 image to this account.")
+        body = {"imageId": image, "productId": type_id, "region": region, "period": 1, "displayName": label, "userData": user_data}
+        return {"id": self._call("POST", "/compute/instances", json=body)["data"][0]["instanceId"]}
+
+    def get(self, instance_id) -> dict:
+        m = self._machine(instance_id)
+        ip = ((m.get("ipConfig") or {}).get("v4") or {}).get("ip", "")
+        return {"status": m.get("status", ""), "ipv4": [ip] if ip else []}
+
+    def delete(self, instance_id) -> None:
+        self._call("POST", f"/compute/instances/{instance_id}/cancel", json={})
+
+    def power(self, instance_id, on: bool) -> None:
+        self._call("POST", f"/compute/instances/{instance_id}/actions/{'start' if on else 'shutdown'}", json={})
+
+    # A Contabo snapshot belongs to its machine, so the reference carries both ids.
+    def snapshot(self, instance_id, label: str) -> str:
+        made = self._call("POST", f"/compute/instances/{instance_id}/snapshots", json={"name": label[:30], "description": "Runcify snapshot"})
+        return f"{instance_id}/{made['data'][0]['snapshotId']}"
+
+    def snapshot_status(self, ref: str) -> str:
+        machine, _, snap = ref.partition("/")
+        return "ready" if self._call("GET", f"/compute/instances/{machine}/snapshots/{snap}").get("data") else "creating"
+
+    def delete_snapshot(self, ref: str) -> None:
+        machine, _, snap = ref.partition("/")
+        self._call("DELETE", f"/compute/instances/{machine}/snapshots/{snap}")
+
+
+CLIENTS = {"linode": LinodeClient, "hetzner": HetznerClient, "contabo": ContaboClient, "aws_ec2": AwsClient}
 
 
 def make_client(cls, token: str, region: str = ""):
@@ -366,6 +438,8 @@ def provision(req, *, sleep=time.sleep, ready=docker_ready, client_factory=None)
         else:
             raise ProvisioningError("Docker was not ready within 10 minutes.")
 
+        if hasattr(client, "machine_specs"):
+            specs = client.machine_specs(instance["id"])
         server = Server.objects.create(
             name=req.name, provider=req.account.provider, region=req.region_code or req.region, hostname_or_ip=ip,
             total_cpu=Decimal(specs["cpu"]), total_ram_mb=specs["ram_mb"], total_disk_gb=specs["disk_gb"],

@@ -50,6 +50,11 @@ class BrandConfig(TimestampedModel):
     contact_enterprise_title = models.CharField(max_length=80, blank=True, help_text="Title of the third contact line (for example Enterprise and dedicated hardware).")
     contact_enterprise_text = models.CharField(max_length=240, blank=True, help_text="Text of the third contact line.")
     seo_twitter_handle = models.CharField(max_length=30, blank=True, help_text="Your X/Twitter handle without the @, used for link previews. Optional.")
+    google_analytics_id = models.CharField(max_length=30, blank=True, help_text="Google Analytics 4 measurement id, like G-XXXXXXXXXX. Used on the public pages only, never in the console.")
+    google_tag_manager_id = models.CharField(max_length=30, blank=True, help_text="Google Tag Manager container, like GTM-XXXXXXX. Public pages only.")
+    meta_pixel_id = models.CharField(max_length=30, blank=True, help_text="Meta (Facebook) pixel id, digits only. Public pages only.")
+    google_site_verification = models.CharField(max_length=120, blank=True, help_text="Google Search Console, HTML file check: the name of the file it gives you, like google1234567890abcdef.html. The file is served for you.")
+    bing_site_verification = models.CharField(max_length=120, blank=True, help_text="Bing Webmaster Tools, XML file check: the code inside the BingSiteAuth.xml it gives you. The file is served for you.")
     footer_tagline = models.TextField(max_length=300, blank=True, help_text="Short text under the logo in the page footer. Blank uses the built-in text.")
     copyright_name = models.CharField(max_length=100, blank=True, help_text="Name shown after the copyright sign in the footer. Blank uses the product name.")
 
@@ -180,6 +185,9 @@ class StackConfig(TimestampedModel):
     )
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveSmallIntegerField(default=100)
+    logo = models.ImageField(upload_to="branding/stacks/", blank=True, help_text="Your own picture for this stack. Empty keeps the built-in icon.")
+    staff_only = models.BooleanField(default=False, help_text="Only staff can create projects with this stack. Useful while you try it out.")
+    regions = models.ManyToManyField("infrastructure.DeploymentRegion", blank=True, related_name="stacks", help_text="Where this stack can run. Empty = every region.")
     template_repo = models.CharField(
         max_length=255,
         blank=True,
@@ -198,6 +206,59 @@ class StackConfig(TimestampedModel):
 
     def __str__(self):
         return self.label
+
+
+class SourceStack(TimestampedModel):
+    """
+    A stack made from the operator's own source code: your product, which customers extend with their repository. The platform builds your
+    repository's Dockerfile once per version, then builds each project on top of it: the customer's code is copied into `addons_path`.
+    """
+
+    key = models.SlugField(max_length=40, unique=True, help_text="Short name in lower case. Cannot be changed later.")
+    label = models.CharField(max_length=100, help_text="The name customers see.")
+    subtitle = models.CharField(max_length=160, blank=True)
+    logo = models.ImageField(upload_to="branding/stacks/", blank=True)
+    repo_full_name = models.CharField(max_length=200, help_text="owner/name on GitHub. May be private. It needs a Dockerfile that starts your product.")
+    token = EncryptedCharField(max_length=300, blank=True, help_text="A GitHub token that can read that repository. Empty for a public one. Customers never see it.")
+    versions = models.JSONField(default=dict, help_text='Versions customers can choose, each with its branch: {"2.0": "release-2.0", "1.0": "main"}')
+    dockerfile_path = models.CharField(max_length=200, default="Dockerfile")
+    addons_path = models.CharField(max_length=200, default="/app/addons", help_text="Folder in your image where the customer's own code goes.")
+    app_port = models.PositiveIntegerField(default=8000, help_text="The port your product listens on.")
+    health_check_path = models.CharField(max_length=200, default="/")
+    database = models.CharField(max_length=20, default="postgres", help_text="postgres, mysql, mariadb, mongodb, valkey or none. Your product reads DATABASE_URL.")
+    staff_only = models.BooleanField(default=True, help_text="Only staff can create projects with it. Untick when it is ready for customers.")
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort_order", "label"]
+        verbose_name = "Own-source stack"
+
+    def __str__(self):
+        return self.label
+
+    @property
+    def version_names(self) -> list[str]:
+        """Newest first (the database does not keep the order they were typed in)."""
+        import re
+
+        return sorted(self.versions or {}, key=lambda v: [int(n) for n in re.findall(r"\d+", v)], reverse=True)
+
+    def clean(self):
+        import re
+
+        from django.core.exceptions import ValidationError
+
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", self.repo_full_name or ""):
+            raise ValidationError({"repo_full_name": "Use owner/name."})
+        ok = isinstance(self.versions, dict) and self.versions and all(
+            isinstance(b, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/@+-]{0,199}", b) and ".." not in b and re.fullmatch(r"[A-Za-z0-9._-]{1,30}", v) for v, b in self.versions.items())
+        if not ok:
+            raise ValidationError({"versions": 'Give at least one version with its branch, for example {"1.0": "main"}.'})
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]+", self.addons_path or "") or ".." in self.addons_path:
+            raise ValidationError({"addons_path": "Use a full path such as /app/addons."})
+        if self.database not in ("none", "postgres", "mysql", "mariadb", "mongodb", "valkey"):
+            raise ValidationError({"database": "Use postgres, mysql, mariadb, mongodb, valkey or none."})
 
 
 class DatabaseOption(TimestampedModel):
@@ -282,7 +343,20 @@ class PlatformConfig(TimestampedModel):
     trial_days = models.PositiveSmallIntegerField(
         default=7, help_text="How long a new project's free trial lasts before payment is required."
     )
+    max_trial_projects = models.PositiveSmallIntegerField(default=3, help_text="Most projects one customer may have on a free trial at the same time. 0 = no limit.")
+    trial_grace_days = models.PositiveSmallIntegerField(default=7, help_text="Days a stopped project keeps its data after its trial ran out. Then its apps and databases are removed.")
+    suspend_after_days = models.PositiveSmallIntegerField(default=14, help_text="Days after a failed payment before the project is stopped. Its data is kept.")
+    reminder_days = models.CharField(max_length=60, default="14,7,3,1", help_text="Days before a trial ends on which the customer is reminded, separated by commas.")
+    unpaid_start_days = models.PositiveSmallIntegerField(default=7, help_text="A project on a plan without a free trial that nobody pays for is removed after this many days. 0 = never.")
+    max_import_gb = models.PositiveSmallIntegerField(default=20, help_text="The biggest database file a customer may upload, in GB (1 to 50).")
+    server_alert_percent = models.PositiveSmallIntegerField(default=90, help_text="Staff get an e-mail when a server's CPU, memory or disk stays above this percentage for 15 minutes. 0 = off.")
+    ticket_autoclose_days = models.PositiveSmallIntegerField(default=7, help_text="Close an answered support ticket after this many days without a reply. 0 = never.")
+    deleted_backup_days = models.PositiveSmallIntegerField(default=30, help_text="Days the backups of a deleted project are kept, in case it was a mistake. Then they are removed from every storage. 0 = keep them.")
     backups_enabled = models.BooleanField(default=True)
+    main_backup_storage = models.ForeignKey(
+        "infrastructure.BackupStorage", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        help_text="Keep backups in one of your own Backup storages (this is how to use SFTP). Empty = use the backup target below.",
+    )
     backup_target = models.CharField(max_length=30, choices=BACKUP_TARGET_CHOICES, default="local_directory")
     backup_local_directory = models.CharField(max_length=500, blank=True)
     # A second copy of every backup in a different place, so losing one storage does not lose the backups.

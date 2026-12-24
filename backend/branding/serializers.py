@@ -3,6 +3,12 @@ from rest_framework import serializers
 from branding.models import BrandConfig, ContactMessage, DatabaseOption, PlatformConfig, SocialLink, StackConfig, TeamMember
 
 
+def _addresses():
+    from django.conf import settings
+
+    return (settings.SITE_URL or settings.FRONTEND_URL).rstrip("/"), settings.FRONTEND_URL.rstrip("/")
+
+
 class BrandConfigSerializer(serializers.ModelSerializer):
     currency_code = serializers.SerializerMethodField()
     trial_days = serializers.SerializerMethodField()
@@ -15,6 +21,14 @@ class BrandConfigSerializer(serializers.ModelSerializer):
     features = serializers.SerializerMethodField()
     comparison = serializers.SerializerMethodField()
     github_login_enabled = serializers.SerializerMethodField()
+    site_url = serializers.SerializerMethodField()
+    console_url = serializers.SerializerMethodField()
+
+    def get_site_url(self, obj):
+        return _addresses()[0]
+
+    def get_console_url(self, obj):
+        return _addresses()[1]
 
     def get_github_login_enabled(self, obj):
         from django.conf import settings
@@ -73,6 +87,8 @@ class BrandConfigSerializer(serializers.ModelSerializer):
             "features",
             "comparison",
             "github_login_enabled",
+            "site_url",
+            "console_url",
             "logo_url",
             "favicon_url",
             "primary_color",
@@ -85,6 +101,9 @@ class BrandConfigSerializer(serializers.ModelSerializer):
             "seo_title",
             "seo_description",
             "seo_keywords",
+            "google_analytics_id",
+            "google_tag_manager_id",
+            "meta_pixel_id",
             "seo_og_image_url",
             "social_links",
             "footer_links",
@@ -178,9 +197,16 @@ class TeamMemberSerializer(serializers.ModelSerializer):
 
 
 class StackConfigSerializer(serializers.ModelSerializer):
+    logo_url = serializers.SerializerMethodField()
+    regions = serializers.SlugRelatedField(slug_field="code", many=True, read_only=True)
+
+    def get_logo_url(self, obj):
+        request = self.context.get("request")
+        return "" if not obj.logo else request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
+
     class Meta:
         model = StackConfig
-        fields = ["stack", "label", "subtitle", "versions", "allowed_database_keys", "default_database_key", "is_active"]
+        fields = ["logo_url", "staff_only", "regions", "stack", "label", "subtitle", "versions", "allowed_database_keys", "default_database_key", "is_active"]
 
 
 class DatabaseOptionSerializer(serializers.ModelSerializer):

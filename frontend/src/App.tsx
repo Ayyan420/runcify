@@ -7,6 +7,7 @@ import { ToastProvider } from "./context/ToastContext";
 import { Layout } from "./components/Layout";
 import { CommandPalette } from "./components/CommandPalette";
 import { MotionEffects } from "./components/Motion";
+import { AddressSplit, VisitorStatistics } from "./components/PublicSite";
 import { RequireAuth } from "./components/RequireAuth";
 const SignupPage = lazy(() => import("./pages/SignupPage").then((m) => ({ default: m.SignupPage })));
 const InvitePage = lazy(() => import("./pages/InvitePage").then((m) => ({ default: m.InvitePage })));
@@ -44,6 +45,8 @@ export default function App() {
         <ToastProvider>
           <BrowserRouter>
             <PageSeo />
+            <AddressSplit />
+            <VisitorStatistics />
             <LabelLinker />
             <ScrollToTop />
             <MotionEffects />

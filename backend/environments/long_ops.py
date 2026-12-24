@@ -133,6 +133,19 @@ def import_backup(target, actor, backup_id):
     return None
 
 
+def fill_clone(target, actor, backup_id):
+    """Puts a backup of the original project into its clone. Always made safe: a clone must not start by writing to the original's customers."""
+    backup = BackupRecord.objects.select_related("environment").get(pk=backup_id)
+    data = read_backup(PlatformConfig.objects.first(), backup)
+    _begin(target)
+    engine = get_engine()
+    engine.restore_data(target, data)
+    _neutralize_or_stop(engine, target)
+    _running(target)
+    record("project.clone_filled", target.project, actor=actor, source_backup_id=str(backup.id))
+    return None
+
+
 def copy_data(target, actor, source_id):
     """Replaces target's data with a copy of another environment's. Both keep their own code. Takes a safety backup of target first."""
     source = Environment.objects.get(pk=source_id, project=target.project)
@@ -247,9 +260,9 @@ def take_backup(target, actor):
     return str(backup.id)
 
 
-OPERATIONS = {"seed": seed_from_production, "restore": restore_backup, "import": import_backup, "copy": copy_data, "backup": take_backup, "release": release, "move": move_to_server}
+OPERATIONS = {"seed": seed_from_production, "restore": restore_backup, "import": import_backup, "copy": copy_data, "backup": take_backup, "release": release, "move": move_to_server, "fill_clone": fill_clone}
 TITLES = {"seed": "Copying production's data did not finish", "restore": "A restore did not finish", "import": "A database import did not finish",
-          "copy": "Copying data did not finish", "backup": "A backup could not be taken", "release": "A restart did not finish", "move": "A move to another server did not work"}
+          "copy": "Copying data did not finish", "backup": "A backup could not be taken", "release": "A restart did not finish", "move": "A move to another server did not work", "fill_clone": "The data was not copied into this clone"}
 
 
 # -- running it --------------------------------------------------------------

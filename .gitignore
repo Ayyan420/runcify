@@ -35,3 +35,4 @@ backend/private_media/
 /test
 *private-key*
 personal_access_token*
+update.log

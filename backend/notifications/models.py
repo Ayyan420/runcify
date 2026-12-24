@@ -23,6 +23,8 @@ class Notification(TimestampedModel):
     KIND_CHOICES = [
         ("backup_failed", "Backup failed"),
         ("deployment_failed", "Deployment failed"),
+        ("deployment_succeeded", "Deployment succeeded"),
+        ("certificate_expiring", "Certificate running out"),
         ("environment_sleeping", "Environment asleep"),
         ("payment_received", "Payment received"),
         ("payment_rejected", "Payment rejected"),

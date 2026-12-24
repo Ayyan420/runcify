@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
@@ -120,8 +121,11 @@ class ProjectCloneView(ProjectListCreateView):
     """
     POST /projects/<id>/clone/ {name?} -- a new project with the same repo,
     stack, database, runtime settings and plan, as a fresh project with its
-    own trial. Data and secrets are NOT copied: a clone starts empty and
-    must never inherit another project's credentials.
+    own trial. Secrets are NOT copied: a clone must never inherit another
+    project's credentials. It starts empty, unless {backup_id} names a backup
+    of the source: that goes in after the first deploy, with e-mail and
+    scheduled jobs switched off. {stack_version} picks another version
+    (not together with an Odoo backup: a database does not change version by itself).
     """
 
     def get_queryset(self):  # not a list endpoint
@@ -143,7 +147,18 @@ class ProjectCloneView(ProjectListCreateView):
         if not gh or not sub:
             return Response({"error": {"code": "not_clonable", "message": "This project has no repository or plan to copy."}}, status=400)
 
+        from environments import backup_access
+        from environments.models import BackupRecord
         from infrastructure.models import DeploymentRegion
+
+        version = str(request.data.get("stack_version") or source.stack_version).strip()
+        backup = None
+        if request.data.get("backup_id"):
+            backup = generics.get_object_or_404(BackupRecord.objects.exclude(storage_key="").select_related("environment__project"), pk=request.data["backup_id"], environment__project=source)
+            if not backup_access.may_download(request.user, backup):
+                return Response({"error": {"code": "backups_hidden", "message": backup_access.HIDDEN_MESSAGE}}, status=403)
+            if source.stack == "odoo" and version != source.stack_version:
+                return Response({"error": {"code": "version_differs", "message": "An Odoo database only works in its own version. Clone with the same version, or without data."}}, status=409)
 
         # Stay in the source's region when it is a selectable one; otherwise let placement choose.
         region = _project_region(source) or ""
@@ -151,8 +166,8 @@ class ProjectCloneView(ProjectListCreateView):
             region = ""
         payload = {
             "name": (request.data.get("name") or f"{source.name} copy").strip()[:255],
-            "stack": source.stack, "stack_version": source.stack_version, "database": source.database,
-            "plan_id": str(sub.plan_id), "billing_period": sub.billing_period, "start_trial": True,
+            "stack": f"source:{source.source_stack.key}" if source.source_stack_id else source.stack, "stack_version": version, "database": source.database,
+            "plan_id": str(sub.plan_id), "billing_period": sub.billing_period, "start_trial": sub.plan.allow_trial,
             "installation_id": gh.installation_id, "repo_full_name": gh.repo_full_name, "default_branch": gh.default_branch,
             "repo_source": "imported", "region": region,
             "staging_branches": list(source.environments.filter(kind="staging").values_list("branch", flat=True)),
@@ -162,7 +177,12 @@ class ProjectCloneView(ProjectListCreateView):
         serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
         project = serializer.save()
-        record("project.cloned", project, actor=request.user, source_project_id=str(source.id))
+        record("project.cloned", project, actor=request.user, source_project_id=str(source.id), with_data=bool(backup))
+        if backup:
+            from environments.tasks import fill_clone
+
+            production = project.environments.get(kind="production")
+            transaction.on_commit(lambda: fill_clone.apply_async(args=[str(production.id), str(backup.id), str(request.user.id)], countdown=20))
         output = ProjectListSerializer(project, context=self.get_serializer_context())
         return Response(output.data, status=status.HTTP_201_CREATED)
 

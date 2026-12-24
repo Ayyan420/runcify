@@ -45,6 +45,7 @@ class Project(SoftDeleteModel):
     edition = models.CharField(max_length=12, choices=EDITION_CHOICES, default="community", help_text="Odoo only. Enterprise adds the Enterprise addons to the app when it is built.")
     enterprise_repo = models.CharField(max_length=200, blank=True, help_text="Odoo Enterprise only: the customer's OWN private repository with the Enterprise addons (owner/name). Used only when the platform allows it.")
     enterprise_branch = models.CharField(max_length=100, blank=True, help_text="Branch of that repository. Blank means the Odoo version, for example 18.0.")
+    source_stack = models.ForeignKey("branding.SourceStack", null=True, blank=True, on_delete=models.PROTECT, related_name="projects", help_text="Set for a project built on one of your own-source stacks.")
     enterprise_token = EncryptedCharField(max_length=300, blank=True, default="")
     database = models.CharField(
         max_length=40,

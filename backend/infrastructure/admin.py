@@ -2,7 +2,7 @@ from django.contrib import admin, messages
 from django.urls import path, reverse
 
 from core.admin_widgets import admin_button
-from infrastructure.models import CloudProviderAccount, DeploymentRegion, DnsProvider, EnterpriseSource, IntegrationCredential, ManagedDnsRecord, Server, ServerProvisionRequest, ServerSnapshot
+from infrastructure.models import BackupStorage, CloudProviderAccount, DeploymentRegion, DnsProvider, EnterpriseSource, IntegrationCredential, ManagedDnsRecord, Server, ServerProvisionRequest, ServerSnapshot
 from infrastructure.views import ServerMonitorView
 
 
@@ -91,6 +91,73 @@ class ServerAdmin(admin.ModelAdmin):
                 name="infrastructure_server_monitor",
             ),
         ] + super().get_urls()
+
+
+@admin.register(BackupStorage)
+class BackupStorageAdmin(admin.ModelAdmin):
+    """Extra places for a copy of every backup. Test one before relying on it."""
+
+    list_display = ["name", "kind", "is_active", "last_ok_at", "last_error"]
+    list_filter = ["kind", "is_active"]
+    actions = ["test"]
+    readonly_fields = ["last_ok_at", "last_error"]
+    SECRETS = ["password", "private_key", "secret_access_key", "refresh_token"]
+    fieldsets = [
+        (None, {"fields": ["name", "kind", "is_active", "last_ok_at", "last_error"], "description": "Backups are encrypted before they leave this server. Save, then choose Test in the list."}),
+        ("Another server (SFTP), or a folder", {"fields": ["directory", "host", "port", "username", "password", "private_key", "host_key"]}),
+        ("S3 or Google Drive", {"fields": ["bucket", "region", "endpoint_url", "access_key_id", "secret_access_key", "refresh_token", "folder_id"]}),
+    ]
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if db_field.name in self.SECRETS:
+            from django import forms
+
+            field.widget = forms.Textarea(attrs={"rows": 3, "placeholder": "Saved values are not shown"}) if db_field.name == "private_key" else forms.PasswordInput(render_value=False)
+            field.help_text += " Leave it empty to keep the one that is saved."
+        return field
+
+    def get_changeform_initial_data(self, request):
+        return {"is_active": True, "port": 22}
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        secrets = self.SECRETS
+
+        class Quiet(form):
+            def __init__(self, *args, **kw):
+                super().__init__(*args, **kw)
+                for name in secrets:
+                    if name in self.initial:
+                        self.initial[name] = ""  # a saved secret never goes back to the browser
+
+        return Quiet
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            saved = BackupStorage.objects.get(pk=obj.pk)
+            for name in self.SECRETS:
+                if not form.cleaned_data.get(name):
+                    setattr(obj, name, getattr(saved, name))
+        super().save_model(request, obj, form, change)
+
+    @admin.action(description="Test: write, read back and remove a small file")
+    def test(self, request, queryset):
+        from environments.backup_storage import BackupStorageError, try_storage
+        from environments.tasks import note_storage
+
+        for place in queryset:
+            try:
+                try_storage(place)
+            except BackupStorageError as exc:
+                place.refresh_from_db()
+                place.last_error = str(exc)[:300]
+                place.save(update_fields=["last_error"])
+                self.message_user(request, str(exc), messages.ERROR)
+            else:
+                place.refresh_from_db()
+                note_storage(place, "")
+                self.message_user(request, f"{place.name} works.", messages.SUCCESS)
 
 
 @admin.register(CloudProviderAccount)
